@@ -152,7 +152,7 @@ pub const ASK_EVERY: Duration = Duration::from_secs(10 * 60);
 pub const OWN_NOTE_BLOCKS: u32 = MAX_EXPIRY_AHEAD - 10;
 
 /// Why a node that has no share key signs nothing.
-const NO_KEY: &str = "this node has no share key ([out_of_band] share_key_path)";
+const NO_KEY: &str = "this node has no relayer key ([out_of_band] relayer_key_path)";
 
 /// Why no key has any work yet.
 const NOT_COUNTED: &str = "this node has not counted the shares of the last week yet";
@@ -748,7 +748,7 @@ impl NoteBook {
     }
 
     /// The hash of the key this node signs its own notes with.
-    fn own_key(&self) -> Option<KeyHash> {
+    fn relayer_key(&self) -> Option<KeyHash> {
         self.key.as_ref().map(TradeKey::pubkey_hash)
     }
 
@@ -780,7 +780,7 @@ impl NoteBook {
             live,
             next_height: self.next_height(),
             work_counted: self.work.is_ready(),
-            own_key: self.own_key().map(|key| {
+            relayer_key: self.relayer_key().map(|key| {
                 let allowance = self.key_allowance(&key, now);
                 KeyStatus {
                     key_hash: hex::encode(key),
@@ -800,6 +800,12 @@ impl NoteBook {
                 interval: tip.interval,
             }),
         }
+    }
+
+    /// The work each of `keys` did in the share chain's last week, in the
+    /// order asked.
+    pub fn worth(&self, keys: &[KeyHash]) -> Vec<u64> {
+        keys.iter().map(|key| self.work.worth(key)).collect()
     }
 
     /// What this node can say of the payload `id` to whoever asks: that the
@@ -1177,16 +1183,11 @@ impl NoteBook {
         if note.purpose != Purpose::Note || !self.is_worth_fetching(&claim) {
             return;
         }
-        let key = note.key_hash();
-        if self.is_refused_as(&claim, Barred::Key(key)) {
-            return;
-        }
         let source = Source {
             peer,
             size: Some(claim.size),
             asks: false,
         };
-        let mut takes_note = true;
         if let Some(entry) = self.entries.get_mut(&claim.id) {
             if matches!(entry.stage, Stage::Live(_)) {
                 return;
@@ -1200,19 +1201,26 @@ impl NoteBook {
                 entry.add_source(source);
                 return;
             }
-            // Either way the peer has the bytes.
-            takes_note = entry.has_room_for(&key);
-        }
-        if self.key_allowance(&key, now).left() == 0 {
-            debug!("Note for {} by a key with nothing left", claim.id);
-            return;
         }
         if !self.may_check(peer, now) {
             debug!("Note for {} from {peer}: it sends too many", claim.id);
             return;
         }
-        if !note.is_signed(self.settings.genesis) {
+        if !note.is_signed(self.settings.network) {
             self.shun(peer, now, "it sent a note with a bad signature");
+            return;
+        }
+        let key = note.key_hash();
+        if self.is_refused_as(&claim, Barred::Key(key)) {
+            return;
+        }
+        let mut takes_note = true;
+        if let Some(entry) = self.entries.get_mut(&claim.id) {
+            // Either way the peer has the bytes.
+            takes_note = entry.has_room_for(&key);
+        }
+        if self.key_allowance(&key, now).left() == 0 {
+            debug!("Note for {} by a key with nothing left", claim.id);
             return;
         }
         self.errand_is_heard(&claim.id, &key);
@@ -1379,7 +1387,7 @@ impl NoteBook {
             expiry: last_height.min(next_height - 1 + OWN_NOTE_BLOCKS),
         };
         let note = claim
-            .sign(Purpose::Note, key, self.settings.genesis)
+            .sign(Purpose::Note, key, self.settings.network)
             .map_err(|error| error.to_string())?;
         self.may_announce(&note.key_hash(), now)?;
         Ok(note)
@@ -1586,7 +1594,7 @@ impl NoteBook {
 
     /// Whether `note` is signed and names `payload`.
     fn note_names(&self, note: &SignedClaim, payload: &Payload) -> Result<(), String> {
-        if !note.is_signed(self.settings.genesis) {
+        if !note.is_signed(self.settings.network) {
             return Err("the note is not signed for this share chain".to_string());
         }
         if note.claim.id != payload.id() {
@@ -1946,13 +1954,13 @@ impl NoteBook {
         let until = self.last_height_wanted(&entry.wants);
         let is_live = matches!(entry.stage, Stage::Live(_));
         let mut payers: Vec<KeyHash> = match entry.wants.front() {
-            Some(Want::Own) => self.own_key().into_iter().collect(),
+            Some(Want::Own) => self.relayer_key().into_iter().collect(),
             Some(Want::Given(note) | Want::Note(note)) => vec![note.key_hash()],
             Some(Want::Relay(relay)) => {
                 let mut payers = Vec::from_iter(relay.key);
                 if is_live {
                     // This node's note announced it.
-                    payers.extend(self.own_key());
+                    payers.extend(self.relayer_key());
                     self.relaying.lost(relay, now);
                 }
                 payers

@@ -1304,6 +1304,55 @@ async fn test_hashrate_route_serves_accumulated_effort_work() {
 }
 
 #[tokio::test]
+async fn test_hashrate_route_computes_network_hashrate_from_chain_difficulty_over_one_minute_interval()
+ {
+    let (chain_store_handle, _store_temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+    let tip = KnownBchHeader {
+        height: 340_000,
+        header: bitcoin::block::Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: bitcoin::BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: 1_795_250_379,
+            bits: bitcoin::pow::CompactTarget::from_consensus(0x1d00_ffff),
+            nonce: 0,
+        },
+        ticks: 332_450 * 600 + (340_000 - 332_450) * 60,
+        next_interval: 60,
+    };
+    let tip_hash = tip.block_hash();
+    chain_store_handle.add_bch_headers(vec![tip]).await.unwrap();
+    chain_store_handle
+        .set_bch_best_chain(vec![(tip.height, tip_hash)], tip.height)
+        .await
+        .unwrap();
+    let state = build_test_state_on(NodeHandle::new_for_test(), chain_store_handle).await;
+    let expected_chain_difficulty = 114.927_215_558_402_24;
+    let expected_network_hashrate = expected_chain_difficulty * 4_294_967_296.0 / 60.0;
+    state.tracker_handle.set_network_difficulty(
+        bitcoin::pow::CompactTarget::from_consensus(0x1d00_ffff),
+        Some(expected_chain_difficulty),
+    );
+    let app = build_router(state.clone(), state.app_config.clone());
+
+    let (status, body) = get_json(app, "/hashrate?window=600").await;
+    assert_eq!(status, http::StatusCode::OK);
+    let reported_difficulty = body["network_difficulty"]
+        .as_f64()
+        .expect("network_difficulty must be present");
+    assert!((reported_difficulty - expected_chain_difficulty).abs() < 1e-6);
+    assert_eq!(body["block_interval_secs"].as_f64(), Some(60.0));
+    let reported_hashrate = body["network_hashrate"]
+        .as_f64()
+        .expect("network_hashrate must be present");
+    assert!(
+        (reported_hashrate - expected_network_hashrate).abs() / expected_network_hashrate < 1e-6,
+        "expected network hashrate {expected_network_hashrate}, got {reported_hashrate}"
+    );
+}
+
+#[tokio::test]
 async fn test_hashrate_route_rejects_out_of_range_window() {
     let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
     let app = build_router(state.clone(), state.app_config.clone());

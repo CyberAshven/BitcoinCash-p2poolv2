@@ -73,7 +73,9 @@ level outside 1 to 7, or bytes left over is not a token. Earlier layouts:
 [Rule history](sharechain/rule-history.md).
 `ShareCommitment::from_mining_job_token` decodes the terms: a declared
 share's bits are both its minimum and its wanted bits, and it carries no
-weak shares. Parsing alone does not authenticate a token.
+weak shares. A hash on the job that misses those bits and meets the weak
+target is itself a [weak share](sharechain/small-miners-design.md#3-weak-shares),
+as on any job at the minimum. Parsing alone does not authenticate a token.
 
 **Lifetime.** The node accepts only a token in its registry, for 120
 seconds after allocation, and consumes it once when a Mining connection
@@ -164,7 +166,9 @@ CTOR, checks the merkle path and the coinbase against the declaration, and
 asks its BCHN node to validate a block proposal without PoW. Only a null
 proposal result installs the job. The success carries the installed channel
 job id, and shares can be submitted at once. The node can broadcast a found
-block in this mode.
+block in this mode. Out-of-band transactions held by the node are not
+inserted into the declared template: a client that wants them needs the
+out-of-band service on its side.
 
 A proposal the node does not accept gets one of three codes. The first two
 do not say the template is bad: the client declares again and stays on the
@@ -226,7 +230,9 @@ the share PoW. It cannot check hidden transactions, CTOR, actual fees or
 the hidden block size. The declarator must validate and broadcast the
 complete block; the node never broadcasts an incomplete substitute. A
 Coinbase-Only job declares no leaves, so it merge-mines no token: its
-output 0 must be the exact empty commitment.
+output 0 must be the exact empty commitment. Out-of-band transactions held
+by the node are not in its blocks, since the node never sees its
+transactions.
 
 ### Coinbase-Only for every miner
 
@@ -267,9 +273,15 @@ which keeps a job for at least 15 minutes while its channel does. A job the
 channel drops leaves the tracker with it. A share on a job that is gone gets
 `stale-share`.
 
-Once a job is active, its target and credited difficulty stay fixed.
-Vardiff and `UpdateChannel` change later jobs. Device maximum targets apply
-when each job is assigned; zero maximum targets are refused.
+Once a job is active, its target and credited difficulty stay fixed, with one
+exception. Vardiff and `UpdateChannel` change later jobs, but a hash that misses
+the target of its job and meets an easier one the channel got since is accepted
+all the same, and the job has that target and its difficulty from then on.
+Device maximum targets apply when each job is assigned; zero maximum targets
+are refused. A channel whose difficulty is above the one from which the declared
+job pays ([The difficulty cap](stratum.md#the-difficulty-cap)) gets a
+`SetTarget` before `SetCustomMiningJob.Success`. While the channel keeps a
+declared job, that cap holds for the pool's own jobs too.
 
 ## Read-only preparation for an external declarator
 

@@ -64,6 +64,15 @@ pub fn sign(secret_key: &[u8; 32], digest: &[u8; 32]) -> Option<[u8; SCHNORR_SIG
     sign_with_nonce(&secret, digest, nonce)
 }
 
+/// Verify a 64-byte Bitcoin Cash Schnorr signature over the 32-byte `digest`
+/// against a compressed or uncompressed public key.
+pub fn verify(signature: &[u8], public_key: &[u8], digest: &[u8; 32]) -> bool {
+    if signature.len() != SCHNORR_SIGNATURE_LENGTH {
+        return false;
+    }
+    crate::shares::bch_script::verify_schnorr(signature, public_key, digest, 0).is_ok()
+}
+
 /// The signature for `secret` over `digest` with the nonce `nonce`. `None`
 /// only if `nonce` is zero, whose point has no coordinates.
 fn sign_with_nonce(
@@ -236,6 +245,9 @@ mod tests {
             .to_bytes();
 
         assert!(verify_schnorr(&signature, &public_key, &digest, 0).is_ok());
+        assert!(verify(&signature, &public_key, &digest));
+        assert!(!verify(&signature, &public_key, &[0u8; 32]));
+        assert!(!verify(&signature[..63], &public_key, &digest));
     }
 
     #[test]

@@ -11,6 +11,7 @@ use crate::stratum::work::tracker::start_tracker_actor;
 use crate::test_utils::make_test_share_address;
 use crate::test_utils::make_test_share_program;
 use crate::test_utils::test_bch_prepared;
+use crate::test_utils::test_bch_prepared_with_targets;
 use crate::test_utils::test_bch_prepared_with_tokens;
 use crate::test_utils::test_coinbase_transaction;
 use crate::test_utils::test_merge_token_set;
@@ -523,10 +524,6 @@ async fn a_job_that_asks_commits_its_easier_wanted_bits_at_the_minimum() {
         CompactTarget::from_consensus(0x1e00_ffff)
     );
     assert_eq!(job.weak_target, Some(weak_target));
-    assert_eq!(
-        prepared.session_ceiling_difficulty(Some(asking_band), 500),
-        prepared.session_ceiling_difficulty(None, 500)
-    );
     assert!(
         coinbase2
             .to_hex()
@@ -604,112 +601,163 @@ async fn a_heavier_job_held_at_the_minimum_has_the_weak_target() {
     );
 }
 
-/// While the share chain sits below the configured minimum, a session on a
-/// job at the minimum is capped at the weak difficulty, so it submits every
-/// hash a weak share needs. The configured minimum is ignored here: it must
-/// not raise a session above the chain's own weight.
+/// On a job at the minimum a miner is held at the weak difficulty, 4 here,
+/// and not at the share difficulty, 1164: every hash between the two is a
+/// weak share it is credited for, and its device keeps back what misses the
+/// difficulty it was given.
 #[test]
-fn a_chain_below_the_floor_caps_its_session_at_the_weak_target() {
-    let mut prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
-    prepared.weak_target = Some(Target::from_compact(CompactTarget::from_consensus(
-        0x1c38_4bd7,
-    )));
-    // A chain share difficulty of 4 (0x1c38_4bd7), below a floor of 500.
-    prepared.chain_share_bits = Some(CompactTarget::from_consensus(0x1c38_4bd7));
-
-    assert_eq!(prepared.session_ceiling_difficulty(None, 500), Some(4));
-}
-
-/// While the share chain is at or above the configured minimum, a session on
-/// a job at the minimum is granted the configured floor: well above the
-/// template's own share difficulty, but never above what the chain pays for.
-#[test]
-fn a_chain_above_the_floor_lifts_a_session_on_a_minimum_job_to_the_floor() {
-    let mut prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
-    // A chain share difficulty of 16307 (0x1b0404cb), above a floor of 500.
-    prepared.chain_share_bits = Some(CompactTarget::from_consensus(0x1b04_04cb));
-
-    assert_eq!(prepared.session_ceiling_difficulty(None, 500), Some(500));
-}
-
-/// A heavier job's own share difficulty stands while it sits inside the
-/// chain's and above the floor, so the session mines at the job's bits.
-#[test]
-fn a_heavier_job_inside_the_chain_asks_for_its_own_bits() {
-    let mut prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
-    // A chain share difficulty of 16307 (0x1b04_04cb), above a floor of 500.
-    prepared.chain_share_bits = Some(CompactTarget::from_consensus(0x1b04_04cb));
-    // A job band at difficulty 1164 (0x1b38_4bd7), above the floor and
-    // below the chain.
-    prepared.bits = CompactTarget::from_consensus(0x1b38_4bd7);
-    let job_band = heavier_job_band(prepared.bits(), 4096, u64::from(BAND_CAP_UNIT));
-    let job_share_difficulty = share_difficulty_ceiling(job_band.bits).unwrap();
-    assert!(job_share_difficulty > 500 && job_share_difficulty < 16307);
+fn a_miner_at_the_minimum_is_held_at_the_weak_difficulty() {
+    let prepared = test_bch_prepared_with_targets(
+        CompactTarget::from_consensus(0x1b38_4bd7),
+        CompactTarget::from_consensus(0x1c38_4bd7),
+    )
+    .build()
+    .unwrap();
 
     assert_eq!(
-        prepared.session_ceiling_difficulty(Some(job_band), 500),
-        Some(job_share_difficulty)
+        prepared.session_ceiling_difficulty(None, Some(1.0e11)),
+        Some(4)
     );
 }
 
-/// A job asking for more than the chain's own weight is held down to the
-/// chain: no session sits above what the share chain pays for.
+/// A miner that would hand in more than 32 hashes a second at the weak
+/// difficulty, 4 here, is held where it hands in 32: no more than that many
+/// weak shares a second fit the shares of the whole pool.
 #[test]
-fn a_job_above_the_chain_asks_for_the_chain() {
-    let mut prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
-    // A chain share difficulty of 1164 (0x1b38_4bd7), above a floor of 500.
-    prepared.chain_share_bits = Some(CompactTarget::from_consensus(0x1b38_4bd7));
-    // A job band at difficulty 16307 (0x1b04_04cb): above the chain.
-    prepared.bits = CompactTarget::from_consensus(0x1b04_04cb);
-    let job_band = heavier_job_band(prepared.bits(), 4096, u64::from(BAND_CAP_UNIT));
-    assert!(share_difficulty_ceiling(job_band.bits).unwrap() > 1164);
+fn a_fast_miner_at_the_minimum_is_held_at_32_submissions_a_second() {
+    let prepared = test_bch_prepared_with_targets(
+        CompactTarget::from_consensus(0x1b38_4bd7),
+        CompactTarget::from_consensus(0x1c38_4bd7),
+    )
+    .build()
+    .unwrap();
+    let one_difficulty = 32.0 * 4_294_967_296.0;
 
     assert_eq!(
-        prepared.session_ceiling_difficulty(Some(job_band), 500),
+        prepared.session_ceiling_difficulty(None, Some(4.0 * one_difficulty)),
+        Some(4)
+    );
+    assert_eq!(
+        prepared.session_ceiling_difficulty(None, Some(5.0 * one_difficulty)),
+        Some(5)
+    );
+}
+
+/// Difficulties are whole numbers. A miner between two of them is held at the
+/// upper one, since it would hand in more than 32 hashes a second at the
+/// lower.
+#[test]
+fn a_miner_between_two_difficulties_is_held_at_the_upper_one() {
+    let prepared = test_bch_prepared_with_targets(
+        CompactTarget::from_consensus(0x1b38_4bd7),
+        CompactTarget::from_consensus(0x1c38_4bd7),
+    )
+    .build()
+    .unwrap();
+    let one_difficulty = 32.0 * 4_294_967_296.0;
+
+    assert_eq!(
+        prepared.session_ceiling_difficulty(None, Some(4.01 * one_difficulty)),
+        Some(5)
+    );
+}
+
+/// However fast a miner is, it is never held above the share difficulty,
+/// 1164 here, so it hands in every share.
+#[test]
+fn no_miner_is_held_above_the_share_difficulty() {
+    let prepared = test_bch_prepared_with_targets(
+        CompactTarget::from_consensus(0x1b38_4bd7),
+        CompactTarget::from_consensus(0x1c38_4bd7),
+    )
+    .build()
+    .unwrap();
+    let one_difficulty = 32.0 * 4_294_967_296.0;
+
+    assert_eq!(
+        prepared.session_ceiling_difficulty(None, Some(1163.0 * one_difficulty)),
+        Some(1163)
+    );
+    assert_eq!(
+        prepared.session_ceiling_difficulty(None, Some(1164.0 * one_difficulty)),
+        Some(1164)
+    );
+    assert_eq!(
+        prepared.session_ceiling_difficulty(None, Some(1165.0 * one_difficulty)),
         Some(1164)
     );
 }
 
-/// A connect is granted the chain tip's own share difficulty while the
-/// chain sits at or above the floor: the seed clamps against it.
+/// While the hashrate of a miner is not known it is held at the share
+/// difficulty: at the weak difficulty a big device would send thousands of
+/// submissions a second until the node has measured it.
 #[test]
-fn a_connect_above_the_floor_is_granted_the_chains_share_difficulty() {
-    let mut prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
-    // A chain share difficulty of 16307 (0x1b0404cb), above a floor of 500.
-    prepared.chain_share_bits = Some(CompactTarget::from_consensus(0x1b04_04cb));
+fn a_miner_of_unknown_hashrate_is_held_at_the_share_difficulty() {
+    let prepared = test_bch_prepared_with_targets(
+        CompactTarget::from_consensus(0x1b38_4bd7),
+        CompactTarget::from_consensus(0x1c38_4bd7),
+    )
+    .build()
+    .unwrap();
 
-    assert_eq!(prepared.connect_ceiling_difficulty(500), Some(16307));
+    assert_eq!(prepared.session_ceiling_difficulty(None, None), Some(1164));
 }
 
-/// A chain below the floor grants a connect exactly what it always was:
-/// the first job's weak-path ceiling, floor and start ignored -- the 03:47
-/// regime.
+/// A heavier job, of twice the work of the minimum here, is credited only
+/// for shares that meet its own bits, so its miner is held at its own share
+/// difficulty, whatever its hashrate.
 #[test]
-fn a_connect_below_the_floor_gets_the_weak_path() {
-    let mut prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
-    prepared.weak_target = Some(Target::from_compact(CompactTarget::from_consensus(
-        0x1c38_4bd7,
-    )));
-    // A chain share difficulty of 4 (0x1c38_4bd7), below a floor of 500.
-    prepared.chain_share_bits = Some(CompactTarget::from_consensus(0x1c38_4bd7));
+fn a_miner_on_a_heavier_job_is_held_at_that_jobs_share_difficulty() {
+    let prepared = test_bch_prepared_with_targets(
+        CompactTarget::from_consensus(0x1b38_4bd7),
+        CompactTarget::from_consensus(0x1c38_4bd7),
+    )
+    .build()
+    .unwrap();
+    let job_band = heavier_job_band(prepared.bits(), 4096, 2 * u64::from(BAND_CAP_UNIT));
 
     assert_eq!(
-        prepared.connect_ceiling_difficulty(500),
-        prepared.session_ceiling_difficulty(None, 500)
+        prepared.session_ceiling_difficulty(Some(job_band), Some(1.0e11)),
+        Some(2328)
     );
-    assert_eq!(prepared.connect_ceiling_difficulty(500), Some(4));
+    assert_eq!(
+        prepared.session_ceiling_difficulty(Some(job_band), None),
+        Some(2328)
+    );
 }
 
-/// With no chain to measure against, a connect keeps today's behaviour:
-/// the first job's own weak-path ceiling.
+/// A job at the minimum that asks for an easier weak target makes weak
+/// shares as any other job there, and holds its miner where they do.
 #[test]
-fn a_connect_without_a_chain_keeps_the_first_jobs_ceiling() {
-    let prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
+fn a_miner_whose_job_asks_is_held_at_the_weak_difficulty() {
+    let prepared = test_bch_prepared_with_targets(
+        CompactTarget::from_consensus(0x1b38_4bd7),
+        CompactTarget::from_consensus(0x1c38_4bd7),
+    )
+    .build()
+    .unwrap();
+    let asking_band = JobBand {
+        bits: prepared.bits(),
+        wanted_bits: CompactTarget::from_consensus(0x1d00_ffff),
+    };
 
-    assert_eq!(prepared.chain_share_bits, None);
     assert_eq!(
-        prepared.connect_ceiling_difficulty(500),
-        prepared.session_ceiling_difficulty(None, 500)
+        prepared.session_ceiling_difficulty(Some(asking_band), Some(1.0e11)),
+        Some(4)
+    );
+}
+
+/// Without a weak target, as on Bitcoin, only full shares are credited, so
+/// every miner is held at the share difficulty.
+#[test]
+fn without_a_weak_target_a_miner_is_held_at_the_share_difficulty() {
+    let mut prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
+    prepared.bits = CompactTarget::from_consensus(0x1b38_4bd7);
+
+    assert!(prepared.weak_target().is_none());
+    assert_eq!(
+        prepared.session_ceiling_difficulty(None, Some(1.0e11)),
+        Some(1164)
     );
 }
 

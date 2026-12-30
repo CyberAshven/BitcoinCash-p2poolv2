@@ -582,6 +582,11 @@ impl Store {
                 self.get_block_metadata(&blockhash)
                     .ok()
                     .filter(|metadata| metadata.status == Status::BlockValid)
+                    .filter(|metadata| {
+                        !metadata.expected_height.is_some_and(|height| {
+                            self.conflicts_with_trusted_share_at_height(height, &blockhash)
+                        })
+                    })
                     .map(|metadata| (blockhash, metadata.chain_work))
             })
             .collect();
@@ -623,18 +628,20 @@ impl Store {
     /// refresh, pinning every share onto one parent as a sibling that adds no
     /// work. A walk larger than `MINING_BASE_SEARCH_WARN_BLOCKS` is logged.
     ///
-    /// Ranking is by cumulative work, ties broken by the lexicographically
+    /// Blocks that conflict with a configured trusted share at their height are
+    /// skipped along with their subtrees. Ranking is by matched trusted share
+    /// count first, then cumulative work, ties broken by the lexicographically
     /// smallest hash, so every node picks the same base. A `BlockValid` block
-    /// with a `BlockValid` child always loses to that child on work, so the
-    /// winner is a tip of the validated subtree without needing a separate
-    /// check for it.
+    /// with a `BlockValid` child always loses to that child on matched trusted
+    /// shares or work, so the winner is a tip of the validated subtree without
+    /// needing a separate check for it.
     pub(crate) fn find_best_block_valid_descendant(
         &self,
         from: &BlockHash,
     ) -> Result<BlockValidSearch, StoreError> {
         let mut queue: VecDeque<BlockHash> = self.children_blockhashes(from).into();
         let mut visited = 0;
-        let mut best: Option<(BlockHash, Work)> = None;
+        let mut best: Option<(BlockHash, usize, Work)> = None;
 
         while let Some(blockhash) = queue.pop_front() {
             visited += 1;
@@ -656,18 +663,26 @@ impl Store {
                     None
                 }
             };
-            if let Some(metadata) =
-                metadata.filter(|metadata| metadata.status == Status::BlockValid)
-            {
+            if let Some(metadata) = metadata.filter(|metadata| {
+                metadata.status == Status::BlockValid
+                    && !metadata.expected_height.is_some_and(|height| {
+                        self.conflicts_with_trusted_share_at_height(height, &blockhash)
+                    })
+            }) {
+                let matched = metadata
+                    .expected_height
+                    .map_or(0, |height| self.matched_trusted_share_count(height));
                 let outranks_best = match best {
-                    Some((best_hash, best_work)) => {
-                        metadata.chain_work > best_work
-                            || (metadata.chain_work == best_work && blockhash < best_hash)
+                    Some((best_hash, best_matched, best_work)) => {
+                        matched > best_matched
+                            || (matched == best_matched
+                                && (metadata.chain_work > best_work
+                                    || (metadata.chain_work == best_work && blockhash < best_hash)))
                     }
                     None => true,
                 };
                 if outranks_best {
-                    best = Some((blockhash, metadata.chain_work));
+                    best = Some((blockhash, matched, metadata.chain_work));
                 }
                 queue.extend(self.children_blockhashes(&blockhash));
             }
@@ -680,7 +695,7 @@ impl Store {
         }
 
         match best {
-            Some((blockhash, _)) => Ok(BlockValidSearch::Found(blockhash)),
+            Some((blockhash, _, _)) => Ok(BlockValidSearch::Found(blockhash)),
             None => Ok(BlockValidSearch::NotFound { visited }),
         }
     }

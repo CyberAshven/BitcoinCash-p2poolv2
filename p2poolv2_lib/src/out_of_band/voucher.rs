@@ -2,20 +2,24 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What a miner signs in a wallet to have a node that is not its own announce
-//! a payload: the free way in on a public node's page.
+//! What a miner signs in a wallet to have a payload announced, and what a
+//! relayer checks: the line a public node's page asks a visitor to sign, and
+//! the wallet-signed ticket a miner's own node passes to the pool.
 //!
 //! A share address is a receiving address of the miner's own wallet
 //! (`docs/architecture/address-format.md`), so that wallet has the key the
 //! shares belong to. No wallet signs a note, which is a Schnorr signature of
 //! bytes only this pool knows ([`crate::out_of_band::note`]). But wallets sign
-//! a line of text, in the way Bitcoin's first wallet did, and a voucher is such
-//! a signature of [`text`]. It is for the one node it is handed to, which then
-//! announces the payload with a note of its own, as it does for a peer's swap
-//! request ([`crate::out_of_band::notes`]).
+//! a line of text, in the way Bitcoin's first wallet did. [`Voucher`] is such
+//! a signature of [`text`], for the one public node it is handed to, which
+//! then announces the payload with a note of its own, as it does for a peer's
+//! swap request ([`crate::out_of_band::notes`]). A ticket for a miner's own
+//! node is a claim whose signature is a message signature of [`ticket_text`],
+//! with the fee and size in the line so the signer answers for the whole
+//! claim.
 
 use crate::config::BitcoinCashNetwork;
-use crate::out_of_band::note::KeyHash;
+use crate::out_of_band::note::{Claim, KeyHash, Purpose};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use bitcoin::Txid;
@@ -35,6 +39,49 @@ pub fn text(network: BitcoinCashNetwork, id: &Txid, expiry: u32) -> String {
     format!("P2Pool {network}: my shares vouch for {id} until block {expiry}")
 }
 
+/// The line a miner signs as a ticket for the claim, on `network`: a note when
+/// the purpose is [`Purpose::Note`], or a request to another miner to announce
+/// it when [`Purpose::Swap`]. The whole claim is on the line, so the wallet
+/// answers for the fee and the size as well.
+pub fn ticket_text(network: BitcoinCashNetwork, purpose: Purpose, claim: &Claim) -> String {
+    let network = network.name();
+    let action = match purpose {
+        Purpose::Note => "vouch for",
+        Purpose::Swap => "ask another miner to announce",
+    };
+    format!(
+        "P2Pool {network}: my shares {action} {}, fee {} sat, size {} bytes, until block {}",
+        claim.id, claim.fee, claim.size, claim.expiry
+    )
+}
+
+/// A wallet's signature from text, in base64, perhaps copied with its lines
+/// broken. Its first byte says which kind of address made it; addresses that
+/// begin with another prefix than `q` are not Bitcoin Cash addresses.
+pub(crate) fn signature_from_base64(signature: &str) -> Result<MessageSignature, String> {
+    let signature: String = signature.split_whitespace().collect();
+    let bytes = BASE64_STANDARD
+        .decode(signature)
+        .map_err(|error| format!("not base64: {error}"))?;
+    if !bytes
+        .first()
+        .is_some_and(|first| FIRST_BYTES.contains(first))
+    {
+        return Err("not a signature of an address that begins with q".to_string());
+    }
+    MessageSignature::from_slice(&bytes).map_err(|error| error.to_string())
+}
+
+/// The hash of the key that signed `text` with this `signature`, if any key
+/// made it. A signature of another text gives a key that is nobody's.
+pub(crate) fn key_hash_of(signature: &MessageSignature, text: &str) -> Option<KeyHash> {
+    let digest = signed_msg_hash(text);
+    let key = signature
+        .recover_pubkey(&Secp256k1::verification_only(), digest)
+        .ok()?;
+    Some(key.pubkey_hash().to_byte_array())
+}
+
 /// A wallet's signature of [`text`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Voucher {
@@ -47,30 +94,14 @@ impl Voucher {
     /// The `signature` a wallet gave, in base64, of a text that ends at
     /// `expiry`.
     pub fn from_base64(signature: &str, expiry: u32) -> Result<Self, String> {
-        // It may have been copied with its line broken.
-        let signature: String = signature.split_whitespace().collect();
-        let bytes = BASE64_STANDARD
-            .decode(signature)
-            .map_err(|error| format!("not base64: {error}"))?;
-        if !bytes
-            .first()
-            .is_some_and(|first| FIRST_BYTES.contains(first))
-        {
-            return Err("not a signature of an address that begins with q".to_string());
-        }
-        let signature = MessageSignature::from_slice(&bytes).map_err(|error| error.to_string())?;
+        let signature = signature_from_base64(signature)?;
         Ok(Self { expiry, signature })
     }
 
     /// The hash of the key that vouches for the payload `id` on `network`.
     /// The signature of another text gives a key that is nobody's.
     pub fn key_hash(&self, network: BitcoinCashNetwork, id: &Txid) -> Option<KeyHash> {
-        let digest = signed_msg_hash(&text(network, id, self.expiry));
-        let key = self
-            .signature
-            .recover_pubkey(&Secp256k1::verification_only(), digest)
-            .ok()?;
-        Some(key.pubkey_hash().to_byte_array())
+        key_hash_of(&self.signature, &text(network, id, self.expiry))
     }
 }
 

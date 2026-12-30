@@ -71,7 +71,7 @@ share most function names; check the lines against your own tree.
 | Per-user coinb2 (solo mode's `userwbs`) | Reused for every miner, without solo payouts. |
 | Submit path (`parse_submit`, `submission_diff`) | Extended: a hash meeting the share or weak target becomes a share chain share. |
 | Block submit (`test_blocksolve`, `process_block`, `local_block_submit`) | Kept; buffers resized; the block is also a share. |
-| Vardiff (`add_submit`), banning of invalid streaks | Unchanged, local policy ([09](../spec/09-limits-and-anti-spam.md#3-your-stratum-server-local-policy)); the cap moves from network to share difficulty. |
+| Vardiff (`add_submit`), banning of invalid streaks | Unchanged, local policy ([09](../spec/09-limits-and-anti-spam.md#3-your-stratum-server-local-policy)); the cap moves from the network difficulty to the one from which the job pays. |
 | Pool mode payout to `btcaddress`, `poolfee`, `donation`, share logs used for off-chain payouts | Off. Miners are paid in the coinbase. |
 | Address checks (`validate_address`, `cashaddr_decode_simple`) | Fixed: checksum and network prefix. |
 | New: share chain peer | A process or thread that owns the P2P connections, the share store, sync, validation and the PPLNS window ([01](../spec/01-transport-and-handshake.md) to [08](../spec/08-sync-and-relay.md)). |
@@ -166,7 +166,7 @@ What changes:
   chain mode needs its own flag at each of those.
 - Keep the share chain context on the job. Add to `workbase_t` the context
   the peer returned: parent, uncles, share target, weak target, and whether
-  the share target is at the floor. CKPool keeps old workbases for 10
+  the share target is at the minimum. CKPool keeps old workbases for 10
   minutes (`add_base`, `stratifier.c:1121`) and accepts submissions on them
   until the Bitcoin Cash block changes, so a share MUST be built from the
   context of the submission's own job, never from the current tip.
@@ -239,7 +239,7 @@ difficulty, so the session ceiling below is required as well.
     submission is also handed to the peer as a share;
   - meets the share target: build the share
     ([03](../spec/03-share-format.md)) and hand it to the peer;
-  - meets the weak target on a job whose share target is at the floor:
+  - meets the weak target on a job whose share target is at the minimum:
     build a weak share ([03](../spec/03-share-format.md), milestone M3);
   - otherwise: a stratum share only, recorded as now.
 - Hand-off is concurrent: `parse_submit` runs on several `sprocessor`
@@ -308,9 +308,10 @@ difficulty, so the session ceiling below is required as well.
   explains CKPool's vardiff.
 - `add_submit` (`stratifier.c:5733`) caps the new difficulty at the network
   difficulty (`stratifier.c:5838`). It SHOULD cap at the job's share
-  difficulty instead, as the reference does, so a miner's submissions
-  reach the share target. When the share target is at the floor, the cap
-  SHOULD give way to the weak target (M3).
+  difficulty instead, so a miner's submissions reach the share target. On a
+  job at the minimum the cap gives way to the weak difficulty (M3), with the
+  two exceptions in
+  [09](../spec/09-limits-and-anti-spam.md#3-your-stratum-server-local-policy).
 - Password difficulty (`d=`, `diff=`) and `mindiff_overrides` stay; with
   the cap above they never hold a miner above the share difficulty.
 
@@ -378,7 +379,7 @@ toward it:
       an older job builds its share from that job's context.
 - [ ] M2: pool-mode payout, `poolfee`, `donation` and log-based payouts
       off; the fee comes from the share's fee fields.
-- [ ] M3: weak shares on jobs at the floor are accepted and credited by a
+- [ ] M3: weak shares on jobs at the minimum are accepted and credited by a
       reference node; vardiff ceiling gives way to the weak target.
 - [ ] M4: limits in
       [09](../spec/09-limits-and-anti-spam.md#4-peer-limits-what-a-compatible-peer-must-enforce)

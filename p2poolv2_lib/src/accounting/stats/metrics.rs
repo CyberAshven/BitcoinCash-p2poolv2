@@ -24,7 +24,7 @@ const METRICS_SAVE_INTERVAL: u64 = 5;
 /// cannot speak for the rate the live window would report now.
 pub const SUBMISSION_WINDOW_SECS: u64 = 600;
 /// Hashes a difficulty-1 share takes on average (2^32).
-const HASHES_PER_DIFFICULTY: f64 = 4_294_967_296.0;
+pub(crate) const HASHES_PER_DIFFICULTY: f64 = 4_294_967_296.0;
 /// Confirmed share headers summed per store read when the block effort
 /// numerator is recomputed from the chain at startup, bounding the walk's
 /// peak memory on a long share chain.
@@ -967,6 +967,21 @@ pub(crate) fn spawn_test_metrics_handle() -> MetricsHandle {
         actor.run().await;
     });
     MetricsHandle::new(sender, miner_hashrates, node_rates)
+}
+
+/// [`spawn_test_metrics_handle`], measuring the miner that authorized with
+/// `btcaddress` at `hashrate` hashes a second and no other miner, whatever
+/// they submit.
+#[cfg(test)]
+pub(crate) fn test_metrics_handle_measuring(btcaddress: &str, hashrate: f64) -> MetricsHandle {
+    let handle = spawn_test_metrics_handle();
+    let measured: MinerHashrates = Arc::new(HashMap::from([(btcaddress.to_string(), hashrate)]));
+    //* A receiver still reads the last value once its sender is gone.
+    let (_sender, miner_hashrates) = watch::channel(measured);
+    MetricsHandle {
+        miner_hashrates,
+        ..handle
+    }
 }
 
 /// The handle of a metrics actor that has stopped, as every task finds it

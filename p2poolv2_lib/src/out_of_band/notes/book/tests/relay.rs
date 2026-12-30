@@ -50,7 +50,7 @@ pub(super) fn paying(seed: u8, sats: u64) -> Payload {
 /// The request to announce what `claim` names, signed by `signer`.
 fn request(claim: Claim, signer: u8) -> OutOfBandMessage {
     let request = claim
-        .sign(Purpose::Swap, &key(signer), settings().genesis)
+        .sign(Purpose::Swap, &key(signer), settings().network)
         .unwrap();
     OutOfBandMessage::Swap(request)
 }
@@ -234,7 +234,7 @@ fn a_peer_with_a_badly_signed_request_is_shunned() {
     let (mut pool, peers) = relayer(100, 1);
     let payload = payload(1);
     let elsewhere = claim(&payload, 5_000)
-        .sign(Purpose::Swap, &key(1), BlockHash::all_zeros())
+        .sign(Purpose::Swap, &key(1), BitcoinCashNetwork::Chipnet)
         .unwrap();
     let actions = pool.tell(peers[0], OutOfBandMessage::Swap(elsewhere));
     assert_eq!(actions, Vec::new());
@@ -703,4 +703,40 @@ fn a_node_that_asks_no_price_has_no_room_for_pay() {
     pool.book.set_peer_id(PeerId::random());
     let status = pool.relaying();
     assert_eq!((status.room, status.paid_room), (100, 0));
+}
+
+/// A wallet-signed request is checked like a share-key request, and this
+/// node announces the payload with its own note.
+#[test]
+fn a_wallet_signed_request_is_announced_for_another_miner() {
+    let (mut pool, peers) = relayer(100, 2);
+    let payload = payload(1);
+    let request = wallet_ticket(asked(&payload), Purpose::Swap, 1);
+    assert_eq!(
+        pool.tell(peers[0], OutOfBandMessage::Swap(request)),
+        vec![ask(peers[0], &payload, 0)]
+    );
+    pool.checks(peers[0], &payload);
+    let actions = pool.accept(&payload, 5_000);
+    let notes = pool.book.shelf.notes(10);
+    assert_eq!(notes[0].key_hash(), hash_of(9));
+    assert_eq!(
+        told(actions, &OutOfBandMessage::Notes(notes)),
+        sorted(&peers)
+    );
+    assert_eq!((pool.left(1), pool.left(9)), (200, 200));
+}
+
+/// A wallet-signed note is declined as a request, and the peer is not shamed
+/// for a misfiled note.
+#[test]
+fn a_wallet_note_is_no_request() {
+    let (mut pool, peers) = relayer(100, 1);
+    let payload = payload(1);
+    let note = wallet_ticket(claim(&payload, 5_000), Purpose::Note, 1);
+    assert_eq!(
+        pool.tell(peers[0], OutOfBandMessage::Swap(note)),
+        vec![declined(peers[0], &payload)]
+    );
+    assert!(pool.book.peers.contains_key(&peers[0]));
 }

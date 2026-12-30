@@ -19,11 +19,12 @@
 //! brings the transaction to pool nodes, through Tor when it is given its
 //! port.
 //!
-//! The key is read from a file or a hidden prompt, never from the command
-//! line, and is never generated here.
+//! The share key is read as 32 raw bytes from a file or as 64 hex characters
+//! from a hidden prompt, never from the command line, and is never generated
+//! here.
 
-use super::bch_trade::read_key;
-use bitcoin::BlockHash;
+use bitcoin::hex::FromHex;
+use bitcoin::{BlockHash, NetworkKind, PrivateKey};
 use clap::Subcommand;
 use libp2p::{Multiaddr, PeerId};
 use p2poolv2_lib::address::bch_share::BchShareAddress;
@@ -41,7 +42,7 @@ use p2poolv2_lib::shares::bch_trade::TradeKey;
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use serde_json::{Value, json};
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::task::JoinSet;
 
@@ -74,9 +75,10 @@ pub enum OutOfBandCommand {
         /// key, so that the pool does not learn whose they are
         #[arg(long)]
         private: bool,
-        /// File holding the share key in WIF. Prompts when omitted.
-        #[arg(long)]
-        wif_file: Option<PathBuf>,
+        /// File holding the share key as 32 raw bytes. Prompts for 64 hex
+        /// characters when omitted.
+        #[arg(long, value_name = "FILE")]
+        key_file: Option<PathBuf>,
         /// Signed transactions, in hex, parent first. Omit to read them from
         /// stdin, one a line: a large one does not fit a command line
         transactions: Vec<String>,
@@ -165,12 +167,12 @@ pub async fn execute(command: &OutOfBandCommand) -> Result<(), Box<dyn Error>> {
             fee,
             expiry,
             private,
-            wif_file,
+            key_file,
             transactions,
         } => {
             // The transactions first, so that a typo costs no key prompt.
             let payload = given_payload(transactions)?;
-            let key = read_key(wif_file.as_deref(), *network)?;
+            let key = read_share_key(key_file.as_deref(), *network)?;
             let purpose = if *private {
                 Purpose::Swap
             } else {
@@ -221,6 +223,43 @@ fn read_payload<'a>(lines: impl Iterator<Item = &'a str>) -> Result<Payload, Box
     Ok(Payload::from_raw(&raw)?)
 }
 
+/// How the Bitcoin Cash network chooses a Bitcoin private key encoding.
+fn network_kind(network: BitcoinCashNetwork) -> NetworkKind {
+    match network {
+        BitcoinCashNetwork::Mainnet => NetworkKind::Main,
+        BitcoinCashNetwork::Chipnet
+        | BitcoinCashNetwork::Regtest
+        | BitcoinCashNetwork::Scalenet => NetworkKind::Test,
+    }
+}
+
+/// A share key from `file` as 32 raw bytes, or from a hidden prompt as 64
+/// hex characters. Never a wallet export, and never generated here.
+fn read_share_key(
+    file: Option<&Path>,
+    network: BitcoinCashNetwork,
+) -> Result<TradeKey, Box<dyn Error>> {
+    let secret = match file {
+        Some(path) => {
+            let bytes = std::fs::read(path)?;
+            <[u8; 32]>::try_from(bytes.as_slice())
+                .map_err(|_| "the share key file must hold exactly 32 raw bytes")?
+        }
+        None => {
+            let text = rpassword::prompt_password("Share key (64 hex characters): ")?;
+            parse_hex_key(&text)?
+        }
+    };
+    let chosen = PrivateKey::from_slice(&secret, network_kind(network))
+        .map_err(|_| "the share key is not a valid secp256k1 key")?;
+    Ok(TradeKey::new(chosen))
+}
+
+/// A 32-byte share key from 64 hex characters.
+fn parse_hex_key(text: &str) -> Result<[u8; 32], Box<dyn Error>> {
+    Ok(<[u8; 32]>::from_hex(text.trim()).map_err(|_| "the share key is not 32 bytes of hex")?)
+}
+
 /// The hash of the first share on the share chain of `network`.
 fn genesis(network: BitcoinCashNetwork) -> Result<BlockHash, Box<dyn Error>> {
     let genesis = bch_genesis::build(network.share_network());
@@ -241,7 +280,7 @@ fn sign_note(
         size: u32::try_from(payload.size())?,
         expiry,
     };
-    let note = claim.sign(purpose, key, genesis(network)?)?;
+    let note = claim.sign(purpose, key, network)?;
     let share_address = BchShareAddress::new(network.share_network(), key.pubkey_hash());
     Ok(json!({
         "id": claim.id.to_string(),
@@ -286,6 +325,7 @@ impl Way {
     fn route(&self) -> Result<PoolRoute, Box<dyn Error>> {
         Ok(PoolRoute {
             network: self.network.legacy_network(),
+            bitcoin_cash_network: self.network,
             chain: Chain::BitcoinCash,
             genesis_hash: genesis(self.network)?,
             proxy: self.proxy.clone(),
@@ -473,6 +513,21 @@ mod tests {
         TradeKey::new(PrivateKey::from_slice(&[0x5e; 32], NetworkKind::Test).unwrap())
     }
 
+    #[test]
+    fn a_share_key_file_is_32_raw_bytes_and_a_prompt_is_hex() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("share.key");
+        std::fs::write(&path, [0x5e; 32]).unwrap();
+        let from_file = read_share_key(Some(&path), BitcoinCashNetwork::Chipnet).unwrap();
+        assert_eq!(from_file.pubkey_hash(), key().pubkey_hash());
+
+        // Any other length, or a text key export, is refused.
+        std::fs::write(&path, b"not a 32-byte key").unwrap();
+        assert!(read_share_key(Some(&path), BitcoinCashNetwork::Chipnet).is_err());
+        assert_eq!(parse_hex_key(&"5e".repeat(32)).unwrap(), [0x5e; 32]);
+        assert!(parse_hex_key("5e").is_err());
+    }
+
     fn transaction(spends: OutPoint) -> Transaction {
         Transaction {
             version: transaction::Version::TWO,
@@ -522,9 +577,8 @@ mod tests {
                 .unwrap()
                 .starts_with("tp2pool:q")
         );
-        let genesis = |network| genesis(network).unwrap();
-        assert!(note.is_signed(genesis(BitcoinCashNetwork::Chipnet)));
-        assert!(!note.is_signed(genesis(BitcoinCashNetwork::Mainnet)));
+        assert!(note.is_signed(BitcoinCashNetwork::Chipnet));
+        assert!(!note.is_signed(BitcoinCashNetwork::Mainnet));
         assert_eq!(note.purpose, Purpose::Note);
         assert_eq!(printed["private"], false);
 

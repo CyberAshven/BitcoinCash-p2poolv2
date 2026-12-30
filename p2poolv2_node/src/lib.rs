@@ -31,6 +31,9 @@ use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
 use p2poolv2_lib::node::actor::NodeHandle;
 use p2poolv2_lib::node::bch_header_feeder::relay_templates_learning_prevs;
 use p2poolv2_lib::node::operator_name::operator_signature;
+use p2poolv2_lib::node::trusted_share::{
+    set_current_deep_split, set_current_warning, status_from_store, verify_store_trusted_shares,
+};
 use p2poolv2_lib::node::weak_share_worker::{WeakShareEventSender, WeakShareNetwork};
 use p2poolv2_lib::pool_difficulty::PoolDifficulty;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
@@ -56,7 +59,7 @@ use signal::{ShutdownReason, setup_signal_handler};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -236,6 +239,13 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         error!("Refusing to start: {error}");
         return Err(ExitCode::FAILURE);
     }
+    let trusted_shares = match config.trusted_shares() {
+        Ok(trusted_shares) => trusted_shares,
+        Err(error) => {
+            error!("Refusing to start: [network] trusted_share: {error}");
+            return Err(ExitCode::FAILURE);
+        }
+    };
     if config.ignored_sv2_backward_compatible {
         warn!(
             "[stratum] {RETIRED_SV2_BACKWARD_COMPATIBLE_KEY} is ignored: it is no longer a setting. A Bitcoin Cash node always requires the large templates extension (0x4C54) of its Job Declaration and work-selection Mining clients and of its Template Provider, and logs a warning naming each one it refuses. Remove {RETIRED_SV2_BACKWARD_COMPATIBLE_KEY} from the config."
@@ -252,6 +262,8 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         Store::new(config.store.path.clone(), false)
             .unwrap()
             .with_chain(config.stratum.chain)
+            .with_trusted_shares(trusted_shares)
+            .with_publish_deep_split_global(true)
             .with_whole_weak_shares_kept(config.store.keep_whole_weak_shares)
             .with_script_history(config.electrum.enabled)
             .unwrap(),
@@ -291,6 +303,26 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         error!("Failed to initialise chain at {}: {e}", config.store.path);
         return Err(ExitCode::FAILURE);
     }
+
+    if let Err(reason) = verify_store_trusted_shares(&store) {
+        error!("Refusing to start: {reason}");
+        return Err(ExitCode::FAILURE);
+    }
+    for trusted in store.trusted_shares() {
+        info!(
+            "Enforcing trusted share at height {}: {} ({:?})",
+            trusted.height, trusted.hash, trusted.source
+        );
+    }
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let trusted_status = status_from_store(&store, chain_store_handle.is_current(), now_secs);
+    if let Some(warning) = &trusted_status.warning_message {
+        warn!("Trusted share warning: {warning}");
+    }
+    set_current_warning(trusted_status.warning_message);
+    set_current_deep_split(None);
 
     let Ok(tip) = chain_store_handle.get_chain_tip() else {
         error!("No chain tip found. Exiting.");
@@ -841,4 +873,59 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
 
 fn bch_share_network(network: BitcoinCashNetwork) -> BchShareNetwork {
     network.share_network()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use p2poolv2_lib::shares::bch_genesis::genesis_for_stratum;
+    use p2poolv2_lib::test_utils::{TestShareBlockBuilder, confirm_test_block};
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn build_node_refuses_to_start_when_store_disagrees_with_trusted_share() {
+        let store_dir = tempdir().unwrap();
+        let store_path = store_dir.path().to_str().unwrap().to_string();
+        let mut config = Config::load("../config.sample.toml").unwrap();
+        config.stratum.chain = Chain::BitcoinCash;
+        config.stratum.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+        config.store.path = store_path.clone();
+        let config = config.with_bitcoin_cash_network_derived();
+
+        let genesis = genesis_for_stratum(&config.stratum).unwrap();
+        let share_1 = TestShareBlockBuilder::new()
+            .prev_share_blockhash(genesis.block_hash().to_string())
+            .nonce(0xe969_6801)
+            .build();
+        let other_hash = TestShareBlockBuilder::new()
+            .prev_share_blockhash(genesis.block_hash().to_string())
+            .nonce(0xe969_6802)
+            .build()
+            .block_hash();
+        {
+            let store = Arc::new(
+                Store::new(store_path, false)
+                    .unwrap()
+                    .with_chain(config.stratum.chain),
+            );
+            let (write_tx, write_rx) = write_channel();
+            let store_writer = StoreWriter::new(store.clone(), write_rx);
+            let writer_task = tokio::task::spawn_blocking(move || store_writer.run());
+            let store_handle = StoreHandle::new(store, write_tx);
+            let chain_store_handle = ChainStoreHandle::new(store_handle, config.stratum.network)
+                .with_bitcoin_cash_network(config.stratum.bitcoin_cash_network);
+            chain_store_handle
+                .init_for_mode(genesis, config.stratum.mode)
+                .await
+                .unwrap();
+            confirm_test_block(&chain_store_handle, &share_1).await;
+            drop(chain_store_handle);
+            writer_task.await.unwrap();
+        }
+
+        let mut mismatch_config = config;
+        mismatch_config.network.trusted_share = Some(format!("1:{other_hash}"));
+        let result = build_node(mismatch_config).await;
+        assert!(matches!(result, Err(ExitCode::FAILURE)));
+    }
 }

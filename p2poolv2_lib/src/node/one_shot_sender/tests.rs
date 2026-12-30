@@ -189,6 +189,7 @@ const GENESIS: [u8; 32] = [0x11; 32];
 fn route(proxy: Option<String>) -> PoolRoute {
     PoolRoute {
         network: bitcoin::Network::Regtest,
+        bitcoin_cash_network: BitcoinCashNetwork::Regtest,
         chain: Chain::BitcoinCash,
         genesis_hash: BlockHash::from_byte_array(GENESIS),
         proxy,
@@ -207,8 +208,9 @@ fn claim(size: usize) -> Claim {
 }
 
 fn signed(claim: Claim, purpose: Purpose) -> SignedClaim {
-    let genesis = BlockHash::from_byte_array(GENESIS);
-    claim.sign(purpose, &signing_key(), genesis).unwrap()
+    claim
+        .sign(purpose, &signing_key(), BitcoinCashNetwork::Regtest)
+        .unwrap()
 }
 
 fn note(size: usize) -> SignedClaim {
@@ -463,7 +465,7 @@ async fn a_sender_waits_for_the_node_to_announce() {
         ..claim(size)
     };
     let elsewhere = claim(size)
-        .sign(Purpose::Note, &signing_key(), BlockHash::all_zeros())
+        .sign(Purpose::Note, &signing_key(), BitcoinCashNetwork::Chipnet)
         .unwrap();
     let notes = |note: SignedClaim| Some(OutOfBandMessage::Notes(vec![note]));
     let request = signed(claim(size), Purpose::Swap);
@@ -494,8 +496,8 @@ async fn a_sender_waits_for_the_node_to_announce() {
             None,
             Err(NotTaken::NotAnnounced),
         ),
-        // The note of another payload, and one that is not signed for this
-        // share chain, are no answer.
+        // The note of another payload, and one signed for another network,
+        // are no answer.
         (
             &swap,
             OutOfBandMessage::Swap(request.clone()),

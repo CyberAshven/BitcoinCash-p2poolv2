@@ -583,3 +583,82 @@ fn test_latest_accepted_and_orphaned_blocks_merge_highest_first() {
         ]
     );
 }
+
+#[test]
+fn test_has_found_block_matches_candidate_entry() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let mut share = TestShareBlockBuilder::new().nonce(0xe9695792).build();
+    share.header.bitcoin_header = genesis_block(bitcoin::Network::Regtest).header;
+    let height = share.header.bitcoin_height;
+    let block_hash = share.header.bitcoin_header.block_hash();
+    let mut batch = Store::get_write_batch();
+    store.put_found_block_if_bitcoin_block(&share.header, &mut batch);
+    store.commit_batch(batch).unwrap();
+
+    assert!(store.has_found_block(height, &block_hash).unwrap());
+    assert!(!store.has_found_block(height + 1, &block_hash).unwrap());
+    assert!(
+        !store
+            .has_found_block(height, &BlockHash::from_byte_array([0x44; 32]))
+            .unwrap()
+    );
+}
+
+#[test]
+fn test_has_found_block_matches_accepted_entry() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let block = accepted_block(200);
+    assert!(store.record_accepted_found_block(&block).unwrap());
+
+    assert!(
+        store
+            .has_found_block(block.bitcoin_height, &block.bitcoin_blockhash)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .has_found_block(block.bitcoin_height + 1, &block.bitcoin_blockhash)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .has_found_block(
+                block.bitcoin_height,
+                &BlockHash::from_byte_array([0x44; 32])
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn test_has_found_block_matches_orphaned_entry() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let block = accepted_block(201);
+    assert!(store.record_accepted_found_block(&block).unwrap());
+    assert!(store.record_orphaned_found_block(&block).unwrap());
+
+    assert!(
+        store
+            .has_found_block(block.bitcoin_height, &block.bitcoin_blockhash)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .has_found_block(block.bitcoin_height + 1, &block.bitcoin_blockhash)
+            .unwrap()
+    );
+}
+
+#[test]
+fn test_has_found_block_returns_false_for_unknown_block() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    assert!(
+        !store
+            .has_found_block(300, &BlockHash::from_byte_array([0x55; 32]))
+            .unwrap()
+    );
+}

@@ -68,6 +68,11 @@ impl Store {
             header.prev_share_blockhash
         );
 
+        if self.is_deep_split_stopped() {
+            debug!("Skipping organise_header for {blockhash}: paused on deep share-chain split");
+            return Ok(None);
+        }
+
         let mut metadata = match self.get_block_metadata(&blockhash) {
             Ok(existing) => {
                 debug!("Block {blockhash} already has metadata, skipping header setup");
@@ -104,22 +109,102 @@ impl Store {
         debug!("top candidate {:?}", top_candidate);
         debug!("top confirmed {:?}", top_confirmed);
 
+        if self.block_conflicts_with_trusted_shares_fast(
+            &blockhash,
+            &header.prev_share_blockhash,
+            &metadata,
+        )? {
+            info!(
+                "Refusing candidate update to {blockhash}: branch does not match a trusted share"
+            );
+            return Ok(None);
+        }
+
         if let Some(extended_height) =
             self.should_extend_candidates(header, &metadata, top_candidate.as_ref())?
         {
+            if top_candidate
+                .as_ref()
+                .is_none_or(|top| top_confirmed.height > top.height)
+                && self.branch_conflicts_with_trusted_shares(
+                    &blockhash,
+                    &header.prev_share_blockhash,
+                    &metadata,
+                    top_candidate.as_ref(),
+                    &top_confirmed,
+                )?
+            {
+                info!(
+                    "Refusing candidate update to {blockhash}: branch does not match a trusted share"
+                );
+                return Ok(None);
+            }
+            if self.detect_deep_split_before_candidate_extension(
+                &blockhash,
+                extended_height,
+                metadata.chain_work,
+                u64::from(header.time),
+                top_candidate.as_ref(),
+                &top_confirmed,
+            )? {
+                return Ok(None);
+            }
             return self.extend_candidate_chain(&blockhash, extended_height, &mut metadata, batch);
         }
 
+        // Check both arrival orders (heavier-second and weaker-second) when
+        // behind, skipping blocks already on the candidate chain.
+        if metadata.chain != ChainMembership::Candidate
+            && self.detect_and_stop_deep_split(
+                &blockhash,
+                &header.prev_share_blockhash,
+                &metadata,
+                top_candidate.as_ref(),
+                &top_confirmed,
+            )?
+        {
+            return Ok(None);
+        }
+
         if self.should_reorg_candidate(&blockhash, &metadata, top_candidate.as_ref()) {
+            let incoming_outmatches_confirmed = metadata.expected_height.is_some_and(|height| {
+                self.matched_trusted_share_count(height)
+                    > self.matched_trusted_share_count(top_confirmed.height)
+            });
             // Refuse, without walking the branch again, a reorg refused before
             // for forking below the reorg floor, or one to a child of such a
-            // refused block.
-            if self.reorg_refused_before(&blockhash, &header.prev_share_blockhash)? {
+            // refused block. A branch reaching more trusted shares than the
+            // confirmed chain is never blocked by the reorg floor.
+            if !incoming_outmatches_confirmed
+                && let Some((split_hash, split_height)) =
+                    self.reorg_refused_before_details(&blockhash, &header.prev_share_blockhash)?
+            {
+                self.record_refused_reorg_split(
+                    &blockhash,
+                    &metadata,
+                    top_candidate.as_ref(),
+                    &top_confirmed,
+                    split_hash,
+                    split_height,
+                );
                 debug!("Refusing candidate reorg to {blockhash}: its branch was refused before");
+                return Ok(None);
+            }
+            if self.branch_conflicts_with_trusted_shares(
+                &blockhash,
+                &header.prev_share_blockhash,
+                &metadata,
+                top_candidate.as_ref(),
+                &top_confirmed,
+            )? {
+                info!(
+                    "Refusing candidate update to {blockhash}: branch does not match a trusted share"
+                );
                 return Ok(None);
             }
             // Refuse a reorg whose branch descends through an Invalid block.
             if self.reorg_branch_has_invalid(&blockhash)? {
+                self.remember_invalid_ancestor_block(blockhash);
                 debug!(
                     "Refusing candidate reorg to {blockhash}: branch passes through an Invalid block"
                 );
@@ -128,7 +213,18 @@ impl Store {
             // Refuse a reorg forking more than MAX_REORG_DEPTH below the
             // confirmed tip: its blocks may spend outputs this node never
             // fetched or stamped with an unknown coinbase root.
-            if self.reorg_branch_forks_below_reorg_floor(&blockhash)? {
+            if !incoming_outmatches_confirmed
+                && let Some((split_hash, split_height)) =
+                    self.reorg_branch_below_reorg_floor(&blockhash)?
+            {
+                self.record_refused_reorg_split(
+                    &blockhash,
+                    &metadata,
+                    top_candidate.as_ref(),
+                    &top_confirmed,
+                    split_hash,
+                    split_height,
+                );
                 info!(
                     "Refusing candidate reorg to {blockhash}: branch forks more than MAX_REORG_DEPTH below the confirmed tip"
                 );
@@ -160,6 +256,23 @@ impl Store {
             batch,
             None,
         )?;
+        if let Some((tip_height, tip_hash)) = new_entries.last().copied() {
+            let tip_work = if tip_hash == *blockhash {
+                Some(metadata.chain_work)
+            } else {
+                self.get_block_metadata(&tip_hash)
+                    .ok()
+                    .map(|meta| meta.chain_work)
+            };
+            if let Some(work) = tip_work {
+                self.refresh_refused_deep_split_local_tip(
+                    &tip_hash,
+                    tip_height,
+                    work,
+                    self.tip_time(&tip_hash),
+                );
+            }
+        }
         debug!("new candidate height after extending candidates {final_height}");
         Ok(Some(final_height))
     }

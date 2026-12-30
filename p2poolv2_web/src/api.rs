@@ -230,8 +230,9 @@ pub struct Hashrate {
     /// of the block effort metric (divide by `network_difficulty`).
     /// Runtime-only node state.
     pub work_since_last_block: Option<f64>,
-    /// Current network difficulty from the newest prepared template. None
-    /// until the first notify is built.
+    /// Current network difficulty: the chain difficulty in force for the
+    /// newest prepared template's parent when known, else the template's
+    /// compact target. None until the first notify is built.
     pub network_difficulty: Option<f64>,
     /// Seconds between Bitcoin Cash blocks now: 600, or 60 after a
     /// network's switch to one-minute blocks. `None` from an older node,

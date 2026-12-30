@@ -149,7 +149,205 @@ async fn what_nothing_answers_for_gets_a_line_to_sign_and_no_check() {
     assert!(page.contains(&line));
     // It stays in the box, to be sent again with the signature.
     assert!(page.contains(&format!(">{TRANSACTION}</textarea>")));
+    assert!(page.contains("name=\"wizard\" value=\"1\""));
+    assert!(page.contains("name=\"walletconnect\" value=\"1\""));
+    assert!(page.contains("name=\"cashconnect\" value=\"1\""));
+    assert!(page.contains("Sign with WizardConnect"));
+    assert!(page.contains("Sign with WalletConnect"));
+    assert!(page.contains("Sign with CashConnect"));
+    assert!(!page.contains("<script"));
     assert!(node.requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_visitor_wallet_connection_waits_for_the_share_count() {
+    for field in ["&walletconnect=1", "&cashconnect=1"] {
+        let node = PublicNode::new(Vec::new()).await;
+        let out_of_band = node.state.out_of_band.as_ref().unwrap();
+        let (status, page, headers) = visit(&node.state, form(field)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(page.contains("counting the shares"), "{page}");
+        assert!(!headers.contains_key(header::LOCATION));
+        let start = if field.contains("walletconnect") {
+            crate::api::dashboard::out_of_band::walletconnect::start_visitor(
+                out_of_band,
+                TRANSACTION,
+                BitcoinCashNetwork::Chipnet,
+            )
+            .await
+        } else {
+            crate::api::dashboard::out_of_band::cashconnect::start_visitor(
+                out_of_band,
+                TRANSACTION,
+                BitcoinCashNetwork::Chipnet,
+            )
+            .await
+        };
+        assert!(start.unwrap_err().contains("counting the shares"));
+    }
+}
+
+#[tokio::test]
+async fn visitor_wallet_connector_sessions_are_created_and_fail_without_a_relay() {
+    let node = PublicNode::new(Vec::new()).await;
+    let out_of_band = node.state.out_of_band.as_ref().unwrap();
+    let wc_token = crate::api::dashboard::out_of_band::walletconnect::start_visitor_for_test(
+        out_of_band,
+        BitcoinCashNetwork::Chipnet,
+    )
+    .await
+    .unwrap();
+    let cc_token = crate::api::dashboard::out_of_band::cashconnect::start_visitor_for_test(
+        out_of_band,
+        BitcoinCashNetwork::Chipnet,
+    )
+    .await
+    .unwrap();
+    let wc = out_of_band
+        .walletconnect
+        .jobs()
+        .get(&wc_token)
+        .await
+        .unwrap();
+    let cc = out_of_band.cashconnect.jobs().get(&cc_token).await.unwrap();
+    match wc.status() {
+        crate::api::dashboard::out_of_band::connector::JobStatus::Pairing { uri, .. } => {
+            assert!(uri.starts_with("wc:"), "{uri}");
+        }
+        other => panic!("expected WalletConnect pairing, got {other:?}"),
+    }
+    match cc.status() {
+        crate::api::dashboard::out_of_band::connector::JobStatus::Pairing { uri, .. } => {
+            assert!(uri.starts_with("bch-cc-v1:"), "{uri}");
+        }
+        other => panic!("expected CashConnect pairing, got {other:?}"),
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let wc = out_of_band
+            .walletconnect
+            .jobs()
+            .get(&wc_token)
+            .await
+            .unwrap();
+        let cc = out_of_band.cashconnect.jobs().get(&cc_token).await.unwrap();
+        let wc_failed = matches!(
+            wc.status(),
+            crate::api::dashboard::out_of_band::connector::JobStatus::Failed { .. }
+        );
+        let cc_failed = matches!(
+            cc.status(),
+            crate::api::dashboard::out_of_band::connector::JobStatus::Failed { .. }
+        );
+        if wc_failed && cc_failed {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "connector jobs did not fail against the local test relay"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_wallet_connection_says_so() {
+    let node = PublicNode::new(Vec::new()).await;
+    let (status, page, _) = get_with(
+        &node.state,
+        "/dashboard/transaction/wizard/deadbeef",
+        public(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(page.contains("This wallet connection expired or does not exist."));
+    assert!(!page.contains("<script"));
+}
+
+#[tokio::test]
+async fn a_walletconnect_connection_shows_its_state_without_script() {
+    let node = PublicNode::new(Vec::new()).await;
+    node.state
+        .out_of_band
+        .as_ref()
+        .unwrap()
+        .walletconnect
+        .insert_for_test(
+            "wcdead".to_string(),
+            crate::api::dashboard::out_of_band::connector::JobStatus::Failed {
+                reason: "no shares".to_string(),
+            },
+            PAGE,
+        )
+        .await;
+    let (status, page, headers) = get_with(
+        &node.state,
+        "/dashboard/transaction/walletconnect/wcdead",
+        public(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(page.contains("no shares"));
+    assert!(!page.contains("<script"));
+}
+
+#[tokio::test]
+async fn a_cashconnect_connection_shows_its_state_without_script() {
+    let node = PublicNode::new(Vec::new()).await;
+    node.state
+        .out_of_band
+        .as_ref()
+        .unwrap()
+        .cashconnect
+        .insert_for_test(
+            "ccdead".to_string(),
+            crate::api::dashboard::out_of_band::connector::JobStatus::Waiting {
+                wallet: "CashConnect wallet".to_string(),
+                note: "sandboxed key".to_string(),
+            },
+            PAGE,
+        )
+        .await;
+    let (status, page, headers) = get_with(
+        &node.state,
+        "/dashboard/transaction/cashconnect/ccdead",
+        public(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(page.contains("CashConnect wallet"));
+    assert!(page.contains("sandboxed key"));
+    assert!(!page.contains("<script"));
+}
+
+#[tokio::test]
+async fn a_wallet_connection_shows_its_state_without_script() {
+    let node = PublicNode::new(Vec::new()).await;
+    node.state
+        .out_of_band
+        .as_ref()
+        .unwrap()
+        .wizard
+        .insert_for_test(
+            "deadbeef".to_string(),
+            crate::api::dashboard::out_of_band::wizard::JobStatus::Failed {
+                reason: "no shares".to_string(),
+            },
+            PAGE,
+        )
+        .await;
+    let (status, page, headers) = get_with(
+        &node.state,
+        "/dashboard/transaction/wizard/deadbeef",
+        public(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(page.contains("no shares"));
+    assert!(!page.contains("<script"));
 }
 
 /// Nobody's shares count before that, on a node that has just started.

@@ -45,8 +45,9 @@ use super::printable::{check_printable, is_printable};
 use super::session::DeclaredJob;
 use super::session::{encode_extension_frame, encode_frame, string_field};
 use crate::accounting::payout::simple_pplns::SimplePplnsShare;
-use crate::accounting::stats::metrics::MetricsHandle;
+use crate::accounting::stats::metrics::{HASHES_PER_DIFFICULTY, MetricsHandle};
 use crate::config::{BitcoinCashNetwork, Chain, PoolMode};
+use crate::shares::band::JobBand;
 use crate::stratum::difficulty_adjuster::{
     DifficultyAdjuster, DifficultyAdjusterTrait, TARGET_DRR,
 };
@@ -241,7 +242,8 @@ struct Channel {
     standard_enonce2: [u8; 8],
     /// Easiest target the device accepts, from its latest open/update request.
     max_target: Target,
-    /// Active jobs retain the target and credit assigned before hashing started.
+    /// Active jobs retain the target and credit assigned before hashing
+    /// started, until a hash at an easier one eases them (`Channel::credit`).
     jobs: BTreeMap<u32, ChannelJob>,
     next_job_id: u32,
     /// Parent and nbits of the channel's latest `SetNewPrevHash`. The jobs
@@ -349,6 +351,77 @@ impl Channel {
         (!mines_declared_job).then_some(reason)
     }
 
+    /// Hold the session at the difficulty from which `prepared` pays its
+    /// miner (`PreparedNotifyParams::session_ceiling_difficulty`), and return
+    /// the `SetTarget` for channel `channel_id`, which is this one, when that
+    /// moved it. The next job inserted has the new target, so the caller
+    /// sends the frame ahead of it.
+    ///
+    /// `job_band` is the band of the pool's own job. A channel with a
+    /// declared job is held as if the pool's job were at the minimum too: a
+    /// declared job always is, and it is the one its miner works on.
+    fn hold_difficulty(
+        &mut self,
+        channel_id: u32,
+        mode: PoolMode,
+        prepared: &PreparedNotifyParams,
+        job_band: Option<JobBand>,
+        miner_hashrate: Option<f64>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let has_declared_job = self.jobs.values().any(|job| job.declared);
+        let ceiling = job_share_difficulty_ceiling(
+            mode,
+            prepared.session_ceiling_difficulty(
+                job_band.filter(|_| !has_declared_job),
+                self.session
+                    .settled_hashrate(miner_hashrate, SystemTime::now()),
+            ),
+        );
+        self.session
+            .hold_share_difficulty_ceiling(ceiling)
+            .map(|_| self.set_target_frame(channel_id))
+            .transpose()
+    }
+
+    /// The `SetTarget` that tells the client of channel `channel_id`, which
+    /// is this one, the target its jobs have from now on.
+    fn set_target_frame(&self, channel_id: u32) -> Result<Vec<u8>, String> {
+        encode_frame(
+            SetTarget {
+                channel_id,
+                target: u256(&self.current_target().to_le_bytes())?,
+            },
+            MESSAGE_TYPE_SET_TARGET,
+        )
+    }
+
+    /// The target of a job given out now: the session's difficulty, never
+    /// easier than the device accepts.
+    fn current_target(&self) -> Target {
+        target_for_difficulty(self.session.difficulty_adjuster.get_current_difficulty())
+            .min(self.max_target)
+    }
+
+    /// The difficulty `block_hash`, handed in on job `job_id`, is credited at,
+    /// or `None` when it is refused.
+    ///
+    /// That is the difficulty of the job. A hash that misses the job's target
+    /// and meets the easier one the channel has now eases the job to it: a
+    /// `SetTarget` is for the jobs after it, but some clients go by it at
+    /// once, and end the connection when their shares are refused. Such a
+    /// client hands in every hash that meets the easier target, so from then
+    /// on all of them count at its difficulty. Counting some at the harder
+    /// one as well would measure the miner at up to twice its hash rate.
+    fn credit(&mut self, job_id: u32, block_hash: BlockHash) -> Option<u64> {
+        let current_target = self.current_target();
+        let job = self.jobs.get_mut(&job_id)?;
+        if !job.target.is_met_by(block_hash) && current_target.is_met_by(block_hash) {
+            job.target = current_target;
+            job.difficulty = whole_difficulty(current_target);
+        }
+        job.target.is_met_by(block_hash).then_some(job.difficulty)
+    }
+
     /// Whether this channel gave out `job_id`, now or before. Ids count up
     /// from 1 and wrap, so one issued less than half the id space ago is
     /// behind `next_job_id`.
@@ -373,18 +446,13 @@ impl Channel {
     ) -> u32 {
         let job_id = self.next_job_id;
         self.next_job_id = self.next_job_id.wrapping_add(1);
-        let target =
-            target_for_difficulty(self.session.difficulty_adjuster.get_current_difficulty())
-                .min(self.max_target);
-        let difficulty = target
-            .difficulty(Network::Bitcoin)
-            .min(u128::from(u64::MAX)) as u64;
+        let target = self.current_target();
         self.jobs.insert(
             job_id,
             ChannelJob {
                 held,
                 target,
-                difficulty,
+                difficulty: whole_difficulty(target),
                 tip,
                 declared,
                 merkle_root,
@@ -465,6 +533,10 @@ impl MiningChannels {
     /// rebuilt size is checked against what the declared template's
     /// `max_coinbase_size` leaves for outputs before anything is read, and a
     /// job past it closes the connection.
+    ///
+    /// A channel above the difficulty from which the job pays its miner gets
+    /// a `SetTarget` down to it ahead of `SetCustomMiningJob.Success`
+    /// ([`Channel::hold_difficulty`]).
     pub(crate) async fn install_custom_job(
         &mut self,
         request: &SetCustomMiningJob<'_>,
@@ -538,6 +610,7 @@ impl MiningChannels {
             .map_err(|error| error.to_string())?
             .as_secs();
         let max_time = self.ctx.max_block_time(declared.prepared.template(), now);
+        let prepared = Arc::clone(&declared.prepared);
         let (job, proposal) = match validate_custom_job(
             request,
             &outputs,
@@ -638,20 +711,29 @@ impl MiningChannels {
             .map_err(|error| error.to_string())?;
         let tip = (prev_hash, request.nbits);
         channel.move_to_tip(tip);
+        let mut frames = Vec::with_capacity(2);
+        frames.extend(channel.hold_difficulty(
+            request.channel_id,
+            self.ctx.mode,
+            &prepared,
+            None,
+            channel.session.miner_hashrate(&self.ctx.metrics),
+        )?);
         let tracker_job_id = self.ctx.tracker_handle.get_next_declared_job_id();
         self.ctx
             .tracker_handle
             .insert_job_details(tracker_job_id, job);
         let held = HeldJob::new(tracker_job_id, &self.ctx.tracker_handle);
         let job_id = channel.insert_job(held, tip, true, None);
-        Ok(vec![encode_frame(
+        frames.push(encode_frame(
             SetCustomMiningJobSuccess {
                 channel_id: request.channel_id,
                 request_id: request.request_id,
                 job_id,
             },
             MESSAGE_TYPE_SET_CUSTOM_MINING_JOB_SUCCESS,
-        )?])
+        )?);
+        Ok(frames)
     }
 
     /// Channels for one connection, sharing the SV1 stratum context.
@@ -1017,17 +1099,7 @@ impl MiningChannels {
             )?]);
         }
         channel.max_target = maximum_target;
-        let target =
-            target_for_difficulty(channel.session.difficulty_adjuster.get_current_difficulty())
-                .min(channel.max_target)
-                .to_le_bytes();
-        Ok(vec![encode_frame(
-            SetTarget {
-                channel_id,
-                target: u256(&target)?,
-            },
-            MESSAGE_TYPE_SET_TARGET,
-        )?])
+        Ok(vec![channel.set_target_frame(channel_id)?])
     }
 
     /// Send every open channel a job for `prepared`.
@@ -1227,14 +1299,14 @@ impl MiningChannels {
         session.subscribed = true;
         // Open at or below the share difficulty of the job about to be sent,
         // so the first job needs no `SetTarget` (see `job_frames`).
-        //* The connect is granted the chain tip's own share difficulty while
-        //* the chain sits at or above the floor, so a seed above the chain
-        //* comes down and a seed below the floor comes up, all inside this
-        //* handshake before any job is sent.
+        //* The device behind a new channel is not known yet, so it is held
+        //* at the share difficulty of a job at the minimum: a seed above it
+        //* comes down and a seed below the operator's floor comes up, all
+        //* inside this handshake before any job is sent.
         if let Some(prepared) = &current {
             let ceiling = job_share_difficulty_ceiling(
                 self.ctx.mode,
-                prepared.connect_ceiling_difficulty(session.minimum_difficulty),
+                prepared.session_ceiling_difficulty(None, None),
             );
             session.hold_share_difficulty_ceiling(ceiling);
         }
@@ -1365,16 +1437,17 @@ impl MiningChannels {
 
     /// Insert a tracker job for `channel_id` and build its SV2 frames.
     ///
-    /// When the channel's difficulty is above the job's share difficulty, it
-    /// comes down to it first and a `SetTarget` precedes the job, so the
-    /// device throws away no hash that is a share-chain share.
+    /// When the channel's difficulty is above the one from which the job pays
+    /// its miner, it comes down to it first and a `SetTarget` precedes the
+    /// job ([`Channel::hold_difficulty`]), so the device throws away no hash
+    /// that is a share-chain share or a weak share.
     /// Extended coinbase limits are checked before the channel or tracker
     /// changes; an unrepresentable job leaves the channel ready to retry.
     ///
     /// On Bitcoin Cash a miner whose hashrate would make too many shares at
     /// the minimum gets a heavier job inside the difficulty band
-    /// (`band_policy::miner_job_band`), and the ceiling follows that job's
-    /// own bits. The job carries the channel's payout level: the one its
+    /// (`band_policy::miner_job_band`), which pays from that job's own share
+    /// difficulty. The job carries the channel's payout level: the one its
     /// identity chose, or the node's, lowered when the miner would expect
     /// fewer than 3 payments a month (`level_policy::session_payout_level`).
     fn job_frames(
@@ -1399,14 +1472,10 @@ impl MiningChannels {
             let (prefix_length, suffix_length) = prepared.coinbase_part_lengths();
             check_extended_job_fits(prefix_length, suffix_length, self.large_templates)?;
         }
+        let miner_hashrate = channel.session.miner_hashrate(&self.ctx.metrics);
         let (job_band, payout_level) = if is_hydrapool {
             (None, None)
         } else {
-            let miner_hashrate = channel
-                .session
-                .btcaddress
-                .as_deref()
-                .and_then(|address| self.ctx.metrics.miner_hashrate(address));
             (
                 miner_job_band(prepared, miner_hashrate),
                 Some(session_payout_level(
@@ -1416,25 +1485,16 @@ impl MiningChannels {
                 )),
             )
         };
-        let ceiling = job_share_difficulty_ceiling(
-            self.ctx.mode,
-            prepared.session_ceiling_difficulty(job_band, channel.session.minimum_difficulty),
-        );
         let mut frames = Vec::with_capacity(3);
         // A session that moved (down to the job's share difficulty, or up to
         // the configured floor) hears `SetTarget` before this job.
-        if let Some(moved) = channel.session.hold_share_difficulty_ceiling(ceiling) {
-            let target = target_for_difficulty(moved)
-                .min(channel.max_target)
-                .to_le_bytes();
-            frames.push(encode_frame(
-                SetTarget {
-                    channel_id,
-                    target: u256(&target)?,
-                },
-                MESSAGE_TYPE_SET_TARGET,
-            )?);
-        }
+        frames.extend(channel.hold_difficulty(
+            channel_id,
+            self.ctx.mode,
+            prepared,
+            job_band,
+            miner_hashrate,
+        )?);
         let (bitcoin_address, share_owner) = if is_hydrapool {
             (None, None)
         } else {
@@ -1574,8 +1634,6 @@ impl MiningChannels {
             return submit_error(&submission, "invalid-job-id");
         };
         let tracker_job_id = channel_job.held.id();
-        let channel_target = channel_job.target;
-        let difficulty = channel_job.difficulty;
         let Some(job) = self.ctx.tracker_handle.get_job(tracker_job_id) else {
             return submit_error(&submission, "stale-share");
         };
@@ -1626,7 +1684,10 @@ impl MiningChannels {
         // The share is credited at the job's channel difficulty, so Hydrapool
         // stores it only when its hash meets the channel target, as SV1 does
         // with the session difficulty. `ignore_difficulty` never opens this.
-        let hash_meets_channel_target = channel_target.is_met_by(block_hash);
+        let job_difficulty = channel_job.difficulty;
+        let credited_difficulty = channel.credit(submission.job_id, block_hash);
+        let hash_meets_channel_target = credited_difficulty.is_some();
+        let difficulty = credited_difficulty.unwrap_or(job_difficulty);
         let meets_channel_target = self.ctx.ignore_difficulty || hash_meets_channel_target;
         // Only a hash that can be credited is remembered, and it took its
         // work to find. One below every target takes none to make, so
@@ -1698,6 +1759,10 @@ impl MiningChannels {
         let truediff = get_true_difficulty(&block_hash);
         if meets_channel_target {
             channel
+                .session
+                .first_accepted_share
+                .get_or_insert_with(SystemTime::now);
+            channel
                 .authorize_named_worker(
                     share.workername.as_deref().unwrap_or_default(),
                     &self.ctx.metrics,
@@ -1729,17 +1794,8 @@ impl MiningChannels {
         } else {
             frames.extend(submit_error(&submission, "difficulty-too-low")?);
         }
-        if let Some(new_difficulty) = new_difficulty {
-            let target = target_for_difficulty(new_difficulty)
-                .min(channel.max_target)
-                .to_le_bytes();
-            frames.push(encode_frame(
-                SetTarget {
-                    channel_id: submission.channel_id,
-                    target: u256(&target)?,
-                },
-                MESSAGE_TYPE_SET_TARGET,
-            )?);
+        if new_difficulty.is_some() {
+            frames.push(channel.set_target_frame(submission.channel_id)?);
         }
         debug!(
             "SV2 share on channel {}: meets channel target {meets_channel_target}",
@@ -1851,11 +1907,10 @@ fn tlv_value(mut trailing: &[u8], extension_type: u16, field_type: u8) -> Option
     found
 }
 
-/// Share difficulty ceiling of a session whose job asks for `job_ceiling` in
-/// pool `mode`: `None` in Hydrapool mode, which has no share chain, and the
-/// job's own ceiling otherwise. The ceiling itself comes from
-/// `PreparedNotifyParams::session_ceiling_difficulty` (each job) or
-/// [`PreparedNotifyParams::connect_ceiling_difficulty`] (a connect).
+/// Difficulty ceiling of a session whose job asks for `job_ceiling` in pool
+/// `mode`: `None` in Hydrapool mode, which has no share chain, and the job's
+/// own ceiling (`PreparedNotifyParams::session_ceiling_difficulty`)
+/// otherwise.
 fn job_share_difficulty_ceiling(mode: PoolMode, job_ceiling: Option<u64>) -> Option<u64> {
     match mode {
         PoolMode::Hydrapool => None,
@@ -1879,6 +1934,14 @@ pub(crate) fn target_for_difficulty(difficulty: u64) -> Target {
     Target::from_be_bytes(quotient)
 }
 
+/// The difficulty of `target` rounded down, at which a hash that meets it is
+/// credited.
+fn whole_difficulty(target: Target) -> u64 {
+    target
+        .difficulty(Network::Bitcoin)
+        .min(u128::from(u64::MAX)) as u64
+}
+
 /// The `max_target` of an open request: a little-endian U256. A malformed
 /// one (not 32 bytes) leaves the channel uncapped.
 fn device_max_target(max_target: &[u8]) -> Target {
@@ -1898,9 +1961,6 @@ struct OpenRequest<'a> {
     max_target: &'a [u8],
     min_extranonce_size: u16,
 }
-
-/// Hashes a difficulty-1 share takes on average.
-const HASHES_PER_DIFFICULTY: f64 = 4_294_967_296.0;
 
 /// The first difficulty of a channel whose client declares
 /// `nominal_hash_rate` hashes a second: the difficulty the adjuster settles
