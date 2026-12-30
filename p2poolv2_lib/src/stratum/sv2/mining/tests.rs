@@ -259,11 +259,10 @@ async fn a_declared_job_past_the_minimum_difficulty_mark_is_refused() {
 }
 
 /// On chipnet the template can switch to minimum-difficulty bits (`1d00ffff`)
-/// while the parent hash stays the same. A declared job prepared against the
-/// earlier bits gets `stale-chain-tip`, not `invalid-custom-job`, both when
-/// carrying the old bits and when carrying the flipped bits.
-#[tokio::test]
-async fn a_declared_job_on_previous_bits_after_minimum_difficulty_switch_is_a_stale_chain_tip() {
+/// while the parent hash stays the same. Declares a job prepared before that
+/// switch, asks for it with `nbits` (its own when `None`) after the switch,
+/// checks that no job is installed and returns the error code.
+async fn error_for_a_declared_job_after_the_bits_switch(nbits: Option<u32>) -> String {
     let (ctx, _emissions, _directories) = test_bch_stratum_context("http://127.0.0.1:1").await;
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let mut open = open_extended_request(&bch_identity());
@@ -272,42 +271,50 @@ async fn a_declared_job_on_previous_bits_after_minimum_difficulty_switch_is_a_st
         .await
         .unwrap();
     let prepared = test_bch_prepared();
-    let mut flipped_template = prepared.template().as_ref().clone();
-    flipped_template.bits = "1d00ffff".into();
-    assert_eq!(
-        flipped_template.previousblockhash,
-        prepared.template().previousblockhash
+    let mut switched_template = prepared.template().as_ref().clone();
+    switched_template.bits = "1d00ffff".into();
+    assert_ne!(switched_template.bits, prepared.template().bits);
+    let current = test_bch_prepared_for_template(switched_template);
+    let token = prepared
+        .mining_job_token([1; 32], prepared.template().curtime)
+        .unwrap();
+    let (mut request_bytes, declared) = test_bch_custom_job(
+        Arc::clone(&prepared),
+        token,
+        vec![],
+        false,
+        prepared.template().coinbasevalue,
     );
-    assert_ne!(flipped_template.bits, prepared.template().bits);
-    let current = test_bch_prepared_for_template(flipped_template);
+    let mut request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
+    request.nbits = nbits.unwrap_or(request.nbits);
+    let frames = channels
+        .install_custom_job(&request, Vec::new(), declared, Some(current))
+        .await
+        .unwrap();
+    assert!(channels.channels[&1].jobs.is_empty());
+    let mut response_payload = payload(&frames[0]);
+    let error = SetCustomMiningJobError::from_bytes(&mut response_payload).unwrap();
+    error.error_code.as_utf8_or_hex()
+}
 
-    for (nonce, override_nbits) in [(1u8, None), (2u8, Some(0x1d00_ffff))] {
-        let token = prepared
-            .mining_job_token([nonce; 32], prepared.template().curtime)
-            .unwrap();
-        let (mut request_bytes, declared) = test_bch_custom_job(
-            Arc::clone(&prepared),
-            token,
-            vec![],
-            false,
-            prepared.template().coinbasevalue,
-        );
-        let mut request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
-        if let Some(nbits) = override_nbits {
-            request.nbits = nbits;
-        }
-        let frames = channels
-            .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&current)))
-            .await
-            .unwrap();
-        let mut response_payload = payload(&frames[0]);
-        let error = SetCustomMiningJobError::from_bytes(&mut response_payload).unwrap();
-        assert_eq!(
-            error.error_code.as_utf8_or_hex(),
-            ERROR_CODE_SET_CUSTOM_MINING_JOB_STALE_CHAIN_TIP
-        );
-        assert!(channels.channels[&1].jobs.is_empty());
-    }
+/// A job that keeps the bits from before the switch was installed before this
+/// check and took the channel back to the old bits.
+#[tokio::test]
+async fn a_declared_job_with_its_own_old_bits_after_the_bits_switch_is_a_stale_chain_tip() {
+    assert_eq!(
+        error_for_a_declared_job_after_the_bits_switch(None).await,
+        ERROR_CODE_SET_CUSTOM_MINING_JOB_STALE_CHAIN_TIP
+    );
+}
+
+/// A job that carries the new bits on a token from before the switch got
+/// `invalid-custom-job` before this check.
+#[tokio::test]
+async fn a_declared_job_with_the_new_bits_on_an_old_token_is_a_stale_chain_tip() {
+    assert_eq!(
+        error_for_a_declared_job_after_the_bits_switch(Some(0x1d00_ffff)).await,
+        ERROR_CODE_SET_CUSTOM_MINING_JOB_STALE_CHAIN_TIP
+    );
 }
 
 /// On an unchanged template (same parent hash and same bits), a declared job
