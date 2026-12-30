@@ -64,6 +64,17 @@ nav[aria-label="breadcrumb"] ul {
   font-size: 0.78rem;
   padding-top: 0.5rem;
 }
+.payout-note {
+  font-size: 0.72rem;
+  color: var(--pico-muted-color);
+  margin: 0.5rem 0 0;
+}
+.payout-more {
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
 .more-row .page-of {
   align-self: center;
   font-size: 0.78rem;

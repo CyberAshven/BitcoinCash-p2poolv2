@@ -39,6 +39,11 @@ pub enum Route {
     /// The peers page: every connected peer, longest uptime first. The
     /// overview lists the few longest-connected ones.
     Peers,
+    /// The payouts page: every payee the current PPLNS window credits,
+    /// paged. The overview previews the five biggest.
+    Payouts {
+        page: usize,
+    },
     Help,
     /// The API URL and login; the node's own pages need none.
     Settings,
@@ -151,6 +156,9 @@ impl Route {
             },
             ("share", hash) if !hash.is_empty() => Route::Share(url_decode(hash)),
             ("peers", _) => Route::Peers,
+            ("payouts", _) => Route::Payouts {
+                page: page_of(query),
+            },
             ("help", _) => Route::Help,
             ("settings", _) => Route::Settings,
             ("search", _) => Route::Search(query_value(query, "q").unwrap_or_default()),
@@ -175,6 +183,7 @@ impl Route {
             ),
             Route::Share(hash) => format!("#/share/{}", url_component(hash)),
             Route::Peers => "#/peers".to_string(),
+            Route::Payouts { page } => format!("#/payouts{}", page_suffix('?', *page)),
             Route::Help => "#/help".to_string(),
             Route::Settings => "#/settings".to_string(),
             Route::Search(text) => format!("#/search?q={}", url_component(text)),
@@ -257,6 +266,14 @@ mod tests {
         assert_eq!(Route::parse("#/peers"), Route::Peers);
         assert_eq!(Route::Peers.href(), "#/peers");
         assert_eq!(Route::parse(&Route::Peers.href()), Route::Peers);
+    }
+
+    #[test]
+    fn test_the_payouts_route_round_trips_its_page() {
+        assert_eq!(Route::parse("#/payouts"), Route::Payouts { page: 1 });
+        assert_eq!(Route::parse("#/payouts?page=3"), Route::Payouts { page: 3 });
+        assert_eq!(Route::Payouts { page: 1 }.href(), "#/payouts");
+        assert_eq!(Route::Payouts { page: 3 }.href(), "#/payouts?page=3");
     }
 
     #[test]

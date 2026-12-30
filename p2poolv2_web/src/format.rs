@@ -231,6 +231,32 @@ pub fn optional(value: Option<f64>, format: fn(f64) -> String) -> String {
     value.map(format).unwrap_or_else(|| UNKNOWN.to_string())
 }
 
+/// Satoshis as BCH, to four decimals, e.g. `3.1250`. Used by the Payouts
+/// card and page for expected payouts and the window's coinbase total;
+/// four places read as a payout and keep the columns narrow. A smaller
+/// amount than the last place prints `<0.0001`, because `0.0000` would read
+/// as nothing.
+pub fn fmt_bch(sats: f64) -> String {
+    if sats > 0.0 && sats < 10_000.0 {
+        return "<0.0001".to_string();
+    }
+    format!("{:.4}", sats / 100_000_000.0)
+}
+
+/// An output's share of the coinbase total, as the Payouts table's percent.
+/// Two decimals with a floor: a payout under one hundredth of a percent
+/// would print `0.00%` and read as nothing, so it prints `<0.01%` instead.
+pub fn fmt_share(fraction: f64) -> String {
+    let share = fraction * 100.0;
+    if share == 0.0 {
+        return "0%".to_string();
+    }
+    if share < 0.01 {
+        return "<0.01%".to_string();
+    }
+    format!("{share:.2}%")
+}
+
 /// A fraction as a percentage with two decimals.
 pub fn percent(fraction: f64) -> String {
     format!("{:.2}%", fraction * 100.0)
@@ -372,6 +398,27 @@ mod tests {
         assert_eq!(fmt_bp(50), "0.5%");
         assert_eq!(fmt_bp(125), "1.25%");
         assert_eq!(fmt_bp(150), "1.5%");
+    }
+
+    #[test]
+    fn test_payout_amounts_print_as_bch_to_four_decimals() {
+        assert_eq!(fmt_bch(0.0), "0.0000");
+        assert_eq!(fmt_bch(0.4), "<0.0001");
+        assert_eq!(fmt_bch(1.0), "<0.0001");
+        assert_eq!(fmt_bch(9_999.0), "<0.0001");
+        assert_eq!(fmt_bch(10_000.0), "0.0001");
+        assert_eq!(fmt_bch(125_000_000.0), "1.2500");
+        assert_eq!(fmt_bch(312_500_000.0), "3.1250");
+    }
+
+    #[test]
+    fn test_payout_shares_print_as_percents_with_a_floor() {
+        assert_eq!(fmt_share(0.0), "0%");
+        assert_eq!(fmt_share(0.000_01), "<0.01%");
+        assert_eq!(fmt_share(0.001), "0.10%");
+        assert_eq!(fmt_share(0.123_4), "12.34%");
+        assert_eq!(fmt_share(0.5), "50.00%");
+        assert_eq!(fmt_share(1.0), "100.00%");
     }
 
     #[test]

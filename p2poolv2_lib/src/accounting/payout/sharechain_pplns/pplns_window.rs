@@ -953,6 +953,14 @@ struct ScriptPayee {
     never_drawn: bool,
 }
 
+/// The parts of one credit's weight that `ShareCuts::split_parts` gives the
+/// donation key, the fee address and the payee, in units of `1 / SCALE`.
+struct ShareCutParts {
+    donation: Option<(usize, u128)>,
+    fee: Option<(usize, u128)>,
+    payee: u128,
+}
+
 /// The donation and fee one Bitcoin Cash share takes from its own weight, in
 /// basis points, each with its recipient's key in `address_keys`, so the
 /// recipients are summed and split like any payee. `None` for no cut.
@@ -986,14 +994,9 @@ impl ShareCuts {
         self.split_weight(credit.weight, credit.internal_key, weights)
     }
 
-    /// Add `weight` to `weights` at `payee_key` split by these cuts, in
-    /// units of `1 / SCALE`.
-    fn split_weight(
-        self,
-        weight: u128,
-        payee_key: usize,
-        weights: &mut [u128],
-    ) -> Result<(), &'static str> {
+    /// The parts of `weight` these cuts give the donation key, the fee
+    /// address and the payee, in units of `1 / SCALE`.
+    fn split_parts(self, weight: u128) -> Result<ShareCutParts, &'static str> {
         let donation = self.donation.map_or(0, |(_, cut)| u128::from(cut));
         let fee = self.fee.map_or(0, |(_, cut)| u128::from(cut));
         let after_donation = Self::BASIS_POINTS
@@ -1002,20 +1005,56 @@ impl ShareCuts {
         let after_fee = Self::BASIS_POINTS
             .checked_sub(fee)
             .ok_or("Share fee exceeds one hundred percent")?;
-        let mut add = |key: usize, factor: u128| {
-            weight
-                .checked_mul(factor)
-                .and_then(|part| weights[key].checked_add(part))
+        let donation_part = self
+            .donation
+            .map(|(key, _)| {
+                weight
+                    .checked_mul(donation * Self::BASIS_POINTS)
+                    .map(|part| (key, part))
+                    .ok_or("Per-share payout weights overflow")
+            })
+            .transpose()?;
+        let fee_part = self
+            .fee
+            .map(|(key, _)| {
+                weight
+                    .checked_mul(fee * after_donation)
+                    .map(|part| (key, part))
+                    .ok_or("Per-share payout weights overflow")
+            })
+            .transpose()?;
+        let payee = weight
+            .checked_mul(after_donation * after_fee)
+            .ok_or("Per-share payout weights overflow")?;
+        Ok(ShareCutParts {
+            donation: donation_part,
+            fee: fee_part,
+            payee,
+        })
+    }
+
+    /// Add `weight` to `weights` at `payee_key` split by these cuts, in
+    /// units of `1 / SCALE`.
+    fn split_weight(
+        self,
+        weight: u128,
+        payee_key: usize,
+        weights: &mut [u128],
+    ) -> Result<(), &'static str> {
+        let parts = self.split_parts(weight)?;
+        let mut add = |key: usize, part: u128| {
+            weights[key]
+                .checked_add(part)
                 .map(|sum| weights[key] = sum)
                 .ok_or("Per-share payout weights overflow")
         };
-        if let Some((key, _)) = self.donation {
-            add(key, donation * Self::BASIS_POINTS)?;
+        if let Some((key, part)) = parts.donation {
+            add(key, part)?;
         }
-        if let Some((key, _)) = self.fee {
-            add(key, fee * after_donation)?;
+        if let Some((key, part)) = parts.fee {
+            add(key, part)?;
         }
-        add(payee_key, after_donation * after_fee)
+        add(payee_key, parts.payee)
     }
 
     fn retain_keys(self, referenced: &mut [bool]) {
@@ -1125,10 +1164,11 @@ pub struct WindowCredit {
     /// Base weight of the share or uncle before weighting: its difficulty on
     /// Bitcoin, its exact work on Bitcoin Cash.
     pub difficulty: u128,
-    /// Weight credited, in the scaled units the distribution sums: a share
-    /// earns `DIFFICULTY_SCALE` times its difficulty plus the nephew bonus
-    /// for each uncle it includes, an uncle `UNCLE_SCALED_WEIGHT` times its
-    /// difficulty.
+    /// Weight credited to the payee, in the scaled units the distribution
+    /// sums: before per-share cuts a share earns `DIFFICULTY_SCALE` times its
+    /// difficulty plus the nephew bonus for each uncle it includes, an uncle
+    /// `UNCLE_SCALED_WEIGHT` times its difficulty; on Bitcoin Cash this is
+    /// the payee part after the credit's own donation and fee cuts.
     pub weight: u128,
     /// Payout address the weight is paid to: the share's or the uncle's own
     /// `miner_bitcoin_address`, or on Bitcoin Cash the P2PKH address of
@@ -1157,15 +1197,19 @@ pub struct MinerCredits {
     pub credits: Vec<WindowCredit>,
     /// The payout level of the miner's newest credited entry, the level its
     /// slice is drawn at on Bitcoin Cash (`payout_levels`); `None` on
-    /// Bitcoin, which has no levels.
+    /// Bitcoin, which has no levels, and on a donation or fee recipient,
+    /// which is never drawn.
     pub payout_level: Option<u8>,
 }
 
 impl MinerCredits {
-    /// Count one credit, and list it while fewer than `max_credits` are listed.
+    /// Count one credit, and list it while fewer than `max_credits` are
+    /// listed. `weight` is the part of the credit this payee keeps after
+    /// the credit's cuts.
     fn add(
         &mut self,
         credit: &Credit,
+        weight: u128,
         height: u32,
         payout_address: Option<&PayoutAddress>,
         max_credits: usize,
@@ -1177,7 +1221,7 @@ impl MinerCredits {
         } else {
             self.share_count += 1;
         }
-        self.weight = self.weight.saturating_add(credit.weight);
+        self.weight = self.weight.saturating_add(weight);
         if self.credits.len() < max_credits
             && let Some(payout_address) = payout_address
         {
@@ -1186,23 +1230,31 @@ impl MinerCredits {
                 height,
                 nephew: credit.nephew,
                 difficulty: credit.difficulty,
-                weight: credit.weight,
+                weight,
                 payout_address: payout_address.clone(),
                 weak_shares: credit.weak_shares,
                 weak_count: credit.weak_count,
             });
         }
     }
+
+    /// Add a donation or fee cut's weight to this payee, without counting a
+    /// share or listing a credit the payee did not mine.
+    fn add_cut(&mut self, weight: u128) {
+        self.weight = self.weight.saturating_add(weight);
+    }
 }
 
 /// Every miner's credits in one payout window, and the totals of that window.
 ///
-/// Built by the same walk and weighting as
+/// Built by the same walk, weighting and per-share cuts as
 /// `get_distribution_from_start_hash`, so each payout address's `weight` is
 /// its entry in that distribution, and `window_weight` is the distribution's
-/// total. Miners are listed by either of the two addresses a share header
-/// carries, neither derived from the other: a share owner's credits are paid
-/// to the payout address each credit names.
+/// total. On Bitcoin Cash a share's donation and fee recipients are listed
+/// with their cut weight, no share count and no payout level. Miners are
+/// listed by either of the two addresses a share header carries, neither
+/// derived from the other: a share owner's credits are paid to the payout
+/// address each credit names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowCredits {
     /// Height of the anchor the window was resolved from.
@@ -1746,9 +1798,11 @@ impl PplnsWindow {
     /// Read-only view of every miner's credits in the window that
     /// `get_distribution_from_start_hash` pays from `start_hash`.
     ///
-    /// Runs the same walk and the same weighting, so a payout address's
-    /// `weight` is exactly its entry in that distribution and `window_weight`
-    /// is the distribution's total. A share owner, the share chain address,
+    /// Runs the same walk, weighting and per-share cuts, so a payout
+    /// address's `weight` is exactly its entry in that distribution and
+    /// `window_weight` is the distribution's total. On Bitcoin Cash a
+    /// donation or fee recipient is listed with its cut weight, no share
+    /// count and no payout level. A share owner, the share chain address,
     /// gets the shares and uncles that name it as owner; their weight is paid
     /// to the payout address each of them names, which its credits report.
     ///
@@ -1788,27 +1842,67 @@ impl PplnsWindow {
         };
         let mut payout_levels = PayeeLevels::new(self.address_keys.len());
         let mut owner_levels = PayeeLevels::new(self.owner_keys.len());
+        let mut any_cut = false;
+        let mut credited: Result<(), &'static str> = Ok(());
         self.walk_window(start_hash, &resolved, |height, entry| {
             let position = window_credits.window_share_count;
             window_credits.newest_height.get_or_insert(height);
             window_credits.oldest_height = Some(height);
             window_credits.window_share_count += 1;
             Self::for_each_credit(entry, &resolved, |credit| {
-                window_credits.window_weight =
-                    window_credits.window_weight.saturating_add(credit.weight);
+                if credited.is_err() {
+                    return;
+                }
+                any_cut |= !credit.cuts.is_empty();
+                let parts = match credit.cuts.split_parts(credit.weight) {
+                    Ok(parts) => parts,
+                    Err(error) => {
+                        credited = Err(error);
+                        return;
+                    }
+                };
+                window_credits.window_weight = window_credits
+                    .window_weight
+                    .saturating_add(parts.payee)
+                    .saturating_add(parts.donation.map_or(0, |(_, part)| part))
+                    .saturating_add(parts.fee.map_or(0, |(_, part)| part));
+                if let Some((key, part)) = parts.donation {
+                    by_payout_key[key].add_cut(part);
+                }
+                if let Some((key, part)) = parts.fee {
+                    by_payout_key[key].add_cut(part);
+                }
                 let payout_address = self.address_keys.value_for(credit.internal_key);
                 by_payout_key[credit.internal_key].add(
                     &credit,
+                    parts.payee,
                     height,
                     payout_address,
                     max_credits,
                 );
-                by_owner_key[credit.owner_key].add(&credit, height, payout_address, max_credits);
+                by_owner_key[credit.owner_key].add(
+                    &credit,
+                    parts.payee,
+                    height,
+                    payout_address,
+                    max_credits,
+                );
                 payout_levels.note(credit.internal_key, &credit, position);
+                payout_levels.note_cuts(credit.cuts);
                 owner_levels.note(credit.owner_key, &credit, position);
             });
         })?;
+        credited.map_err(|error| WindowError::ReadFailure(error.into()))?;
 
+        if !any_cut {
+            window_credits.window_weight /= ShareCuts::SCALE;
+            for credits in by_payout_key.iter_mut().chain(by_owner_key.iter_mut()) {
+                credits.weight /= ShareCuts::SCALE;
+                for credit in &mut credits.credits {
+                    credit.weight /= ShareCuts::SCALE;
+                }
+            }
+        }
         if self.payout_levels {
             set_payout_levels(&mut by_payout_key, &payout_levels);
             set_payout_levels(&mut by_owner_key, &owner_levels);
@@ -3234,8 +3328,10 @@ fn credited_by_value<T: Clone + Eq + hash::Hash>(
 ) -> HashMap<T, MinerCredits> {
     let mut by_value = HashMap::with_capacity(credits_by_key.len());
     for (index, miner_credits) in credits_by_key.into_iter().enumerate() {
-        let is_credited =
-            miner_credits.share_count + miner_credits.uncle_count + miner_credits.weak_share_count
+        let is_credited = miner_credits.weight > 0
+            || miner_credits.share_count
+                + miner_credits.uncle_count
+                + miner_credits.weak_share_count
                 > 0;
         if is_credited && let Some(value) = keys.value_for(index) {
             by_value.insert(value.clone(), miner_credits);
@@ -3245,10 +3341,17 @@ fn credited_by_value<T: Clone + Eq + hash::Hash>(
 }
 
 /// Give each miner's credits the payout level of its newest credited entry
-/// in the walk `levels` noted.
+/// in the walk `levels` noted, unless a cut in the window pays it, in which
+/// case it is never drawn and has no level.
 fn set_payout_levels(credits_by_key: &mut [MinerCredits], levels: &PayeeLevels) {
-    for (miner_credits, newest) in credits_by_key.iter_mut().zip(&levels.newest) {
-        miner_credits.payout_level = newest.map(|newest| newest.level);
+    for (index, (miner_credits, newest)) in
+        credits_by_key.iter_mut().zip(&levels.newest).enumerate()
+    {
+        miner_credits.payout_level = if levels.never_drawn[index] {
+            None
+        } else {
+            (*newest).map(|newest| newest.level)
+        };
     }
 }
 
@@ -6694,6 +6797,225 @@ mod tests {
         assert_eq!(weights[&uncle_fee], 135_000_000);
         assert_eq!(weights[&uncle_payee], 2_565_000_000);
         assert_eq!(weights.values().sum::<u128>(), 50 * ShareCuts::SCALE);
+    }
+
+    /// The window credits split each share and uncle by its own cuts, the
+    /// same weights the distribution pays. Donation and fee recipients are
+    /// listed with their cut weight, no share count and no payout level.
+    #[test]
+    fn test_bch_window_credits_split_each_share_by_its_cuts() {
+        let mut window = PplnsWindow::new(Network::Regtest).for_chain(Chain::BitcoinCash);
+        let share_payee = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([1; 20]),
+            Network::Regtest,
+        ));
+        let uncle_payee = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([2; 20]),
+            Network::Regtest,
+        ));
+        let donation = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([4; 20]),
+            Network::Regtest,
+        ));
+        let share_fee = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([5; 20]),
+            Network::Regtest,
+        ));
+        let uncle_fee = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([6; 20]),
+            Network::Regtest,
+        ));
+        let donation_key = window.address_keys.key_for(donation.clone());
+        let share_fee_key = window.address_keys.key_for(share_fee.clone());
+        let uncle_fee_key = window.address_keys.key_for(uncle_fee.clone());
+        let mut uncle = window.build_uncle_entry(
+            BlockHash::from_byte_array([2; 32]),
+            uncle_payee.clone(),
+            BENCHMARK_SHARE_OWNER,
+            3,
+        );
+        uncle.cuts = ShareCuts {
+            donation: None,
+            fee: Some((uncle_fee_key, 500)),
+        };
+        let anchor = BlockHash::from_byte_array([1; 32]);
+        let mut share = window.build_confirmed_entry(
+            anchor,
+            0,
+            share_payee.clone(),
+            BENCHMARK_SHARE_OWNER,
+            2,
+            vec![uncle],
+        );
+        share.cuts = ShareCuts {
+            donation: Some((donation_key, 1_000)),
+            fee: Some((share_fee_key, 1_000)),
+        };
+        window.confirmed_entries.push_back(share);
+
+        let credits = window
+            .get_window_credits_from_start_hash(
+                anchor,
+                1_u128.into(),
+                &MockChainStoreHandle::default(),
+                10,
+            )
+            .unwrap();
+
+        assert_eq!(credits.window_weight, 50 * ShareCuts::SCALE);
+        assert_eq!(credits.by_payout_address.len(), 5);
+        assert_eq!(
+            credits.by_payout_address[&share_payee].weight,
+            1_863_000_000
+        );
+        assert_eq!(
+            credits.by_payout_address[&uncle_payee].weight,
+            2_565_000_000
+        );
+        assert_eq!(credits.by_payout_address[&donation].weight, 230_000_000);
+        assert_eq!(credits.by_payout_address[&share_fee].weight, 207_000_000);
+        assert_eq!(credits.by_payout_address[&uncle_fee].weight, 135_000_000);
+        assert_eq!(
+            credits.by_payout_address[&share_payee].credits[0].weight,
+            1_863_000_000
+        );
+        assert_eq!(credits.by_payout_address[&share_payee].share_count, 1);
+        assert_eq!(credits.by_payout_address[&uncle_payee].uncle_count, 1);
+        assert_eq!(
+            credits.by_payout_address[&share_payee].payout_level,
+            Some(0)
+        );
+        assert_eq!(
+            credits.by_payout_address[&uncle_payee].payout_level,
+            Some(0)
+        );
+        let donation_credits = &credits.by_payout_address[&donation];
+        assert_eq!(donation_credits.share_count, 0);
+        assert_eq!(donation_credits.uncle_count, 0);
+        assert_eq!(donation_credits.weak_share_count, 0);
+        assert!(donation_credits.credits.is_empty());
+        assert_eq!(donation_credits.payout_level, None);
+        assert_eq!(credits.by_payout_address[&share_fee].payout_level, None);
+        assert_eq!(credits.by_payout_address[&uncle_fee].payout_level, None);
+        assert_eq!(
+            credits.by_share_owner[&BENCHMARK_SHARE_OWNER].weight,
+            1_863_000_000 + 2_565_000_000
+        );
+
+        let distribution = window
+            .get_distribution_from_start_hash(
+                anchor,
+                1_u128.into(),
+                &MockChainStoreHandle::default(),
+            )
+            .unwrap();
+        assert_eq!(credits.by_payout_address.len(), distribution.len());
+        assert_eq!(
+            credits.by_payout_address[&share_payee].weight,
+            distribution[&share_payee]
+        );
+        assert_eq!(
+            credits.by_payout_address[&uncle_payee].weight,
+            distribution[&uncle_payee]
+        );
+        assert_eq!(
+            credits.by_payout_address[&donation].weight,
+            distribution[&donation]
+        );
+        assert_eq!(
+            credits.by_payout_address[&share_fee].weight,
+            distribution[&share_fee]
+        );
+        assert_eq!(
+            credits.by_payout_address[&uncle_fee].weight,
+            distribution[&uncle_fee]
+        );
+        assert_eq!(credits.window_weight, distribution.values().sum::<u128>());
+        let weights = window
+            .get_weights_from_start_hash(anchor, 1_u128.into(), &MockChainStoreHandle::default())
+            .unwrap();
+        let levels = weights.levels.unwrap();
+        assert_eq!(levels.level_of(&share_payee), Some(0));
+        assert_eq!(levels.level_of(&uncle_payee), Some(0));
+        assert_eq!(levels.level_of(&donation), None);
+        assert_eq!(levels.level_of(&share_fee), None);
+        assert_eq!(levels.level_of(&uncle_fee), None);
+    }
+
+    /// A cut recipient that also mines is paid its mined weight plus its cut
+    /// weight, and is never drawn for a payout level, as `collect_distribution`
+    /// does.
+    #[test]
+    fn test_bch_window_credits_never_draw_a_cut_recipient_that_also_mines() {
+        let mut window = PplnsWindow::new(Network::Regtest).for_chain(Chain::BitcoinCash);
+        let miner = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([1; 20]),
+            Network::Regtest,
+        ));
+        let donation = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([2; 20]),
+            Network::Regtest,
+        ));
+        let donation_key = window.address_keys.key_for(donation.clone());
+        let anchor = BlockHash::from_byte_array([3; 32]);
+        let mut donating_share = window.build_confirmed_entry(
+            anchor,
+            1,
+            miner.clone(),
+            BENCHMARK_SHARE_OWNER,
+            2,
+            vec![],
+        );
+        donating_share.cuts = ShareCuts {
+            donation: Some((donation_key, 1_000)),
+            fee: None,
+        };
+        let mining_share = window.build_confirmed_entry(
+            BlockHash::from_byte_array([4; 32]),
+            0,
+            donation.clone(),
+            BENCHMARK_SHARE_OWNER,
+            2,
+            vec![],
+        );
+        window.confirmed_entries.push_back(donating_share);
+        window.confirmed_entries.push_back(mining_share);
+
+        let credits = window
+            .get_window_credits_from_start_hash(
+                anchor,
+                1_u128.into(),
+                &MockChainStoreHandle::default(),
+                10,
+            )
+            .unwrap();
+
+        let donation_credits = &credits.by_payout_address[&donation];
+        assert_eq!(donation_credits.share_count, 1);
+        assert_eq!(donation_credits.weight, 2_200_000_000);
+        assert_eq!(donation_credits.payout_level, None);
+        assert_eq!(credits.by_payout_address[&miner].weight, 1_800_000_000);
+        assert_eq!(credits.by_payout_address[&miner].payout_level, Some(0));
+        assert_eq!(credits.window_weight, 4_000_000_000);
+
+        let distribution = window
+            .get_distribution_from_start_hash(
+                anchor,
+                1_u128.into(),
+                &MockChainStoreHandle::default(),
+            )
+            .unwrap();
+        assert_eq!(distribution[&donation], donation_credits.weight);
+        assert_eq!(
+            distribution[&miner],
+            credits.by_payout_address[&miner].weight
+        );
+        let weights = window
+            .get_weights_from_start_hash(anchor, 1_u128.into(), &MockChainStoreHandle::default())
+            .unwrap();
+        let levels = weights.levels.unwrap();
+        assert_eq!(levels.level_of(&donation), None);
+        assert_eq!(levels.level_of(&miner), Some(0));
     }
 
     #[test]
