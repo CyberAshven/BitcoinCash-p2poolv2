@@ -58,7 +58,8 @@ pub fn payout_footer(
     coinbase_value: Option<u64>,
 ) -> String {
     let mut parts = Vec::with_capacity(3);
-    parts.push(format!("{total} payees in the window"));
+    let noun = if total == 1 { "payee" } else { "payees" };
+    parts.push(format!("{total} {noun} in the window"));
     if let Some(share_count) = share_count {
         parts.push(format!("{share_count} shares"));
     }
@@ -270,7 +271,7 @@ mod tests {
     fn test_payout_footer_says_when_there_is_no_template() {
         assert_eq!(
             payout_footer(1, Some(30), None),
-            "1 payees in the window \u{b7} 30 shares \u{b7} no block template yet"
+            "1 payee in the window \u{b7} 30 shares \u{b7} no block template yet"
         );
     }
 
@@ -278,7 +279,7 @@ mod tests {
     fn test_payout_footer_omits_the_share_count_when_absent() {
         assert_eq!(
             payout_footer(1, None, Some(312_500_000)),
-            "1 payees in the window \u{b7} total 3.1250 BCH"
+            "1 payee in the window \u{b7} total 3.1250 BCH"
         );
     }
 

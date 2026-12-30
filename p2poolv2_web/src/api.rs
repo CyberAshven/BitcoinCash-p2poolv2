@@ -451,8 +451,8 @@ pub struct Window {
     pub share_count: usize,
 }
 
-/// The PPLNS window summary `/payouts` carries. The other dashboard reads
-/// its share count for the footer; the heights and weight are ignored.
+/// The PPLNS window summary `/payouts` carries. Only the share count is
+/// read, for the footer; the heights and weight are ignored.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct WindowSummary {
     #[serde(default)]
