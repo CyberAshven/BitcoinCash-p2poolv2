@@ -220,6 +220,7 @@ pub(crate) fn build_router_with_history(
         .route("/share", get(endpoints::share::share))
         .route("/dag", get(endpoints::dag::dag))
         .route("/miner", get(endpoints::miner::miner))
+        .route("/payouts", get(endpoints::miner::payouts))
         .route("/transaction", get(endpoints::transaction::transaction))
         .route(
             "/share_headers",

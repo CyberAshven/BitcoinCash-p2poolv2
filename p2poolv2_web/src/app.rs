@@ -11,8 +11,8 @@ use crate::format::url_decode;
 use crate::layout::{Footer, Header, PageFrame, Trail};
 use crate::route::{PAGE_SIZE, Route};
 use crate::views::{
-    BlockPage, BlocksPage, HelpPage, MinerPage, MinersPage, OverviewPage, PeersPage, SearchPage,
-    SettingsPage, SharePage, SharesPage,
+    BlockPage, BlocksPage, HelpPage, MinerPage, MinersPage, OverviewPage, PayoutsPage, PeersPage,
+    SearchPage, SettingsPage, SharePage, SharesPage,
 };
 use futures::{SinkExt, StreamExt};
 use gloo_net::websocket::{Message, futures::WebSocket};
@@ -199,6 +199,27 @@ where
     })
 }
 
+/// A resource that fetches `path` again when the connection changes or the
+/// timer ticks, keeping the node's 404 and 503 answers as `Ok(Err(message))`
+/// so the caller can show its empty state. Every other failure stays
+/// `Err(message)`.
+pub fn polled_soft<T>(
+    path: impl Fn() -> String + Send + Sync + 'static,
+) -> LocalResource<Result<Result<T, String>, String>>
+where
+    T: serde::de::DeserializeOwned + 'static,
+{
+    let Ctx {
+        connection, tick, ..
+    } = ctx();
+    LocalResource::new(move || {
+        tick.track();
+        let connection = connection.get();
+        let path = path();
+        async move { connection.get_soft::<T>(&path).await }
+    })
+}
+
 /// A resource that fetches `path` once, and again when the connection
 /// changes: for pages the node renders once too.
 pub fn fetched<T>(
@@ -255,6 +276,7 @@ pub fn App() -> impl IntoView {
                     view! { <MinerPage address=address page=page /> }.into_any()
                 }
                 Route::Share(hash) => view! { <SharePage hash=hash /> }.into_any(),
+                Route::Payouts { page } => view! { <PayoutsPage page=page /> }.into_any(),
                 Route::Peers => view! { <PeersPage /> }.into_any(),
                 Route::Help => view! { <HelpPage /> }.into_any(),
                 Route::Settings => view! { <SettingsPage /> }.into_any(),
