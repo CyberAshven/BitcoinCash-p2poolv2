@@ -657,16 +657,16 @@ tr.uncle-row {
    0.4rem + the line box (1.5 x 0.72rem) = 1.98rem, and the root font
    size steps with the viewport (pico's breakpoints: 39.6px at root 20,
    37.6 at 19, 41.6 at 21), so the card would jump between tabs by up to
-   2.4px either way. The fixed 40px box holds at every breakpoint even
-   when narrow viewports wrap the note to a second line, and row + note
-   is the other tabs' card height exactly. */
+   2.4px either way. The 40px box holds one or two lines at every
+   breakpoint, and row + note is the other tabs' card height exactly. On a
+   phone the text needs three lines: the box grows then, because cutting
+   the text off is worse than a taller card. */
 .donut-note {
   font-size: 0.72rem;
   line-height: 1.5;
   color: var(--pico-muted-color);
-  height: 40px;
+  min-height: 40px;
   box-sizing: border-box;
-  overflow: hidden;
   display: flex;
   align-items: flex-end;
   margin: 0;

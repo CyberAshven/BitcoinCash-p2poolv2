@@ -884,9 +884,10 @@ fn the_blocks_note_holds_its_height_before_data_arrives() {
          so the collecting state matches the other tabs' card height"
     );
     assert!(
-        css.contains("height: 40px;\n  box-sizing: border-box;\n  overflow: hidden;\n  display: flex;\n  align-items: flex-end;"),
-        "pages.css must keep the Blocks method note at exactly 40px even when \
-         narrow viewports wrap its text, so the chart card never resizes"
+        css.contains("  min-height: 40px;\n  box-sizing: border-box;\n  display: flex;\n  align-items: flex-end;"),
+        "pages.css must hold the Blocks method note at 40px for one or two lines, \
+         so the chart card keeps its height, and let it grow on a phone instead \
+         of cutting the text off"
     );
 }
 
