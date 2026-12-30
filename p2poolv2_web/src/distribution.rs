@@ -12,7 +12,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use crate::api::FoundBlock;
+use crate::api::FoundBlockTagCount;
 
 /// Labeled slices the donut draws before the lowest ranks merge into
 /// one "More Operators" bucket: the two label columns' measured
@@ -166,24 +166,18 @@ struct Group {
 /// The Blocks chart tab's data: counts of the window's blocks by the
 /// operator name their coinbase tags claim (`tag_operator`), plus the
 /// rest of the network (blocks on this chain the sharechain did not
-/// find). `found` is /found_blocks newest-first, each row carrying the
-/// coinbase tag read from its stored share body; a row without one
-/// groups under the synthetic Unknown (`SliceKind::Tagless`).
-/// `block_interval` is the network's seconds per block (/hashrate's
-/// block_interval_secs), so the window's block count -- what the pie
-/// represents -- is window / interval as the node reports the chain,
-/// not as this pool sees it.
+/// find). `tag_counts` is the summary window's exact coinbase tag counts
+/// in newest-find order, including a `None` tag for finds whose share
+/// coinbase carries none; a `None` group is the synthetic Unknown
+/// (`SliceKind::Tagless`). `block_interval` is the network's seconds per
+/// block (/hashrate's block_interval_secs), so the window's block count
+/// -- what the pie represents -- is window / interval as the node reports
+/// the chain, not as this pool sees it.
 pub fn block_distribution(
-    found: &[FoundBlock],
-    now: u64,
+    tag_counts: &[FoundBlockTagCount],
     window_secs: u64,
     block_interval: Option<f64>,
 ) -> Distribution {
-    //* Keep the finds the window can show; a missing age counts as older than any window.
-    let in_window: Vec<&FoundBlock> = found
-        .iter()
-        .filter(|row| row.bitcoin_time >= now.saturating_sub(window_secs))
-        .collect();
     //* Fall back to Bitcoin Cash's target interval when the node reports none or a broken one.
     let interval = match block_interval {
         Some(value) if value > 0.0 => value,
@@ -195,26 +189,31 @@ pub fn block_distribution(
     //* operator names, so a tag claiming "Unknown" or "Rest of network" never joins the
     //* synthetic group those names label; the first find's spelling and node line fill
     //* the whole group.
-    let mut groups: HashMap<(SliceKind, String), Group> = HashMap::with_capacity(in_window.len());
-    for row in &in_window {
-        let tag = row.coinbase_tag.as_deref();
-        let name = tag_operator(tag);
-        let kind = if name.is_some() {
-            SliceKind::Claimed
-        } else {
-            SliceKind::Tagless
-        };
-        let name = name.unwrap_or("Unknown");
-        let key = (kind, name.to_lowercase());
-        match groups.entry(key) {
-            Entry::Occupied(mut group) => group.get_mut().count += 1,
-            Entry::Vacant(entry) => {
-                entry.insert(Group {
-                    label: name.to_string(),
-                    count: 1,
-                    node: tag_node(tag).map(str::to_string),
-                    kind,
-                });
+    let mut groups: HashMap<(SliceKind, String), Group> = HashMap::with_capacity(tag_counts.len());
+    let mut found_count = 0usize;
+    for tag_count in tag_counts {
+        let count = usize::try_from(tag_count.count).unwrap_or(usize::MAX);
+        if count > 0 {
+            found_count = found_count.saturating_add(count);
+            let tag = tag_count.tag.as_deref();
+            let name = tag_operator(tag);
+            let kind = if name.is_some() {
+                SliceKind::Claimed
+            } else {
+                SliceKind::Tagless
+            };
+            let name = name.unwrap_or("Unknown");
+            let key = (kind, name.to_lowercase());
+            match groups.entry(key) {
+                Entry::Occupied(mut group) => group.get_mut().count += count,
+                Entry::Vacant(entry) => {
+                    entry.insert(Group {
+                        label: name.to_string(),
+                        count,
+                        node: tag_node(tag).map(str::to_string),
+                        kind,
+                    });
+                }
             }
         }
     }
@@ -237,7 +236,6 @@ pub fn block_distribution(
             .then_with(|| left.kind.cmp(&right.kind))
     });
     //* More finds than the chain's own blocks makes the counts the total, so shares stay <= 100%.
-    let found_count = in_window.len();
     let mut rest = network_blocks - found_count as i64;
     if rest < 0 {
         rest = 0;
@@ -775,17 +773,12 @@ fn hex_color(red: i64, green: i64, blue: i64) -> String {
 mod tests {
     use super::*;
 
-    /// A found block at `bitcoin_time` (for the window filter) whose
-    /// share body carried `coinbase_tag` (`None` is a tagless find).
-    fn find(share_blockhash: &str, bitcoin_time: u64, coinbase_tag: Option<&str>) -> FoundBlock {
-        FoundBlock {
-            bitcoin_height: 1,
-            bitcoin_blockhash: "bb".to_string(),
-            share_blockhash: share_blockhash.to_string(),
-            bitcoin_time,
-            miner_bitcoin_address: "bchtest:q".to_string(),
-            effort: None,
-            coinbase_tag: coinbase_tag.map(str::to_string),
+    /// One exact coinbase tag's count from the summary window (`None` is a
+    /// tagless group).
+    fn tag_count(coinbase_tag: Option<&str>, count: u64) -> FoundBlockTagCount {
+        FoundBlockTagCount {
+            tag: coinbase_tag.map(str::to_string),
+            count,
         }
     }
 
@@ -870,31 +863,13 @@ mod tests {
 
     #[test]
     fn test_block_distribution_groups_the_windows_finds_by_operator() {
-        let now = 1_700_000_000;
-        let found = vec![
-            find(
-                "h1",
-                now - 100,
-                Some("P2Poolv2 | CyberAshven | BCHN 29.2.1 | a1"),
-            ),
-            find(
-                "h2",
-                now - 200,
-                Some("P2Poolv2 | cyberashven | BCHN 29.3.0 | a2"),
-            ),
-            find(
-                "h3",
-                now - 300,
-                Some("P2Poolv2 | SoloMiner | Knuth 1.7.0 | a3"),
-            ),
-            find("h4", now - 400, None),
-            find(
-                "h5",
-                now - 7_200,
-                Some("P2Poolv2 | OldTimer | Knuth 1.6.0 | a5"),
-            ),
+        let tag_counts = vec![
+            tag_count(Some("P2Poolv2 | CyberAshven | BCHN 29.2.1 | a1"), 1),
+            tag_count(Some("P2Poolv2 | cyberashven | BCHN 29.3.0 | a2"), 1),
+            tag_count(Some("P2Poolv2 | SoloMiner | Knuth 1.7.0 | a3"), 1),
+            tag_count(None, 1),
         ];
-        let distribution = block_distribution(&found, now, 3600, Some(600.0));
+        let distribution = block_distribution(&tag_counts, 3600, Some(600.0));
         assert_eq!(
             distribution.slices,
             vec![
@@ -907,29 +882,30 @@ mod tests {
     }
 
     #[test]
-    fn test_block_distribution_leaves_finds_older_than_the_window_out() {
-        let now = 1_700_000_000;
-        let found = vec![find("old", now - 7_200, None), find("new", now - 100, None)];
-        let distribution = block_distribution(&found, now, 3600, Some(600.0));
-        assert_eq!(distribution.found, 1);
+    fn test_block_distribution_uses_the_summary_windows_exact_tag_counts() {
+        let tag_counts = vec![
+            tag_count(Some("P2Poolv2 | CyberAshven | BCHN 29.2.1 | a1"), 4),
+            tag_count(Some("P2Poolv2 | CyberAshven | BCHN 29.3.0 | a2"), 2),
+            tag_count(None, 3),
+        ];
+        let distribution = block_distribution(&tag_counts, 3600, Some(600.0));
+        assert_eq!(distribution.found, 9);
+        assert_eq!(distribution.total, 9);
+        assert_eq!(distribution.rest, 0);
         assert_eq!(
             distribution.slices,
             vec![
-                slice(SliceKind::Tagless, "Unknown", 1, None),
-                slice(SliceKind::Rest, "Rest of network", 5, None)
+                slice(SliceKind::Claimed, "CyberAshven", 6, Some("BCHN 29.2.1")),
+                slice(SliceKind::Tagless, "Unknown", 3, None),
+                slice(SliceKind::Rest, "Rest of network", 0, None),
             ]
         );
     }
 
     #[test]
     fn test_block_distribution_reports_window_total_found_and_rest() {
-        let now = 1_700_000_000;
-        let found = vec![
-            find("h1", now - 100, None),
-            find("h2", now - 200, None),
-            find("h3", now - 300, None),
-        ];
-        let distribution = block_distribution(&found, now, 3600, Some(600.0));
+        let tag_counts = vec![tag_count(None, 3)];
+        let distribution = block_distribution(&tag_counts, 3600, Some(600.0));
         assert_eq!(distribution.total, 6);
         assert_eq!(distribution.found, 3);
         assert_eq!(distribution.rest, 3);
@@ -938,11 +914,8 @@ mod tests {
 
     #[test]
     fn test_block_distribution_clamps_rest_and_counts_the_finds_as_total() {
-        let now = 1_700_000_000;
-        let found: Vec<FoundBlock> = (0..10)
-            .map(|index| find(&format!("x{index}"), now - 100 - index as u64, None))
-            .collect();
-        let distribution = block_distribution(&found, now, 3600, Some(600.0));
+        let tag_counts = vec![tag_count(None, 10)];
+        let distribution = block_distribution(&tag_counts, 3600, Some(600.0));
         assert_eq!(distribution.total, 10);
         assert_eq!(distribution.found, 10);
         assert_eq!(distribution.rest, 0);
@@ -957,26 +930,24 @@ mod tests {
 
     #[test]
     fn test_block_distribution_defaults_a_missing_interval_to_600() {
-        let now = 1_700_000_000;
-        let found = vec![find("h1", now - 100, None)];
-        let distribution = block_distribution(&found, now, 3600, None);
+        let tag_counts = vec![tag_count(None, 1)];
+        let distribution = block_distribution(&tag_counts, 3600, None);
         assert_eq!(distribution.block_interval, 600.0);
         assert_eq!(distribution.total, 6);
     }
 
     #[test]
     fn test_block_distribution_defaults_a_non_positive_interval_to_600() {
-        let now = 1_700_000_000;
-        let found = vec![find("h1", now - 100, None)];
-        let zero = block_distribution(&found, now, 3600, Some(0.0));
+        let tag_counts = vec![tag_count(None, 1)];
+        let zero = block_distribution(&tag_counts, 3600, Some(0.0));
         assert_eq!(zero.block_interval, 600.0);
-        let negative = block_distribution(&found, now, 3600, Some(-1.0));
+        let negative = block_distribution(&tag_counts, 3600, Some(-1.0));
         assert_eq!(negative.block_interval, 600.0);
     }
 
     #[test]
     fn test_block_distribution_counts_an_empty_window_as_all_rest() {
-        let distribution = block_distribution(&[], 1_700_000_000, 3600, Some(600.0));
+        let distribution = block_distribution(&[], 3600, Some(600.0));
         assert_eq!(distribution.total, 6);
         assert_eq!(distribution.found, 0);
         assert_eq!(distribution.rest, 6);
@@ -988,12 +959,11 @@ mod tests {
 
     #[test]
     fn a_tag_claiming_unknown_does_not_merge_with_tagless_finds() {
-        let now = 1_700_000_000;
-        let found = vec![
-            find("h1", now - 100, Some("P2Poolv2 | Unknown | BCHN 29.2.1")),
-            find("h2", now - 200, None),
+        let tag_counts = vec![
+            tag_count(Some("P2Poolv2 | Unknown | BCHN 29.2.1"), 1),
+            tag_count(None, 1),
         ];
-        let distribution = block_distribution(&found, now, 3600, Some(600.0));
+        let distribution = block_distribution(&tag_counts, 3600, Some(600.0));
         assert_eq!(
             distribution.slices,
             vec![
@@ -1001,6 +971,22 @@ mod tests {
                 slice(SliceKind::Tagless, "Unknown", 1, None),
                 slice(SliceKind::Rest, "Rest of network", 4, None),
             ]
+        );
+    }
+
+    #[test]
+    fn test_block_distribution_ignores_zero_count_tag_entries() {
+        let tag_counts = vec![
+            tag_count(Some("P2Poolv2 | ZeroOperator | BCHN 29.2.1"), 0),
+            tag_count(None, 0),
+        ];
+        let distribution = block_distribution(&tag_counts, 3600, Some(600.0));
+        assert_eq!(distribution.found, 0);
+        assert_eq!(distribution.total, 6);
+        assert_eq!(distribution.rest, 6);
+        assert_eq!(
+            distribution.slices,
+            vec![slice(SliceKind::Rest, "Rest of network", 6, None)]
         );
     }
 

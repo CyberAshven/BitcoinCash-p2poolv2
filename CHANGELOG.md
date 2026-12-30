@@ -23,6 +23,28 @@ genesis re-pin.
 
 ### Added
 
+- The WASM dashboard polls its overview panels on the 30-second timer and
+  its visible chart tab on a 60-second timer, so hidden chart resources are
+  not fetched. `/sharechain` is polled only on the Sharechain tab,
+  `/hashrate` only on the Hashrate tab, and the chart's found-block window
+  aggregates are polled separately from the Blocks panel; `GET /kpi` also
+  reports `block_interval_secs` so the Blocks donut does not need
+  `/hashrate`. KPI tiles and panels still refresh every 30 seconds. No
+  share-chain rule or store schema change.
+- The WASM dashboard's overview KPI tiles read one small `GET /kpi`
+  response of fixed-size scalars (hashrate, miner counts, chain tip and
+  found-block totals) instead of deriving them from `/hashrate`, `/miners`,
+  `/chain_info` and `/found_blocks/summary`, and the overview stops polling
+  `/miners` and `/chain_info`. Values keep the overview's fallbacks, and the
+  local rate carries its sample time and window so the browser can age it.
+  Public like `/hashrate`. No share-chain rule or store schema change.
+- The WASM dashboard no longer downloads the full found-block history on
+  every poll. `GET /found_blocks/summary` returns one page of found blocks
+  with the effort averages and optional chart and tag counts for a window,
+  `GET /found_block?hash=` returns one accepted found block, and
+  `GET /found_block_shares?hashes=` answers which shares carry an accepted
+  find. `/found_blocks` keeps its array shape for the TUI and older callers.
+  No share-chain rule or store schema change.
 - The WASM dashboard shows what each payee in the PPLNS window would earn if
   a block were found now: a Payouts card with the five biggest payees and a
   page with all of them, from the new `GET /payouts?page=`. Donation and fee
@@ -1136,6 +1158,17 @@ genesis re-pin.
 
 ### Fixed
 
+- A node restarted in the middle of its first share-chain sync now finishes it.
+  With more than 512 shares stored but not yet validated, it confirmed 512 of
+  them after every start and then hardly any, and its log filled with
+  `Pending block buffer full`. The rest was left to the shares that arrive on
+  top, each of which had the stored ones checked again from the top down, one
+  at a time: during a sync these walks pile up, and none got down thousands of
+  shares to the confirmed tip. The node now validates such a run in windows of
+  512 from the confirmed tip up, and a share that arrives above the window waits
+  in the store for its turn. On a chipnet store with 23,723 such shares the old
+  node stood still for 50 minutes; the new one was in sync after five. No
+  share-chain rule, message or store change.
 - A declared job whose template `bits` differ from the current template's on
   the same parent now gets `stale-chain-tip`. Chipnet switches to
   minimum-difficulty `bits` without a new parent. Before, a job with the new

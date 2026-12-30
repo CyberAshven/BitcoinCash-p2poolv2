@@ -335,6 +335,12 @@ tr.uncle-row {
   gap: 0.4rem;
   margin: 0;
   padding: 0 0 0.4rem;
+  /* The row's exact height: a chip is 0.68rem at line-height 1.1 plus
+     its 0.2rem vertical padding and 2px border, over the 0.4rem bottom
+     padding. An empty row (the Blocks donut, which has no series) takes
+     the same height so the chart card never resizes between tabs. */
+  box-sizing: border-box;
+  min-height: calc(1.348rem + 2px);
   /* Pico styles [role=group] width:100% with children flex:1 1 auto, which
      stretched the pills across the row; it also paints a green box-shadow on
      the whole group when any chip is focused (click). Undo both. */
@@ -550,7 +556,10 @@ tr.uncle-row {
 .chart-wrap p.empty {
   color: var(--pico-muted-color);
   text-align: center;
-  padding: 3rem 0;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 3 / 1;
+  padding: 0 1rem;
   font-size: 0.85rem;
   margin: 0;
 }
@@ -659,16 +668,25 @@ tr.uncle-row {
    0.4rem + the line box (1.5 x 0.72rem) = 1.98rem, and the root font
    size steps with the viewport (pico's breakpoints: 39.6px at root 20,
    37.6 at 19, 41.6 at 21), so the card would jump between tabs by up to
-   2.4px either way. The margin goes, line-height is stated for the
-   sum's sake, and the padding takes 40px minus the line box: the gap
-   above the text stays ~18px at every breakpoint, the block is 40px,
-   and row + note is the other tabs' card height exactly. */
+   2.4px either way. The 40px box holds one or two lines at every
+   breakpoint, and row + note is the other tabs' card height exactly. On a
+   phone the text needs three lines: the box grows then, because cutting
+   the text off is worse than a taller card. */
 .donut-note {
   font-size: 0.72rem;
   line-height: 1.5;
   color: var(--pico-muted-color);
-  padding-top: calc(40px - 1.08rem);
+  min-height: 40px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-end;
   margin: 0;
+}
+/* The collecting note has no text yet; still hold its 40px so the card
+   keeps the other tabs' height while the Blocks data is in flight. */
+.donut-note:empty {
+  height: 40px;
+  padding-top: 0;
 }
 
 /* Blocks card row: the operator donut with the node software ring nested
