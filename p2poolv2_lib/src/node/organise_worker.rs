@@ -38,6 +38,7 @@ use crate::store::dag_store::ShareInfo;
 use crate::store::writer::StoreError;
 use crate::stratum::work::notify::{NotifyCmd, NotifySender};
 use bitcoin::BlockHash;
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, RwLock};
 use tokio::sync::Notify;
@@ -101,13 +102,13 @@ const PENDING_BLOCKS_CAPACITY: usize = 2 * ORGANISE_CHANNEL_CAPACITY;
 /// 2.2 GB.
 pub const PENDING_BLOCKS_BYTES: usize = 2 * ORGANISE_CHANNEL_BYTES;
 
-/// Upper bound on how many stranded blocks the startup re-validation seed
-/// emits at once.
+/// Upper bound on how many stranded blocks the re-validation seed emits at
+/// once.
 ///
 /// Kept below `PENDING_BLOCKS_CAPACITY` so the seed alone cannot pass the
-/// pending buffer's count bound; the inline re-drive (`redrive_stranded_parent`)
-/// carries any blocks beyond the window as promotion advances, including any
-/// that a run of very large shares pushes out past the byte bound.
+/// pending buffer's count bound. `continue_revalidation` seeds the blocks
+/// beyond the window; the inline re-drive (`redrive_stranded_parent`) carries
+/// any that a run of very large shares pushes out past the byte bound.
 const REVALIDATION_WINDOW: usize = 512;
 
 /// Events for the organise worker.
@@ -236,6 +237,10 @@ pub struct OrganiseWorker {
     block_receiver: Option<BlockReceiverHandle>,
     /// Whether `NotifyCmd::Withdraw` has already been sent for a deep split.
     deep_split_withdrawn: bool,
+    /// Blocks of the last full window `seed_revalidation` sent, lowest first,
+    /// without those `continue_revalidation` found settled. Empty unless a
+    /// stranded run may go on above the window.
+    revalidation_window: VecDeque<BlockHash>,
 }
 
 /// Validation state of a block's parent, deciding how the block is handled.
@@ -244,6 +249,10 @@ pub struct OrganiseWorker {
 /// the block is deferred. This keeps the `BlockValid` chain transitive from the
 /// confirmed tip up, and guarantees that once we do validate, every dependency
 /// is present in the store.
+///
+/// A block above the window being re-validated is not deferred behind a
+/// `Stranded` or `Pending` parent, but left in the store
+/// (`process_share_block`).
 enum ParentState {
     /// Parent is `BlockValid` or on the confirmed chain. Carries its height.
     Valid(u32),
@@ -312,6 +321,7 @@ impl OrganiseWorker {
             depths: ChainDepths::BITCOIN,
             block_receiver: None,
             deep_split_withdrawn: false,
+            revalidation_window: VecDeque::with_capacity(REVALIDATION_WINDOW),
         }
     }
 
@@ -339,7 +349,8 @@ impl OrganiseWorker {
     /// blocks.
     ///
     /// After that it handles organise channel events and candidate changed
-    /// signals as they come (`next_wakeup`).
+    /// signals as they come (`next_wakeup`), and after each goes on with a
+    /// stranded run longer than one window (`continue_revalidation`).
     ///
     /// Returns `Ok(())` on clean shutdown (channel closed).
     /// Returns `Err(OrganiseError)` on fatal failure (store writer dead).
@@ -377,6 +388,7 @@ impl OrganiseWorker {
                         self.advance_confirmed_and_drain().await?;
                     }
                 }
+                self.continue_revalidation()?;
             }
             self.notify_if_mining_base_moved().await;
         }
@@ -534,6 +546,12 @@ impl OrganiseWorker {
 
     /// Gate a block on its parent's state, then buffer, drop, or
     /// validate-and-promote it. Shared by fresh events and the drain path.
+    ///
+    /// A block above the window being re-validated is not buffered behind its
+    /// parent: it stays in the store, where a later window finds it if it is on
+    /// the candidate chain (`continue_revalidation`). It re-drives the window's
+    /// lowest block if that one still has no verdict, as it may have lacked
+    /// something that has arrived since it was checked.
     async fn process_share_block(
         &mut self,
         share_block: ShareBlock,
@@ -552,6 +570,17 @@ impl OrganiseWorker {
                 debug!("Dropping {blockhash}: parent metadata unavailable");
                 Ok(ProcessOutcome::Dropped)
             }
+            ParentState::Stranded(parent_height) | ParentState::Pending(parent_height)
+                if self.is_above_revalidation_window(parent_height) =>
+            {
+                debug!("Leaving {blockhash} in the store for a later re-validation window");
+                if let Some(lowest) = self.revalidation_window.front()
+                    && self.waits_for_validation(lowest)
+                {
+                    self.redrive_stranded_parent(lowest);
+                }
+                Ok(ProcessOutcome::Buffered)
+            }
             ParentState::Stranded(parent_height) => {
                 self.redrive_stranded_parent(&share_block.header.prev_share_blockhash);
                 self.buffer_block(parent_height, share_block, content_validated);
@@ -568,17 +597,20 @@ impl OrganiseWorker {
         }
     }
 
-    /// At startup, re-drive validation of the stranded run on the candidate
-    /// chain where it leaves the confirmed chain -- blocks whose bodies are
-    /// stored but which were left `HeaderValid` when their validation events
-    /// were lost on restart.
+    /// Re-drive validation of the stranded run on the candidate chain where it
+    /// leaves the confirmed chain -- blocks whose bodies are stored but which
+    /// were left `HeaderValid` when their validation events were lost on
+    /// restart. Runs at startup, and once more for each further window of a
+    /// longer run (`continue_revalidation`).
     ///
     /// The inline re-drive (`redrive_stranded_parent`) only fires when a
     /// descendant arrives on top of a stranded block; on a fresh restart nothing
     /// has arrived yet, so this seeds the cascade. Best-effort via `try_send`
     /// and bounded by `REVALIDATION_WINDOW` so it cannot itself overflow the
-    /// pending buffer; validating the seeded run promotes it and the inline path
-    /// carries any blocks beyond the window as the confirmed tip climbs.
+    /// pending buffer. A full window is remembered in `revalidation_window`, as
+    /// the run may go on above it, up to the last block that the channel took.
+    /// If it took none, the lowest block is remembered alone, for the next
+    /// arrival to re-drive.
     ///
     /// The scan starts above the candidate chain's fork point with the
     /// confirmed chain (`revalidation_start_height`), not at confirmed tip + 1:
@@ -590,37 +622,98 @@ impl OrganiseWorker {
     /// it must not be mistaken for an empty chain, which would run a full-history
     /// recovery scan and continue past a real store fault. An empty chain scans
     /// from the first height.
-    fn seed_revalidation(&self) -> Result<(), OrganiseError> {
+    fn seed_revalidation(&mut self) -> Result<(), OrganiseError> {
         let from_height = self
             .revalidation_start_height()
             .map_err(|error| OrganiseError {
-                message: format!("Failed to find the startup re-validation start height: {error}"),
+                message: format!("Failed to find the re-validation start height: {error}"),
             })?;
         let stranded = self
             .chain_store_handle
             .get_candidate_blocks_needing_validation(from_height, REVALIDATION_WINDOW)
             .map_err(|error| OrganiseError {
-                message: format!("Failed to scan for stranded blocks at startup: {error}"),
+                message: format!("Failed to scan for stranded blocks: {error}"),
             })?;
         if stranded.is_empty() {
             return Ok(());
         }
         info!(
-            "Re-driving validation of {} stranded block(s) from height {from_height} at startup",
+            "Re-driving validation of {} stranded block(s) from height {from_height}",
             stranded.len()
         );
-        for blockhash in stranded {
+        let mut sent = 0;
+        for blockhash in &stranded {
             if let Err(send_error) = self
                 .validation_tx
-                .try_send(ValidationEvent::ValidateBlockHash(blockhash))
+                .try_send(ValidationEvent::ValidateBlockHash(*blockhash))
             {
                 // A full or closed channel ends the seed but is not fatal: the
-                // inline re-drive picks up the remainder as descendants arrive.
-                debug!("Stopping startup re-validation seed at {blockhash}: {send_error}");
-                return Ok(());
+                // next window, or for a short run the inline re-drive, picks up
+                // the remainder.
+                debug!("Stopping re-validation seed at {blockhash}: {send_error}");
+                break;
+            }
+            sent += 1;
+        }
+        if stranded.len() == REVALIDATION_WINDOW {
+            self.revalidation_window.extend(&stranded[..sent.max(1)]);
+        }
+        Ok(())
+    }
+
+    /// Seed the next window once every block of the last full one is settled:
+    /// validated, Invalid, or off the candidate chain.
+    ///
+    /// The inline re-drive does not carry a long stranded run to its end. It
+    /// walks down from each arriving block, one validation per height, and on a
+    /// node still syncing the walks add up faster than one gets down thousands
+    /// of blocks to the confirmed tip. So until a window comes out short, the
+    /// blocks above it stay in the store and start no walk
+    /// (`process_share_block`).
+    ///
+    /// Runs after every event. With no window open it reads nothing; otherwise
+    /// it reads the metadata of the lowest block, and of the next ones while
+    /// they are settled. The next window waits until the validation channel has
+    /// room for a whole one; until then the last block stays, so that the
+    /// window keeps its top (`is_above_revalidation_window`). A block whose
+    /// metadata cannot be read counts as settled: the scan then reads the store
+    /// again, and fails if it is broken.
+    fn continue_revalidation(&mut self) -> Result<(), OrganiseError> {
+        while let Some(lowest) = self.revalidation_window.front()
+            && !self.waits_for_validation(lowest)
+        {
+            let is_last = self.revalidation_window.len() == 1;
+            if is_last && self.validation_tx.capacity() < REVALIDATION_WINDOW {
+                break;
+            }
+            self.revalidation_window.pop_front();
+            if is_last {
+                self.seed_revalidation()?;
             }
         }
         Ok(())
+    }
+
+    /// Whether a block is on the candidate chain and has no verdict yet. A
+    /// failed read is `false`, see `continue_revalidation`.
+    fn waits_for_validation(&self, blockhash: &BlockHash) -> bool {
+        self.chain_store_handle
+            .get_block_metadata(blockhash)
+            .is_ok_and(|metadata| {
+                metadata.status == Status::HeaderValid
+                    && metadata.chain == ChainMembership::Candidate
+            })
+    }
+
+    /// Whether a block whose parent is at `parent_height` lies above the window
+    /// being re-validated. A failed read is `false`: the block is then buffered
+    /// like any other.
+    fn is_above_revalidation_window(&self, parent_height: u32) -> bool {
+        self.revalidation_window
+            .back()
+            .and_then(|highest| self.chain_store_handle.get_block_metadata(highest).ok())
+            .and_then(|metadata| metadata.expected_height)
+            .is_some_and(|window_top| parent_height >= window_top)
     }
 
     /// First height above where the candidate chain leaves the confirmed chain.

@@ -176,7 +176,7 @@ pool.
 
 | Code | When |
 |---|---|
-| `stale-chain-tip` | The node has left the block's parent at a Bitcoin Cash tip change and has no verdict (BCHN and BCHD answer `inconclusive-not-best-prevblk`), or the job's parent is not the pool template's |
+| `stale-chain-tip` | The node has left the block's parent at a Bitcoin Cash tip change and has no verdict (BCHN and BCHD answer `inconclusive-not-best-prevblk`), or the job's parent or `bits` are not the pool template's; on Chipnet the `bits` change on the same parent when minimum-difficulty blocks become allowed |
 | `template-unavailable` | The check got no answer within 10 seconds, or the request to the node failed |
 | `invalid-template` | The node's own reason for refusing the block, such as `bad-cb-amount` |
 

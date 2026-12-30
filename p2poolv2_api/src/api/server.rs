@@ -220,12 +220,22 @@ pub(crate) fn build_router_with_history(
         .route("/share", get(endpoints::share::share))
         .route("/dag", get(endpoints::dag::dag))
         .route("/miner", get(endpoints::miner::miner))
+        .route("/payouts", get(endpoints::miner::payouts))
         .route("/transaction", get(endpoints::transaction::transaction))
         .route(
             "/share_headers",
             get(endpoints::share_headers::share_headers),
         )
         .route("/found_blocks", get(endpoints::found_blocks::found_blocks))
+        .route(
+            "/found_blocks/summary",
+            get(endpoints::found_blocks::found_blocks_summary),
+        )
+        .route("/found_block", get(endpoints::found_blocks::found_block))
+        .route(
+            "/found_block_shares",
+            get(endpoints::found_blocks::found_block_shares),
+        )
         .route(
             "/orphaned_blocks",
             get(endpoints::found_blocks::orphaned_blocks),
@@ -252,6 +262,7 @@ pub(crate) fn build_router_with_history(
             app_state.clone(),
             history.clone(),
         ))
+        .merge(endpoints::kpi::router(app_state.clone(), history.clone()))
         .merge(endpoints::sharechain::router(
             app_state.clone(),
             history.clone(),
