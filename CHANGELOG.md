@@ -23,6 +23,17 @@ genesis re-pin.
 
 ### Added
 
+- The WASM dashboard shows what each payee in the PPLNS window would earn if
+  a block were found now: a Payouts card with the five biggest payees and a
+  page with all of them, from the new `GET /payouts?page=`. Donation and fee
+  recipients are listed as payees. No share-chain rule or store schema
+  change.
+- On Bitcoin Cash `/miner` now takes each share's own donation and fee off
+  its weight, as the payout does, so `payout_fraction` (also shown for the
+  miners in `/miners`) and the expected income match what a miner is paid.
+  Weights in a window with such a cut are in units of `1 / 10^8` of the
+  earlier ones, and an address that receives a donation or fee has no payout
+  level, because it is never drawn.
 - Per-job credit target simulation tables in `p2poolv2_payout_sim` (part of
   #374): adds `credit-target`, `credit-target-budget`,
   `credit-target-refusing`, and `credit-target-weak-depth`, a
@@ -1125,6 +1136,14 @@ genesis re-pin.
 
 ### Fixed
 
+- A declared job whose template `bits` differ from the current template's on
+  the same parent now gets `stale-chain-tip`. Chipnet switches to
+  minimum-difficulty `bits` without a new parent. Before, a job with the new
+  `bits` on a token from before the switch got `invalid-custom-job`, which made
+  a Job Declaration client treat it as a bad job and reconnect. A job that kept
+  its own old `bits` was accepted and took the channel back to them; it is now
+  refused as stale too. Mainnet `bits` depend on the parent alone, so nothing
+  changes there. No share-chain rule, message or store change.
 - `start_gbt` no longer waits up to the full 10 second poll interval after the
   node briefly refuses `getblocktemplate` on a new block (for example Knuth
   answering `-32603` while its connected chain catches up with its headers).
