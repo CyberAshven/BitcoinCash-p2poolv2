@@ -117,7 +117,7 @@ mod tests {
         let (write_tx, write_rx) = write_channel();
         let store_arc = Arc::new(store);
         let store_for_writer = store_arc.clone();
-        std::thread::spawn(move || {
+        tokio::task::spawn_blocking(move || {
             StoreWriter::new(store_for_writer, write_rx).run();
         });
         let chain_store_handle =

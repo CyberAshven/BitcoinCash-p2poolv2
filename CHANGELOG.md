@@ -45,6 +45,17 @@ genesis re-pin.
   `GET /found_block_shares?hashes=` answers which shares carry an accepted
   find. `/found_blocks` keeps its array shape for the TUI and older callers.
   No share-chain rule or store schema change.
+- The WASM dashboard shows what each payee in the PPLNS window would earn if
+  a block were found now: a Payouts card with the five biggest payees and a
+  page with all of them, from the new `GET /payouts?page=`. Donation and fee
+  recipients are listed as payees. No share-chain rule or store schema
+  change.
+- On Bitcoin Cash `/miner` now takes each share's own donation and fee off
+  its weight, as the payout does, so `payout_fraction` (also shown for the
+  miners in `/miners`) and the expected income match what a miner is paid.
+  Weights in a window with such a cut are in units of `1 / 10^8` of the
+  earlier ones, and an address that receives a donation or fee has no payout
+  level, because it is never drawn.
 - Per-job credit target simulation tables in `p2poolv2_payout_sim` (part of
   #374): adds `credit-target`, `credit-target-budget`,
   `credit-target-refusing`, and `credit-target-weak-depth`, a

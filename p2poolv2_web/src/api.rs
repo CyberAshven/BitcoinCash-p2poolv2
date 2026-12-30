@@ -145,6 +145,21 @@ impl Connection {
         Ok(accepted)
     }
 
+    /// GET `path` and decode the JSON body, keeping the node's 404 and 503
+    /// answers (a resource the node does not have or has not loaded yet) as
+    /// `Ok(Err(message))`, so the caller can show its empty state. Every
+    /// other failure stays `Err(message)`.
+    pub async fn get_soft<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<Result<T, String>, String> {
+        match self.get_checked(path).await {
+            Ok(value) => Ok(Ok(value)),
+            Err(error) if matches!(error.status, Some(404 | 503)) => Ok(Err(error.message)),
+            Err(error) => Err(error.message),
+        }
+    }
+
     /// True when the node still answers 401 on `path` with these credentials:
     /// the login is wrong or missing, not the socket. The marker header keeps
     /// the challenge off this probe, so no browser login dialog opens over
@@ -612,6 +627,61 @@ pub struct Window {
     pub share_count: usize,
 }
 
+/// The PPLNS window summary `/payouts` carries. Only the share count is
+/// read, for the footer; the heights and weight are ignored.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct WindowSummary {
+    #[serde(default)]
+    pub share_count: Option<usize>,
+}
+
+/// One payout address the current PPLNS window credits, from `/payouts`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PayoutRow {
+    /// The payout address, rendered for this node's chain.
+    pub address: String,
+    /// The payee's fraction of the window's weight, after each share's own
+    /// donation and fee cuts on Bitcoin Cash.
+    #[serde(default)]
+    pub payout_fraction: Option<f64>,
+    /// Bitcoin Cash: the payout level `k` of the payee's newest credited
+    /// entry in the window. `None` on Bitcoin and for a donation or fee
+    /// recipient, which is never drawn.
+    #[serde(default)]
+    pub payout_level: Option<u8>,
+    /// The smallest payment at `payout_level`, `546 * 2^k` satoshis.
+    #[serde(default)]
+    pub payout_level_satoshis: Option<u64>,
+    /// Expected payout in satoshis if a block were found now: the fraction
+    /// of the template's coinbase value. `None` without a template.
+    #[serde(default)]
+    pub expected_payout_satoshis: Option<f64>,
+    /// Expected satoshis a month, from the pool's recent block rate. `None`
+    /// without a template or a pool hashrate.
+    #[serde(default)]
+    pub expected_income_a_month: Option<f64>,
+}
+
+/// `/payouts?page=`: every payee the current PPLNS window credits, whether
+/// or not it mines on this node, paged.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Payouts {
+    /// The window as a whole.
+    pub window: WindowSummary,
+    /// The current template's coinbase value in satoshis, or null without a
+    /// template.
+    #[serde(default)]
+    pub coinbase_value: Option<u64>,
+    /// Payees the window credits, on every page.
+    pub total: usize,
+    /// The page returned, counted from 1.
+    pub page: usize,
+    /// Pages there are.
+    pub pages: usize,
+    /// This page's payees by weight, most first.
+    pub payees: Vec<PayoutRow>,
+}
+
 /// `/miner?address=`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Miner {
@@ -1041,6 +1111,70 @@ mod tests {
         assert_eq!(kpi.chain.tip_height, Some(5));
         assert_eq!(kpi.blocks.total, 6);
         assert_eq!(kpi.blocks.last_bitcoin_time, Some(1_700_000_000));
+    }
+
+    #[test]
+    fn test_payouts_parses_its_payees_and_template() {
+        let body = r#"{"anchor":"aa","anchor_height":30,
+            "window":{"newest_height":30,"oldest_height":1,"share_count":30,"weight":"1000"},
+            "coinbase_value":312500000,"total":2,"page":1,"pages":1,"page_size":25,
+            "payees":[
+                {"address":"bchtest:qminer","weight":"600","payout_fraction":0.6,
+                 "payout_level":5,"payout_level_satoshis":17472,
+                 "expected_payout_satoshis":187500000.0,"expected_income_a_month":1000000.0},
+                {"address":"bchtest:qdonate","weight":"400","payout_fraction":0.4,
+                 "payout_level":null,"payout_level_satoshis":null,
+                 "expected_payout_satoshis":125000000.0,"expected_income_a_month":null}
+            ]}"#;
+        let payouts: Payouts = decode(body, "/payouts").unwrap();
+        assert_eq!(payouts.window.share_count, Some(30));
+        assert_eq!(payouts.coinbase_value, Some(312_500_000));
+        assert_eq!(payouts.total, 2);
+        assert_eq!(payouts.page, 1);
+        assert_eq!(payouts.pages, 1);
+        assert_eq!(payouts.payees.len(), 2);
+        assert_eq!(payouts.payees[0].address, "bchtest:qminer");
+        assert_eq!(payouts.payees[0].payout_fraction, Some(0.6));
+        assert_eq!(payouts.payees[0].payout_level, Some(5));
+        assert_eq!(payouts.payees[0].payout_level_satoshis, Some(17_472));
+        assert_eq!(
+            payouts.payees[0].expected_payout_satoshis,
+            Some(187_500_000.0)
+        );
+        assert_eq!(payouts.payees[0].expected_income_a_month, Some(1_000_000.0));
+        assert_eq!(payouts.payees[1].payout_level, None);
+        assert_eq!(payouts.payees[1].expected_income_a_month, None);
+    }
+
+    #[test]
+    fn test_payouts_without_a_template_leaves_expected_payouts_absent() {
+        let body = r#"{"window":{"share_count":30},"coinbase_value":null,
+            "total":1,"page":1,"pages":1,
+            "payees":[{"address":"bchtest:qminer","weight":"600",
+            "payout_fraction":0.6,"payout_level":5,"payout_level_satoshis":17472,
+            "expected_payout_satoshis":null,"expected_income_a_month":null}]}"#;
+        let payouts: Payouts = decode(body, "/payouts").unwrap();
+        assert_eq!(payouts.coinbase_value, None);
+        assert_eq!(payouts.payees[0].payout_fraction, Some(0.6));
+        assert_eq!(payouts.payees[0].payout_level, Some(5));
+        assert_eq!(payouts.payees[0].expected_payout_satoshis, None);
+        assert_eq!(payouts.payees[0].expected_income_a_month, None);
+    }
+
+    #[test]
+    fn test_payouts_older_node_leaves_optional_fields_absent() {
+        // A node that predates the template and per-row columns still
+        // answers the WASM app.
+        let body = r#"{"window":{},"total":1,"page":1,"pages":1,
+            "payees":[{"address":"bchtest:qminer"}]}"#;
+        let payouts: Payouts = decode(body, "/payouts").unwrap();
+        assert_eq!(payouts.window.share_count, None);
+        assert_eq!(payouts.coinbase_value, None);
+        assert_eq!(payouts.payees[0].payout_fraction, None);
+        assert_eq!(payouts.payees[0].payout_level, None);
+        assert_eq!(payouts.payees[0].payout_level_satoshis, None);
+        assert_eq!(payouts.payees[0].expected_payout_satoshis, None);
+        assert_eq!(payouts.payees[0].expected_income_a_month, None);
     }
 
     #[test]

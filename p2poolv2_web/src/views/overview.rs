@@ -7,11 +7,12 @@
 //! live, from `/ws`; the shares page has the whole chain.
 
 use super::blocks::{NO_BLOCKS_YET, blocks_table, effort_avg_note};
+use super::payouts::payouts_panel;
 use crate::api::{
-    ExtraFees, FoundBlockSummary, Hashrate, HashratePoint, Kpi, LocalHashrateKpi, Peer, Share,
-    SharechainSeries, Site,
+    ExtraFees, FoundBlockSummary, Hashrate, HashratePoint, Kpi, LocalHashrateKpi, Payouts, Peer,
+    Share, SharechainSeries, Site,
 };
-use crate::app::{Ctx, ctx, flip, polled, polled_when};
+use crate::app::{Ctx, ctx, flip, polled, polled_soft, polled_when};
 use crate::chart::{HashrateChart, SharechainChart};
 use crate::distribution::block_distribution;
 use crate::donut::distribution_figure;
@@ -489,6 +490,7 @@ pub fn OverviewPage() -> impl IntoView {
         async move { connection.found_block_shares(&hashes).await }
     });
     let extra_fees = polled::<ExtraFees>(|| "/out_of_band/mined".into());
+    let payouts = polled_soft::<Payouts>(|| "/payouts?page=1".into());
     let peers = polled::<Vec<Peer>>(|| "/peers".into());
 
     // The live feed moves the tip between polls.
@@ -1023,6 +1025,7 @@ pub fn OverviewPage() -> impl IntoView {
         }
         .into_any()
     };
+    let payouts_card = move || payouts_panel(payouts.get());
     // The note counts the connected peers (the libp2p note stands in while
     // the request has not answered or failed, as the page's empty note does).
     let peers_note = move || {
@@ -1133,6 +1136,7 @@ pub fn OverviewPage() -> impl IntoView {
             <h2>"Shares" <span class="panel-note">{shares_note}</span></h2>
             {shares_panel}
         </div>
+        {payouts_card}
         <div class="panel">
             <h2>"Peers" <span class="panel-note">{peers_note}</span></h2>
             {peers_panel}

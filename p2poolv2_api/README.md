@@ -58,6 +58,7 @@ dashboard's probes stay silent and drive their own `unauthorized` indicator.
 - [GET /share](#get-share) -- Look up a share by hash or height
 - [GET /share_headers](#get-share_headers) -- Raw share headers by height range
 - [GET /miner](#get-miner) -- One miner's shares and weight in the PPLNS window
+- [GET /payouts](#get-payouts) -- Every payee in the PPLNS window and its expected payout
 - [GET /hashrate](#get-hashrate) -- Hashrate history as JSON
 - [GET /kpi](#get-kpi) -- Overview KPI tiles as fixed-size scalars
 - [GET /found_blocks](#get-found_blocks) -- Bitcoin blocks found by the pool
@@ -261,7 +262,7 @@ An address with nothing in the window gets zero counts and an empty
 | `share_count`     | `number` | Window shares this address mined                                  |
 | `uncle_count`     | `number` | Uncles this address mined that window shares include              |
 | `weak_share_count` | `number` | Weak shares this address mined that window shares carry (Bitcoin Cash) |
-| `weight`          | `string` | This address's summed weight                                      |
+| `weight`          | `string` | This address's summed weight, after each share's own donation and fee on Bitcoin Cash |
 | `share_fraction`  | `number` | `share_count` / `window.share_count`: its share of the window     |
 | `payout_fraction` | `number` | `weight` / `window.weight`: its fraction of the next block's PPLNS payout |
 | `shares`          | `array`  | Shares and uncles it earns weight from, newest first, at most `limit` |
@@ -279,9 +280,18 @@ small difficulties are weighed exactly. Weights and difficulties are
 decimal strings because a window's total exceeds what a JSON number
 carries exactly in most clients.
 
-`payout_fraction` is a fraction of the PPLNS payout, which is the coinbase
-less the donation and fee set in the header of the share that finds the
-block. It is an estimate: the window moves with every share.
+On Bitcoin Cash each share pays its own donation and fee out of its own
+weight. As soon as one share in the window sets a donation or fee, every
+weight in the response, the window's included, is in units of `1 / 10^8` of
+the units above, as in the payout calculation; `difficulty` is never scaled.
+Compare weights only within one response, or use `payout_fraction`, which
+does not depend on the unit.
+
+`payout_fraction` is a fraction of the PPLNS payout. On Bitcoin that is the
+coinbase less the donation and fee set in the header of the share that finds
+the block. On Bitcoin Cash it is the whole coinbase, because the donations
+and fees are already taken off the weights. It is an estimate: the window
+moves with every share.
 
 **Example** (Bitcoin Cash chipnet, payout address without its prefix):
 
@@ -348,6 +358,36 @@ same shape with `"address_type": "share"`, and each share's
 - `503` -- the node's PPLNS window is not loaded yet, it reads a share or a
   Bitcoin Cash header this node has not received yet, or the anchor is
   deeper than its window cache reaches.
+
+### GET /payouts
+
+Every payout address the current PPLNS window credits, whether or not it
+mines on this node, with what it would earn if a block were found now. On
+Bitcoin Cash the donation and fee recipients are listed too, with the weight
+the shares in the window give them.
+
+**Parameters:** `page` (optional, default 1). A page has 25 payees; a page
+past the end returns the last one.
+
+| Field            | Type     | Description                                                      |
+|------------------|----------|------------------------------------------------------------------|
+| `anchor`, `anchor_height`, `window` | | As in `/miner`                                     |
+| `coinbase_value` | `number` | Coinbase value of the current template in satoshis, or `null` without a template |
+| `total`          | `number` | Payees on all pages                                              |
+| `page`, `pages`, `page_size` | `number` | The page returned, how many there are, and the most payees on one |
+| `payees`         | `array`  | This page's payees, highest weight first, then by address        |
+
+Each `payees` entry has `address`, `weight` and `payout_fraction` (as in
+`/miner`), `payout_level` and `payout_level_satoshis` (`null` on Bitcoin and
+for a donation or fee recipient, which is never drawn),
+`expected_payout_satoshis` (`payout_fraction` of `coinbase_value`) and
+`expected_income_a_month` (from the pool's recent block rate). The expected
+amounts are `null` without a template, the monthly one also without a pool
+hashrate. They are averages: a payee whose slice is below its payout level
+is paid by a draw.
+
+**Errors:** `404` when the node does not pay from the share chain window or
+has no share chain yet, `503` as for `/miner`.
 
 ### GET /hashrate
 
