@@ -6,7 +6,9 @@ use crate::tcp_server::run_server;
 use p2poolv2_lib::config::ElectrumConfig;
 use p2poolv2_lib::monitoring_events::MonitoringEventSender;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
+use std::net::SocketAddr;
 use std::time::Duration;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -52,18 +54,21 @@ pub fn start_electrum_server(
         monitoring_event_sender,
         shutdown,
         PRODUCTION_BACKOFF,
+        None,
     ))
 }
 
 /// Run server instances until `shutdown` is cancelled, waiting out the
 /// backoff delay between a failure and the next attempt. Shutdown during
-/// the delay ends the supervisor at once.
+/// the delay ends the supervisor at once. Every instance that gets to listen
+/// sends its local address on `ready_tx`.
 pub(crate) async fn supervise(
     config: ElectrumConfig,
     chain_store_handle: ChainStoreHandle,
     monitoring_event_sender: MonitoringEventSender,
     shutdown: CancellationToken,
     backoff: RestartBackoff,
+    ready_tx: Option<mpsc::UnboundedSender<SocketAddr>>,
 ) {
     let mut delay = backoff.initial;
     while !shutdown.is_cancelled() {
@@ -74,7 +79,7 @@ pub(crate) async fn supervise(
             &chain_store_handle,
             &monitoring_event_sender,
             shutdown.child_token(),
-            None,
+            ready_tx.clone(),
         )
         .await
         {
@@ -95,11 +100,12 @@ pub(crate) async fn supervise(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::{connect_with_retry, test_config};
+    use crate::test_utils::{TestClient, test_config};
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
     use p2poolv2_lib::test_utils::setup_test_chain_store_handle;
     use serde_json::json;
     use std::net::TcpListener as StdTcpListener;
+    use tokio::sync::mpsc::error::TryRecvError;
     use tokio::time::timeout;
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -109,6 +115,16 @@ mod tests {
         maximum: Duration::from_millis(50),
     };
 
+    /// The address the supervised server listens on, once it does. A test
+    /// connects only then: until the supervisor holds a port, a listener of
+    /// another test may be on it.
+    async fn listening_on(ready_rx: &mut mpsc::UnboundedReceiver<SocketAddr>) -> SocketAddr {
+        timeout(TEST_TIMEOUT, ready_rx.recv())
+            .await
+            .expect("timed out waiting for the Electrum server to listen")
+            .expect("the supervisor ended")
+    }
+
     #[tokio::test]
     async fn restarts_after_bind_failure() {
         let held = StdTcpListener::bind("127.0.0.1:0").unwrap();
@@ -116,6 +132,7 @@ mod tests {
         let mut config = test_config();
         config.port = address.port();
         let shutdown = CancellationToken::new();
+        let (ready_tx, mut ready_rx) = mpsc::unbounded_channel();
         let (chain_store_handle, _store_dir) = setup_test_chain_store_handle(false).await;
         let monitoring_event_sender = create_monitoring_event_channel();
         let supervisor = tokio::spawn(supervise(
@@ -124,10 +141,15 @@ mod tests {
             monitoring_event_sender,
             shutdown.clone(),
             FAST_BACKOFF,
+            Some(ready_tx),
         ));
+        // Time for the first instances to fail on the held port.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(ready_rx.try_recv(), Err(TryRecvError::Empty));
 
         drop(held);
-        let mut client = connect_with_retry(address).await;
+        assert_eq!(listening_on(&mut ready_rx).await, address);
+        let mut client = TestClient::connect(address).await;
 
         assert_eq!(
             client.call(PING).await,
@@ -157,6 +179,7 @@ mod tests {
             monitoring_event_sender,
             shutdown.clone(),
             long_backoff,
+            None,
         ));
         tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -167,22 +190,20 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_while_serving_ends_supervisor_and_closes_clients() {
-        let free = StdTcpListener::bind("127.0.0.1:0").unwrap();
-        let address = free.local_addr().unwrap();
-        drop(free);
-        let mut config = test_config();
-        config.port = address.port();
         let shutdown = CancellationToken::new();
+        let (ready_tx, mut ready_rx) = mpsc::unbounded_channel();
         let (chain_store_handle, _store_dir) = setup_test_chain_store_handle(false).await;
         let monitoring_event_sender = create_monitoring_event_channel();
         let supervisor = tokio::spawn(supervise(
-            config,
+            test_config(),
             chain_store_handle,
             monitoring_event_sender,
             shutdown.clone(),
             FAST_BACKOFF,
+            Some(ready_tx),
         ));
-        let mut client = connect_with_retry(address).await;
+        let address = listening_on(&mut ready_rx).await;
+        let mut client = TestClient::connect(address).await;
         assert_eq!(
             client.call(PING).await,
             json!({"jsonrpc": "2.0", "id": 1, "result": null})

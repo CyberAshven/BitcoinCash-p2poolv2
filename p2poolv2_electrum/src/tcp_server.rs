@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
-use tokio::sync::{Semaphore, oneshot, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::{JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
@@ -56,7 +56,7 @@ pub(crate) async fn run_server(
     chain_store_handle: &ChainStoreHandle,
     monitoring_event_sender: &MonitoringEventSender,
     shutdown: CancellationToken,
-    ready_tx: Option<oneshot::Sender<SocketAddr>>,
+    ready_tx: Option<mpsc::UnboundedSender<SocketAddr>>,
 ) -> Result<(), ElectrumServerError> {
     let (mut listener, local_address) = bind(config).await?;
 
@@ -287,7 +287,7 @@ mod tests {
         let mut config = test_config();
         config.hostname = "localhost".to_string();
         config.port = free_dual_stack_port();
-        let (ready_tx, ready_rx) = oneshot::channel();
+        let (ready_tx, mut ready_rx) = mpsc::unbounded_channel();
         let server_shutdown = shutdown.clone();
         let (chain_store_handle, _store_dir) = setup_test_chain_store_handle(false).await;
         let monitoring_event_sender = create_monitoring_event_channel();
@@ -301,7 +301,7 @@ mod tests {
             )
             .await
         });
-        let port = ready_rx.await.unwrap().port();
+        let port = ready_rx.recv().await.unwrap().port();
 
         let mut ipv6_client =
             TestClient::connect(SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port))).await;
@@ -350,7 +350,7 @@ mod tests {
         let shutdown = CancellationToken::new();
         let mut config = test_config();
         config.max_connections = 1;
-        let (ready_tx, ready_rx) = oneshot::channel();
+        let (ready_tx, mut ready_rx) = mpsc::unbounded_channel();
         let server_shutdown = shutdown.clone();
         let (chain_store_handle, _store_dir) = setup_test_chain_store_handle(false).await;
         let monitoring_event_sender = create_monitoring_event_channel();
@@ -364,7 +364,7 @@ mod tests {
             )
             .await
         });
-        let address = ready_rx.await.unwrap();
+        let address = ready_rx.recv().await.unwrap();
         let mut first = TestClient::connect(address).await;
         assert_eq!(
             first.call(PING).await,

@@ -36,7 +36,7 @@ use tokio::io::{
 };
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::oneshot;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -47,9 +47,6 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// In-memory buffer per direction of a duplex test connection.
 const DUPLEX_BUFFER_SIZE: usize = 64 * 1024;
-
-/// Pause between connection attempts in `connect_with_retry`.
-const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(10);
 
 /// A client over the in-memory end of a duplex test connection.
 pub(crate) type DuplexClient = TestClient<ReadHalf<DuplexStream>, WriteHalf<DuplexStream>>;
@@ -134,7 +131,7 @@ pub(crate) async fn start_test_server(
     shutdown: CancellationToken,
 ) -> (SocketAddr, JoinHandle<Result<(), ElectrumServerError>>) {
     let config = test_config();
-    let (ready_tx, ready_rx) = oneshot::channel();
+    let (ready_tx, mut ready_rx) = mpsc::unbounded_channel();
     let monitoring_event_sender = create_monitoring_event_channel();
     let server = tokio::spawn(async move {
         run_server(
@@ -146,28 +143,8 @@ pub(crate) async fn start_test_server(
         )
         .await
     });
-    let address = ready_rx.await.unwrap();
+    let address = ready_rx.recv().await.unwrap();
     (address, server)
-}
-
-/// Connect to `address`, retrying until a server is listening there.
-/// Panics after `READ_TIMEOUT`.
-pub(crate) async fn connect_with_retry(address: SocketAddr) -> TestClient {
-    timeout(READ_TIMEOUT, async {
-        let mut stream = TcpStream::connect(address).await;
-        while stream.is_err() {
-            tokio::time::sleep(CONNECT_RETRY_DELAY).await;
-            stream = TcpStream::connect(address).await;
-        }
-        stream
-    })
-    .await
-    .expect("timed out waiting for the Electrum server to listen")
-    .map(|stream| {
-        let (reader, writer) = stream.into_split();
-        TestClient::new(reader, writer)
-    })
-    .expect("Electrum server connection failed")
 }
 
 /// Run `handle_connection` on one end of an in-memory duplex stream and
