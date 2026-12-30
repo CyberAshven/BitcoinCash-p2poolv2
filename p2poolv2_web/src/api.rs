@@ -10,6 +10,43 @@
 use crate::format::{fmt_bp, url_component};
 use base64::Engine;
 use serde::{Deserialize, de::DeserializeOwned};
+use std::collections::HashSet;
+
+/// The largest batch of share hashes `/found_block_shares` accepts in one
+/// query.
+const FOUND_BLOCK_SHARE_BATCH: usize = 100;
+
+/// A failed request: the node's HTTP status when it answered with an error
+/// status, whether the body was a JSON API error, and the message to show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RequestError {
+    /// The node's HTTP status, or `None` when the request failed or its body
+    /// was not the endpoint's JSON.
+    pub status: Option<u16>,
+    /// True when the error body decoded as the node's JSON `{"error": ...}`.
+    pub api_error: bool,
+    /// The message to show, as the node's own pages would word it.
+    pub message: String,
+}
+
+impl RequestError {
+    /// Build a failed request from an HTTP error response.
+    pub fn from_http_error(status: u16, body: &str, path: &str) -> Self {
+        let api_error = serde_json::from_str::<ErrorBody>(body).is_ok();
+        Self {
+            status: Some(status),
+            api_error,
+            message: error_message(status, body, path),
+        }
+    }
+
+    /// True when the node itself answered 404 with a JSON API error,
+    /// distinguishing a missing record from an older node that does not
+    /// serve the route at all.
+    pub fn is_not_found(&self) -> bool {
+        self.status == Some(404) && self.api_error
+    }
+}
 
 /// Where the API is and how to authenticate to it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,17 +90,59 @@ impl Connection {
     /// GET `path` (with query) and decode the JSON body. An error is the
     /// message to show, as the node's own pages would word it.
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+        self.get_checked(path).await.map_err(|error| error.message)
+    }
+
+    /// GET `path` and decode the JSON body, keeping the node's HTTP status
+    /// on an error answer so a caller can tell a missing record (404) from
+    /// a failed request.
+    pub async fn get_checked<T: DeserializeOwned>(&self, path: &str) -> Result<T, RequestError> {
         let mut request = gloo_net::http::Request::get(&format!("{}{path}", self.base));
         request = request.header("X-Requested-With", "XMLHttpRequest");
         if let Some(token) = self.credentials() {
             request = request.header("Authorization", &format!("Basic {token}"));
         }
-        let response = request.send().await.map_err(|error| error.to_string())?;
-        let body = response.text().await.map_err(|error| error.to_string())?;
+        let response = request.send().await.map_err(|error| RequestError {
+            status: None,
+            api_error: false,
+            message: error.to_string(),
+        })?;
+        let body = response.text().await.map_err(|error| RequestError {
+            status: None,
+            api_error: false,
+            message: error.to_string(),
+        })?;
         if !response.ok() {
-            return Err(error_message(response.status(), &body, path));
+            return Err(RequestError::from_http_error(
+                response.status(),
+                &body,
+                path,
+            ));
         }
-        decode(&body, path)
+        decode(&body, path).map_err(|message| RequestError {
+            status: None,
+            api_error: false,
+            message,
+        })
+    }
+
+    /// The subset of `hashes` whose shares carry a BCH block the node
+    /// accepted, asked in batches of the largest query the node accepts.
+    pub async fn found_block_shares(&self, hashes: &[String]) -> Result<HashSet<String>, String> {
+        let mut accepted = HashSet::new();
+        for batch in hashes.chunks(FOUND_BLOCK_SHARE_BATCH) {
+            let path = format!(
+                "/found_block_shares?hashes={}",
+                batch
+                    .iter()
+                    .map(|hash| url_component(hash))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            let found: Vec<String> = self.get(&path).await?;
+            accepted.extend(found);
+        }
+        Ok(accepted)
     }
 
     /// True when the node still answers 401 on `path` with these credentials:
@@ -305,6 +384,63 @@ pub struct FoundBlock {
 pub struct FoundBlockEffort {
     pub work: f64,
     pub network_difficulty: Option<f64>,
+}
+
+/// `/found_blocks/summary`: one page of `blocks` plus the averages and
+/// optional window aggregates the dashboards show.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FoundBlockSummary {
+    /// Accepted found blocks in all, not just the page.
+    pub total: usize,
+    /// The requested page of rows, newest first.
+    #[serde(default)]
+    pub blocks: Vec<FoundBlock>,
+    pub effort_averages: FoundBlockEffortAverages,
+    /// Only present when the request named a window.
+    #[serde(default)]
+    pub window: Option<FoundBlockSummaryWindow>,
+}
+
+/// The effort averages over the newest 10, 50 and 100 finds and over every
+/// find.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FoundBlockEffortAverages {
+    #[serde(default)]
+    pub newest_10: Option<f64>,
+    #[serde(default)]
+    pub newest_50: Option<f64>,
+    #[serde(default)]
+    pub newest_100: Option<f64>,
+    #[serde(default)]
+    pub all: Option<f64>,
+}
+
+/// The window aggregates of a found-block summary.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FoundBlockSummaryWindow {
+    pub seconds: u64,
+    /// Compact points of accepted blocks inside the window.
+    #[serde(default)]
+    pub chart_blocks: Vec<FoundBlockChartPoint>,
+    /// Exact coinbase tag counts inside the window, newest find first.
+    #[serde(default)]
+    pub tag_counts: Vec<FoundBlockTagCount>,
+}
+
+/// One compact point of a summary window, the fields the chart diamonds
+/// draw.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FoundBlockChartPoint {
+    pub bitcoin_height: u64,
+    pub bitcoin_time: u64,
+}
+
+/// One exact coinbase tag's count of accepted blocks in a summary window.
+/// `tag` is `None` for finds whose share coinbase carries no tag.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FoundBlockTagCount {
+    pub tag: Option<String>,
+    pub count: u64,
 }
 
 /// `/out_of_band/mined`: what the pool earned with transactions that nodes
@@ -839,6 +975,60 @@ mod tests {
     }
 
     #[test]
+    fn test_found_block_summary_parses_its_window_and_averages() {
+        let body = r#"{"total":7,
+            "blocks":[{"bitcoin_height":100,"bitcoin_blockhash":"aa",
+              "share_blockhash":"bb","bitcoin_time":1700000000,
+              "miner_bitcoin_address":"miner","effort":null,"coinbase_tag":null}],
+            "effort_averages":{"newest_10":1.25,"newest_50":null,
+              "newest_100":0.91,"all":0.93},
+            "window":{"seconds":3600,
+              "chart_blocks":[{"bitcoin_height":100,"bitcoin_time":1700000000}],
+              "tag_counts":[{"tag":"P2Poolv2","count":2},{"tag":null,"count":1}]}}"#;
+        let summary: FoundBlockSummary = serde_json::from_str(body).unwrap();
+        assert_eq!(summary.total, 7);
+        assert_eq!(summary.blocks.len(), 1);
+        assert_eq!(summary.effort_averages.newest_10, Some(1.25));
+        assert_eq!(summary.effort_averages.newest_50, None);
+        assert_eq!(summary.effort_averages.newest_100, Some(0.91));
+        assert_eq!(summary.effort_averages.all, Some(0.93));
+        let window = summary.window.unwrap();
+        assert_eq!(window.seconds, 3_600);
+        assert_eq!(
+            window.chart_blocks,
+            vec![FoundBlockChartPoint {
+                bitcoin_height: 100,
+                bitcoin_time: 1_700_000_000,
+            }]
+        );
+        assert_eq!(
+            window.tag_counts,
+            vec![
+                FoundBlockTagCount {
+                    tag: Some("P2Poolv2".to_string()),
+                    count: 2,
+                },
+                FoundBlockTagCount {
+                    tag: None,
+                    count: 1
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_found_block_summary_parses_without_a_window() {
+        let body = r#"{"total":0,"blocks":[],
+            "effort_averages":{"newest_10":null,"newest_50":null,
+              "newest_100":null,"all":null}}"#;
+        let summary: FoundBlockSummary = serde_json::from_str(body).unwrap();
+        assert_eq!(summary.total, 0);
+        assert!(summary.blocks.is_empty());
+        assert_eq!(summary.effort_averages.all, None);
+        assert_eq!(summary.window, None);
+    }
+
+    #[test]
     fn test_found_block_parses_without_a_snapshot() {
         // A block accepted before snapshots were kept arrives with no effort,
         // and a node that keeps them still sends null for such a block.
@@ -916,5 +1106,25 @@ mod tests {
             "weak_shares":[]}"#;
         let share: ShareDetail = serde_json::from_str(body).unwrap();
         assert_eq!(share.coinbase_tag, None);
+    }
+
+    #[test]
+    fn test_request_error_distinguishes_api_not_found_from_unserved_route() {
+        let missing = RequestError::from_http_error(
+            404,
+            r#"{"error":"Found block not found"}"#,
+            "/found_block?hash=aa",
+        );
+        assert!(missing.is_not_found());
+        assert_eq!(missing.message, "Found block not found");
+
+        let unserved = RequestError::from_http_error(404, "", "/found_block?hash=aa");
+        assert!(!unserved.is_not_found());
+        assert!(unserved.message.contains("is not served by this node"));
+
+        let server_error =
+            RequestError::from_http_error(500, r#"{"error":"boom"}"#, "/found_block?hash=aa");
+        assert!(!server_error.is_not_found());
+        assert_eq!(server_error.message, "boom");
     }
 }

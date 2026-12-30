@@ -8,7 +8,7 @@
 
 use super::blocks::{NO_BLOCKS_YET, blocks_table, effort_avg_note};
 use crate::api::{
-    ChainInfo, ExtraFees, FoundBlock, Hashrate, HashratePoint, Miners, Peer, Share,
+    ChainInfo, ExtraFees, FoundBlockSummary, Hashrate, HashratePoint, Miners, Peer, Share,
     SharechainSeries, Site,
 };
 use crate::app::{Ctx, ctx, flip, polled};
@@ -146,6 +146,23 @@ pub fn capped_share_rows(shares: &[Share], found: &HashSet<String>) -> Vec<Share
     let mut rows = share_rows(shares, found);
     rows.truncate(RECENT_ROWS);
     rows
+}
+
+/// The share and uncle hashes in `shares`, each once, in order.
+pub fn share_hashes(shares: &[Share]) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(shares.len() * 2);
+    let mut hashes = Vec::with_capacity(shares.len() * 2);
+    for share in shares {
+        if seen.insert(share.blockhash.as_str()) {
+            hashes.push(share.blockhash.clone());
+        }
+        for uncle in &share.uncles {
+            if seen.insert(uncle.blockhash.as_str()) {
+                hashes.push(uncle.blockhash.clone());
+            }
+        }
+    }
+    hashes
 }
 
 /// The newest `MAX_HISTORY_POINTS` samples of `history`.
@@ -358,7 +375,7 @@ fn fmt_local_rate(rate: Option<f64>) -> String {
 
 /// The first error among the overview's requests, shown above it as the
 /// node's error page would.
-fn first_error(errors: [Option<String>; 5]) -> Option<String> {
+fn first_error(errors: [Option<String>; 6]) -> Option<String> {
     errors.into_iter().flatten().next()
 }
 
@@ -370,6 +387,7 @@ pub fn OverviewPage() -> impl IntoView {
         clock,
         connection,
         recent,
+        tick,
         site,
         ..
     } = context;
@@ -440,7 +458,21 @@ pub fn OverviewPage() -> impl IntoView {
     let sharechain =
         polled::<SharechainSeries>(move || format!("/sharechain?window={}", window.get()));
     let chain = polled::<ChainInfo>(|| "/chain_info".into());
-    let blocks = polled::<Vec<FoundBlock>>(|| "/found_blocks".into());
+    let blocks = polled::<FoundBlockSummary>(move || {
+        format!(
+            "/found_blocks/summary?num={RECENT_BLOCKS}&window={}",
+            window.get()
+        )
+    });
+    let recent_ready = Signal::derive(move || recent.with(|shares| !shares.is_empty()));
+    let membership = LocalResource::new(move || {
+        tick.track();
+        let _ = recent_ready.get();
+        let connection = connection.get();
+        let hashes = recent
+            .with_untracked(|shares| share_hashes(&shares[..shares.len().min(RECENT_SHARES)]));
+        async move { connection.found_block_shares(&hashes).await }
+    });
     let extra_fees = polled::<ExtraFees>(|| "/out_of_band/mined".into());
     let miners = polled::<Miners>(|| "/miners".into());
     let peers = polled::<Vec<Peer>>(|| "/peers".into());
@@ -452,15 +484,7 @@ pub fn OverviewPage() -> impl IntoView {
         polled.max(live)
     });
 
-    let found = Memo::new(move |_| {
-        loaded(&blocks, |blocks| {
-            blocks
-                .iter()
-                .map(|block| block.share_blockhash.clone())
-                .collect::<HashSet<String>>()
-        })
-        .unwrap_or_default()
-    });
+    let found = Memo::new(move |_| loaded(&membership, |found| found.clone()).unwrap_or_default());
     // The overview shows the few newest heights; `recent` stays newest
     // first, and the shares page carries the whole chain. The rows cap
     // keeps the panel a fixed height when the window carries uncles.
@@ -475,30 +499,17 @@ pub fn OverviewPage() -> impl IntoView {
         })
         .unwrap_or_default()
     });
-    // The found blocks inside the chart's window, oldest first, for the
-    // diamonds. The window is the selected range around the now-ticking
-    // clock (a tick re-filters so aging blocks drop off, as the sample
-    // window does); a zoom is left to the chart, which drops blocks
-    // outside its own frame when it snaps them to the line.
+    // The found blocks inside the chart's window, for the diamonds. The
+    // node filters them to the selected range on each poll; a zoom is left
+    // to the chart, which drops blocks outside its own frame when it snaps
+    // them to the line.
     let chart_blocks = Memo::new(move |_| {
-        let seconds = window.get();
-        let now = clock.get();
-        loaded(&blocks, |blocks| {
-            blocks
-                .iter()
-                .filter(|block| {
-                    block.bitcoin_time >= now.saturating_sub(seconds) && block.bitcoin_time <= now
-                })
-                .map(|block| FoundBlock {
-                    bitcoin_height: block.bitcoin_height,
-                    bitcoin_blockhash: block.bitcoin_blockhash.clone(),
-                    share_blockhash: block.share_blockhash.clone(),
-                    bitcoin_time: block.bitcoin_time,
-                    miner_bitcoin_address: block.miner_bitcoin_address.clone(),
-                    effort: block.effort.clone(),
-                    coinbase_tag: block.coinbase_tag.clone(),
-                })
-                .collect::<Vec<FoundBlock>>()
+        loaded(&blocks, |summary| {
+            summary
+                .window
+                .as_ref()
+                .map(|window| window.chart_blocks.clone())
+                .unwrap_or_default()
         })
         .unwrap_or_default()
     });
@@ -508,18 +519,18 @@ pub fn OverviewPage() -> impl IntoView {
         series.iter().map(|p| (p.time, p.value)).collect()
     };
     // The blocks tab's distribution: the window's finds grouped by the
-    // operators their tags claim, each tag read from the row
-    // `/found_blocks` itself carries, recomputed when a poll lands new
-    // finds or the clock's tick slides the window's edge past one. A
-    // Memo, so the figure re-renders only when the distribution itself
-    // changes, not on every tick of the clock.
+    // operators their tags claim, from the exact tag counts the summary
+    // carries. A Memo, so the figure re-renders only when the distribution
+    // itself changes, not on every tick of the clock.
     let distribution = Memo::new(move |_| {
-        let now = clock.get();
-        let seconds = window.get();
         let interval = loaded(&hashrate, |hashrate| hashrate.block_interval_secs).flatten();
-        loaded(&blocks, |found| {
-            block_distribution(found, now, seconds, interval)
+        loaded(&blocks, |summary| {
+            summary
+                .window
+                .as_ref()
+                .map(|window| block_distribution(&window.tag_counts, window.seconds, interval))
         })
+        .flatten()
     });
     let sc_height =
         Memo::new(move |_| loaded(&sharechain, |data| to_points(&data.height)).unwrap_or_default());
@@ -560,6 +571,7 @@ pub fn OverviewPage() -> impl IntoView {
             failure(&hashrate),
             failure(&chain),
             failure(&blocks),
+            failure(&membership),
             failure(&miners),
             failure(&peers),
         ])
@@ -642,11 +654,11 @@ pub fn OverviewPage() -> impl IntoView {
             .map_or_else(|| UNKNOWN.to_string(), |tip| tip.to_string())
     });
     let blocks_found = Signal::derive(move || {
-        loaded(&blocks, |blocks| blocks.len().to_string()).unwrap_or_else(|| UNKNOWN.to_string())
+        loaded(&blocks, |summary| summary.total.to_string()).unwrap_or_else(|| UNKNOWN.to_string())
     });
     let blocks_note = Signal::derive(move || {
-        let last = loaded(&blocks, |blocks| {
-            blocks.first().map(|block| block.bitcoin_time)
+        let last = loaded(&blocks, |summary| {
+            summary.blocks.first().map(|block| block.bitcoin_time)
         })
         .flatten();
         // Effort: the metrics actor's accumulated work over the network
@@ -902,14 +914,10 @@ pub fn OverviewPage() -> impl IntoView {
     };
 
     let blocks_panel = move || {
-        let newest = blocks.with(|blocks| match blocks {
+        let newest = blocks.with(|value| match value {
             None => None,
             Some(Err(_)) => Some(Err(())),
-            Some(Ok(all)) => Some(Ok(all
-                .iter()
-                .take(RECENT_BLOCKS)
-                .cloned()
-                .collect::<Vec<FoundBlock>>())),
+            Some(Ok(summary)) => Some(Ok(summary.blocks.clone())),
         });
         match newest {
             None => loading(),
@@ -929,8 +937,12 @@ pub fn OverviewPage() -> impl IntoView {
     let blocks_note_text = move || {
         // The find count, then the effort averages over the newest
         // 10/50/100/all finds; the suffix waits for the list to load.
-        let note = loaded(&blocks, |all| {
-            format!("{} in all{}", all.len(), effort_avg_note(all))
+        let note = loaded(&blocks, |summary| {
+            format!(
+                "{} in all{}",
+                summary.total,
+                effort_avg_note(summary.total, &summary.effort_averages)
+            )
         });
         note.unwrap_or_else(|| format!("{} in all", UNKNOWN))
     };
@@ -1172,6 +1184,52 @@ mod tests {
     }
 
     #[test]
+    fn test_share_hashes_lists_shares_and_uncles_once_in_order() {
+        let shares = vec![
+            Share {
+                blockhash: "share-a".to_string(),
+                height: 2,
+                miner_bitcoin_address: "bchtest:a".to_string(),
+                miner_address: "tp2pool:a".to_string(),
+                timestamp: 20,
+                bits: 0x1d00_ffff,
+                uncles: vec![Uncle {
+                    blockhash: "uncle-a".to_string(),
+                    miner_bitcoin_address: "bchtest:c".to_string(),
+                    miner_address: "tp2pool:c".to_string(),
+                    timestamp: 15,
+                    height: Some(1),
+                }],
+                weak_count: 0,
+            },
+            Share {
+                blockhash: "share-b".to_string(),
+                height: 1,
+                miner_bitcoin_address: "bchtest:b".to_string(),
+                miner_address: "tp2pool:b".to_string(),
+                timestamp: 10,
+                bits: 0x1d00_ffff,
+                uncles: vec![Uncle {
+                    blockhash: "uncle-a".to_string(),
+                    miner_bitcoin_address: "bchtest:c".to_string(),
+                    miner_address: "tp2pool:c".to_string(),
+                    timestamp: 15,
+                    height: Some(1),
+                }],
+                weak_count: 0,
+            },
+        ];
+        assert_eq!(
+            share_hashes(&shares),
+            vec![
+                "share-a".to_string(),
+                "uncle-a".to_string(),
+                "share-b".to_string()
+            ]
+        );
+    }
+
+    #[test]
     fn test_uncles_follow_the_share_that_includes_them() {
         let shares = vec![
             Share {
@@ -1409,11 +1467,12 @@ mod tests {
                 Some("a".to_string()),
                 Some("b".to_string()),
                 None,
+                None,
                 None
             ]),
             Some("a".to_string())
         );
-        assert_eq!(first_error([None, None, None, None, None]), None);
+        assert_eq!(first_error([None, None, None, None, None, None]), None);
     }
 
     /// A history point carrying only this node's rate, at `time`.

@@ -23,6 +23,13 @@ genesis re-pin.
 
 ### Added
 
+- The WASM dashboard no longer downloads the full found-block history on
+  every poll. `GET /found_blocks/summary` returns one page of found blocks
+  with the effort averages and optional chart and tag counts for a window,
+  `GET /found_block?hash=` returns one accepted found block, and
+  `GET /found_block_shares?hashes=` answers which shares carry an accepted
+  find. `/found_blocks` keeps its array shape for the TUI and older callers.
+  No share-chain rule or store schema change.
 - Deep share-chain split stop and refused-fork alerts (part of #374): a node
   that is behind and sees two valid branches splitting more than
   `max_reorg_depth` below the better tip, where the weaker branch has at least

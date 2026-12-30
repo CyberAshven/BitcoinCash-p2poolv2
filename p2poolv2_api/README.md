@@ -60,6 +60,9 @@ dashboard's probes stay silent and drive their own `unauthorized` indicator.
 - [GET /miner](#get-miner) -- One miner's shares and weight in the PPLNS window
 - [GET /hashrate](#get-hashrate) -- Hashrate history as JSON
 - [GET /found_blocks](#get-found_blocks) -- Bitcoin blocks found by the pool
+- [GET /found_blocks/summary](#get-found_blockssummary) -- One page of found blocks with effort averages and optional window aggregates
+- [GET /found_block](#get-found_block) -- One found block by Bitcoin block hash
+- [GET /found_block_shares](#get-found_block_shares) -- Which shares carry an accepted found block
 - [GET /payout_trees](#get-payout_trees) -- Payout trees of found blocks (Bitcoin Cash)
 - [GET /payout_tree](#get-payout_tree) -- One payout tree with its transactions (Bitcoin Cash)
 - [POST /share_transaction](#post-share_transaction) -- Submit a signed share transaction (Bitcoin Cash)
@@ -393,12 +396,72 @@ is the same array either way.
 
 `coinbase_tag` is the coinbase tag of the share that carried the block,
 read from the share body in the node's store; it is `null` when that
-body has been pruned. The WASM dashboard reads it from this response,
-so opening a block page or the Blocks chart's donut never fires a
-`/share?hash=` lookup per block.
+body has been pruned. The WASM dashboard reads it from
+`/found_blocks/summary` and `/found_block`, so opening a block page or
+the Blocks chart's donut never fires a `/share?hash=` lookup per block.
+The full list stays for the TUI and other callers; the dashboard no
+longer polls it.
 
 Only blocks in the node's best chain are listed. A block a Bitcoin Cash
 reorganisation took out of it moves to `/orphaned_blocks`.
+
+### GET /found_blocks/summary
+
+One page of accepted found blocks, newest first, with effort averages and
+optional chart and tag aggregates over a recent window. The row shape and
+`coinbase_tag` are the same as `/found_blocks`.
+
+| Parameter | Default | Range | Meaning |
+|---|---|---|---|
+| `num` | 5 | 1..=100 | Rows in this page |
+| `offset` | 0 | any | Newest rows to skip |
+| `window` | none | 1..=31536000 seconds | Seconds before now for `window` |
+
+Invalid values answer `400`. `total` is the number of accepted found blocks
+in all, not just the page. `effort_averages` holds `newest_10`,
+`newest_50`, `newest_100` and `all`: the mean of each find's work over its
+network difficulty, skipping finds without a positive difficulty, or `null`
+when no find in that slice qualifies.
+
+`window` is present only when the request named one. Its `seconds` echoes
+the query, `chart_blocks` lists `{bitcoin_height, bitcoin_time}` for accepted
+blocks within `now - seconds <= bitcoin_time <= now` (future-dated blocks
+excluded), and `tag_counts` counts exact coinbase tags in the same window,
+newest find first, with `tag: null` for finds whose share carries no tag.
+
+```json
+{"total":3716,
+ "blocks":[{"bitcoin_height":289001,"bitcoin_blockhash":"0000...","share_blockhash":"47fb...",
+   "bitcoin_time":1792675942,"miner_bitcoin_address":"bchtest:qr...","effort":null,
+   "coinbase_tag":"P2Poolv2 | Operator | BCHN 29.2.1 | ab3x"}],
+ "effort_averages":{"newest_10":1.25,"newest_50":0.98,"newest_100":0.91,"all":0.93},
+ "window":{"seconds":3600,
+   "chart_blocks":[{"bitcoin_height":289001,"bitcoin_time":1792675942}],
+   "tag_counts":[{"tag":"P2Poolv2 | Operator | BCHN 29.2.1 | ab3x","count":1},
+     {"tag":null,"count":2}]}}
+```
+
+### GET /found_block
+
+One accepted found block by its Bitcoin block hash, in the same row shape as
+`/found_blocks`. `hash` is required and must be a 64-hex-character Bitcoin
+block hash; a missing or malformed value answers `400`, and a hash that is
+not an accepted found block answers `404`. A block reorganised out of the
+best chain is not returned.
+
+### GET /found_block_shares
+
+Which of the comma-separated `hashes` (share block hashes) carry a Bitcoin
+Cash block the node accepted and BCHN still has in its best chain. The answer
+is a JSON array of the matching share hashes in input order. Missing,
+candidate, orphaned and unknown shares are left out.
+
+| Parameter | Default | Range | Meaning |
+|---|---|---|---|
+| `hashes` | none | at most 100 hashes | Comma-separated share block hashes |
+
+A missing or blank `hashes` answers `[]`. An empty segment, a malformed hash,
+more than 100 hashes or an oversized query answers `400`.
 
 ### GET /orphaned_blocks
 

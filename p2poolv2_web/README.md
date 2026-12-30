@@ -54,7 +54,9 @@ not the browser:
 | `/chain_info` | share chain height |
 | `/shares?num=`, `/ws` (topic `shares`) | the first page of recent shares, then live updates |
 | `/shares?to=&num=` | older pages of shares, and the newest 500 shares a miner's hashrate is estimated from |
-| `/found_blocks` | found blocks (each row carrying its coinbase tag, which the Blocks chart's donut and the block page's tag line read), block pages, the block badge on shares, search |
+| `/found_blocks/summary?num=&offset=&window=` | overview and Blocks pages: one page of found blocks, effort averages, chart window points and window coinbase tag counts (each row carries its coinbase tag, which the Blocks chart's donut and the block page's tag line read) |
+| `/found_block?hash=` | block pages and search |
+| `/found_block_shares?hashes=` | the block badge on shares, in batches of at most 100 share hashes |
 | `/out_of_band/mined` | the overview's "Extra fees" panel, shown while the node runs the out-of-band service; its link opens the node's own page "Get a transaction mined" |
 | `/miners?page=`, `/miners?address=` | the miners on this node with their workers, and the online counts |
 | `/miner?address=` | a miner's window shares and payout fraction |

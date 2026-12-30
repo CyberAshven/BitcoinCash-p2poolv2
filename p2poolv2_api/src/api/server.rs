@@ -227,6 +227,15 @@ pub(crate) fn build_router_with_history(
         )
         .route("/found_blocks", get(endpoints::found_blocks::found_blocks))
         .route(
+            "/found_blocks/summary",
+            get(endpoints::found_blocks::found_blocks_summary),
+        )
+        .route("/found_block", get(endpoints::found_blocks::found_block))
+        .route(
+            "/found_block_shares",
+            get(endpoints::found_blocks::found_block_shares),
+        )
+        .route(
             "/orphaned_blocks",
             get(endpoints::found_blocks::orphaned_blocks),
         )
