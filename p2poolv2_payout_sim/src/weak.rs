@@ -220,11 +220,110 @@ impl WaitingWeakShares {
     }
 }
 
+/// One class of miners at the minimum, with its own weak-ratio cap.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeakClass {
+    /// Full shares a share period the whole class finds.
+    pub shares_per_period: f64,
+    /// Largest weak ratio applied to this class (`f64::INFINITY` when uncapped).
+    pub max_ratio: f64,
+    /// Whether this class runs on a node that carries others' weak shares.
+    pub on_carrying_node: bool,
+}
+
+/// Time-weighted weak-target statistics for one class over the measured shares.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClassWeakStats {
+    /// `E[1 / class_ratio]`: expected credit of a full share in units of minimum-share work.
+    pub mean_inv_ratio: f64,
+    /// `E[class_ratio - 1]`: expected weak shares found per full share.
+    pub mean_weak_per_share: f64,
+    /// `E[(class_ratio - 1) / class_ratio]`: expected weak-share work found per full share, in
+    /// units of minimum-share work.
+    pub mean_weak_work_per_share: f64,
+}
+
+impl Default for ClassWeakStats {
+    fn default() -> Self {
+        Self {
+            mean_inv_ratio: 1.0,
+            mean_weak_per_share: 0.0,
+            mean_weak_work_per_share: 0.0,
+        }
+    }
+}
+
+/// Per-class time-weighted accumulators used by heterogeneous weak-target runs.
+#[derive(Debug, Clone)]
+pub(crate) struct ClassWeakAccum {
+    inv_ratio_time: Vec<f64>,
+    weak_rate_time: Vec<f64>,
+    weak_work_time: Vec<f64>,
+}
+
+impl ClassWeakAccum {
+    pub(crate) fn new(count: usize) -> Self {
+        Self {
+            inv_ratio_time: vec![0.0; count],
+            weak_rate_time: vec![0.0; count],
+            weak_work_time: vec![0.0; count],
+        }
+    }
+
+    pub(crate) fn record(&mut self, index: usize, weight: f64, effective_ratio: f64) {
+        self.inv_ratio_time[index] += weight / effective_ratio;
+        self.weak_rate_time[index] += weight * (effective_ratio - 1.0);
+        self.weak_work_time[index] += weight * (effective_ratio - 1.0) / effective_ratio;
+    }
+
+    pub(crate) fn finish(&self, total_time: f64) -> Vec<ClassWeakStats> {
+        let mut stats = Vec::with_capacity(self.inv_ratio_time.len());
+        self.inv_ratio_time
+            .iter()
+            .zip(&self.weak_rate_time)
+            .zip(&self.weak_work_time)
+            .for_each(|((inv_ratio, weak_rate), weak_work)| {
+                if total_time > 0.0 && *inv_ratio > 0.0 {
+                    stats.push(ClassWeakStats {
+                        mean_inv_ratio: inv_ratio / total_time,
+                        mean_weak_per_share: weak_rate / total_time,
+                        mean_weak_work_per_share: weak_work / total_time,
+                    });
+                } else {
+                    stats.push(ClassWeakStats::default());
+                }
+            });
+        stats
+    }
+}
+
+/// Weak-share arrival rates and mean weak work per weak share at `ratio` for
+/// carrying and non-carrying classes.
+pub(crate) fn class_arrival_summary(classes: &[WeakClass], ratio: f64) -> ((f64, f64), (f64, f64)) {
+    let (mut carry_rate, mut carry_work, mut refuse_rate, mut refuse_work) = (0.0, 0.0, 0.0, 0.0);
+    classes.iter().for_each(|class| {
+        let class_ratio = ratio.min(class.max_ratio).max(1.0);
+        let rate = class.shares_per_period * (class_ratio - 1.0);
+        let work = class.shares_per_period * (1.0 - 1.0 / class_ratio);
+        if class.on_carrying_node {
+            carry_rate += rate;
+            carry_work += work;
+        } else {
+            refuse_rate += rate;
+            refuse_work += work;
+        }
+    });
+    let carry_mean = ratio_or_zero(carry_work, carry_rate);
+    let refuse_mean = ratio_or_zero(refuse_work, refuse_rate);
+    ((carry_rate, refuse_rate), (carry_mean, refuse_mean))
+}
+
 /// Running sums over the measured shares.
 #[derive(Default)]
 struct Tally {
     shares: u64,
     carrying_shares: u64,
+    non_carrying_shares: u64,
     full_shares: u64,
     time: f64,
     ratio_time: f64,
@@ -232,8 +331,21 @@ struct Tally {
     found_non_carrying: u64,
     carried: u64,
     carried_by_carrying: u64,
+    carried_by_non_carrying: u64,
     expired_carrying: u64,
     expired_non_carrying: u64,
+}
+
+/// Outcome of a heterogeneous weak-target queue run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassWeakOutcome {
+    /// Aggregate weak-queue outcome.
+    pub queue: WeakQueueOutcome,
+    /// Per-class time-weighted weak-target statistics.
+    pub classes: Vec<ClassWeakStats>,
+    /// Weak shares carried per chain share from a non-carrying node,
+    /// measured directly from non-carrying shares rather than inferred.
+    pub carried_per_non_carrying_share: f64,
 }
 
 /// Run the weak share queue and report what it settles at.
@@ -296,6 +408,77 @@ pub fn simulate_weak_queue(
         share += 1;
     }
     summarise(&tally)
+}
+
+/// Run the weak share queue with per-class weak-ratio caps and report the
+/// aggregate queue outcome, each class's time-weighted statistics, and the
+/// measured weak shares carried per non-carrying share.
+pub fn simulate_weak_queue_with_classes(
+    inputs: &WeakQueueInputs,
+    classes: &[WeakClass],
+    random: &mut SimulationRandom,
+) -> ClassWeakOutcome {
+    let mut waiting = WaitingWeakShares::new(inputs.weak_depth);
+    let mut tip_ratio = inputs.ratio_max * FIXED_POINT_ONE;
+    let mut tip_carried = 0;
+    let mut tally = Tally::default();
+    let mut accum = ClassWeakAccum::new(classes.len());
+    let total_shares = inputs.warmup_shares + inputs.shares;
+    let mut share = 0;
+    while share < total_shares {
+        let interval = random.next_exponential(1.0);
+        let ratio = (tip_ratio as f64 / FIXED_POINT_ONE as f64)
+            .min(inputs.ceiling_ratio)
+            .max(1.0);
+        let ((carrying_rate, non_carrying_rate), _) = class_arrival_summary(classes, ratio);
+        let found_carrying = poisson(random, carrying_rate * interval);
+        let found_non_carrying = poisson(random, non_carrying_rate * interval);
+        let child_ratio =
+            next_weak_ratio(tip_ratio, tip_carried, inputs.weak_fill, inputs.ratio_max);
+        let (expired_carrying, expired_non_carrying) =
+            waiting.deepen(found_carrying, found_non_carrying);
+        let from_carrying_node = random.next_bool(inputs.carrying_share_fraction);
+        let carried = if from_carrying_node {
+            waiting.carry_all(inputs.weak_cap)
+        } else {
+            waiting.carry_own(inputs.weak_cap)
+        };
+        tip_ratio = child_ratio;
+        tip_carried = carried.total();
+        if share >= inputs.warmup_shares {
+            tally.shares += 1;
+            tally.time += interval;
+            tally.ratio_time += ratio * interval;
+            tally.found_carrying += found_carrying;
+            tally.found_non_carrying += found_non_carrying;
+            tally.carried += carried.total();
+            tally.expired_carrying += expired_carrying;
+            tally.expired_non_carrying += expired_non_carrying;
+            if from_carrying_node {
+                tally.carrying_shares += 1;
+                tally.carried_by_carrying += carried.total();
+            } else {
+                tally.non_carrying_shares += 1;
+                tally.carried_by_non_carrying += carried.total();
+            }
+            if carried.total() >= inputs.weak_cap {
+                tally.full_shares += 1;
+            }
+            classes.iter().enumerate().for_each(|(index, class)| {
+                let class_ratio = ratio.min(class.max_ratio).max(1.0);
+                accum.record(index, interval, class_ratio);
+            });
+        }
+        share += 1;
+    }
+    ClassWeakOutcome {
+        queue: summarise(&tally),
+        classes: accum.finish(tally.time),
+        carried_per_non_carrying_share: ratio_or_zero(
+            tally.carried_by_non_carrying as f64,
+            tally.non_carrying_shares as f64,
+        ),
+    }
 }
 
 /// `numerator / denominator`, zero when the denominator is.
