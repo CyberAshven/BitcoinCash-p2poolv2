@@ -8,6 +8,7 @@ pub mod dag;
 pub mod found_blocks;
 pub mod hashrate;
 pub mod jd_prepare;
+pub mod kpi;
 pub mod miner;
 pub mod miners;
 pub mod network;

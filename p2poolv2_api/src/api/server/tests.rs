@@ -21,6 +21,7 @@ use base64::Engine;
 use bitcoin::blockdata::constants::genesis_block;
 use bitcoin::hashes::Hash;
 use bitcoin::{Amount, Network, TxOut};
+use p2poolv2_lib::accounting::payout::simple_pplns::SimplePplnsShare;
 use p2poolv2_lib::accounting::stats::metrics;
 use p2poolv2_lib::address::share_owner::ShareOwner;
 use p2poolv2_lib::config::BitcoinCashNetwork;
@@ -1360,6 +1361,204 @@ async fn test_hashrate_route_rejects_out_of_range_window() {
 
     let (status, _) = get_json(app, "/hashrate?window=10").await;
     assert_eq!(status, http::StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_kpi_route_serves_scalars_with_history_fallbacks() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let history = Arc::new(dashboard::history::HashrateHistory::default());
+    history.push_sample(dashboard::history::Sample {
+        time: 1000,
+        pool: Some(5.0),
+        local: Some(2.0),
+        network: None,
+        miners: Some(1),
+        workers: Some(1),
+    });
+    history.push_sample(dashboard::history::Sample {
+        time: 1060,
+        pool: None,
+        local: None,
+        network: Some(7.0),
+        miners: Some(2),
+        workers: Some(3),
+    });
+    let oldest = FoundBlock {
+        bitcoin_height: 100,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"aa".repeat(32)).unwrap(),
+        share_blockhash: bitcoin::BlockHash::from_str(&"bb".repeat(32)).unwrap(),
+        bitcoin_time: 1_700_000_000,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    let newest = FoundBlock {
+        bitcoin_height: 101,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"cc".repeat(32)).unwrap(),
+        share_blockhash: bitcoin::BlockHash::from_str(&"dd".repeat(32)).unwrap(),
+        bitcoin_time: 1_700_000_600,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    state
+        .chain_store_handle
+        .record_accepted_found_block(oldest)
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .record_accepted_found_block(newest)
+        .await
+        .unwrap();
+    state
+        .metrics_handle
+        .increment_worker_count("bchtest:q".to_string(), "rig".to_string())
+        .await
+        .unwrap();
+    state
+        .metrics_handle
+        .record_share_accepted(
+            SimplePplnsShare {
+                user_id: 1,
+                difficulty: 10,
+                btcaddress: Some("bchtest:q".to_string()),
+                workername: Some("rig".to_string()),
+                n_time: 1_000,
+                job_id: "job".to_string(),
+                extranonce2: "extra".to_string(),
+                nonce: "nonce".to_string(),
+            },
+            110,
+        )
+        .await
+        .unwrap();
+    state.metrics_handle.record_share_rejected().await.unwrap();
+    state
+        .metrics_handle
+        .record_confirmed_share(1500.0)
+        .await
+        .unwrap();
+    state
+        .metrics_handle
+        .record_confirmed_share(2500.0)
+        .await
+        .unwrap();
+    let pool_target = bitcoin::pow::CompactTarget::from_consensus(0x1d00_ffff);
+    state.tracker_handle.set_pool_target(pool_target);
+    state.tracker_handle.set_network_difficulty(
+        bitcoin::pow::CompactTarget::from_consensus(0x1d00_ffff),
+        Some(600.0),
+    );
+    let app = build_router_with_history(
+        state.clone(),
+        state.app_config.clone(),
+        history,
+        WebOptions::default(),
+    );
+
+    let (status, body) = get_json(app, "/kpi").await;
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body["hashrate"]["pool_hashrate"], 5.0);
+    assert_eq!(body["hashrate"]["local_hashrate"]["value"], 2.0);
+    assert_eq!(body["hashrate"]["local_hashrate"]["sample_time"], 1000);
+    assert_eq!(body["hashrate"]["local_hashrate"]["window_secs"], 600);
+    assert_eq!(body["hashrate"]["network_hashrate"], 7.0);
+    assert_eq!(body["hashrate"]["network_difficulty"], 600.0);
+    let expected_implied = 7.0 * 600.0 / 4_294_967_296.0;
+    let implied = body["hashrate"]["network_difficulty_from_hashrate"]
+        .as_f64()
+        .expect("network_difficulty_from_hashrate must be present");
+    assert!((implied - expected_implied).abs() < 1e-15);
+    let expected_share_difficulty = bitcoin::Target::from_compact(pool_target).difficulty_float();
+    let share_difficulty = body["hashrate"]["share_difficulty"]
+        .as_f64()
+        .expect("share_difficulty must be present");
+    assert!((share_difficulty - expected_share_difficulty).abs() < 1e-9);
+    assert_eq!(body["hashrate"]["work_since_last_block"], 4000.0);
+    assert_eq!(body["miners"]["miners_online"], 1);
+    assert_eq!(body["miners"]["workers_online"], 1);
+    assert_eq!(body["miners"]["accepted_shares_total"], 1);
+    assert_eq!(body["miners"]["rejected_shares_total"], 1);
+    assert!(body["chain"]["tip_height"].is_null());
+    assert_eq!(body["blocks"]["total"], 2);
+    assert_eq!(body["blocks"]["last_bitcoin_time"], 1_700_000_600);
+}
+
+#[tokio::test]
+async fn test_kpi_route_uses_hashrate_implied_difficulty_without_a_tracker_value() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let history = Arc::new(dashboard::history::HashrateHistory::default());
+    history.push_sample(dashboard::history::Sample {
+        time: 1000,
+        pool: Some(5.0),
+        local: None,
+        network: Some(7.0),
+        miners: Some(1),
+        workers: Some(1),
+    });
+    let app = build_router_with_history(
+        state.clone(),
+        state.app_config.clone(),
+        history,
+        WebOptions::default(),
+    );
+
+    let (status, body) = get_json(app, "/kpi").await;
+    assert_eq!(status, http::StatusCode::OK);
+    let expected_implied = 7.0 * 600.0 / 4_294_967_296.0;
+    let implied = body["hashrate"]["network_difficulty_from_hashrate"]
+        .as_f64()
+        .expect("network_difficulty_from_hashrate must be present");
+    assert!((implied - expected_implied).abs() < 1e-15);
+    assert_eq!(
+        body["hashrate"]["network_difficulty"],
+        body["hashrate"]["network_difficulty_from_hashrate"]
+    );
+}
+
+#[tokio::test]
+async fn test_kpi_route_reports_chain_tip_and_live_local_before_the_first_sample() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    state
+        .chain_store_handle
+        .init_or_setup_genesis(TestShareBlockBuilder::new().nonce(0xe9695791).build())
+        .await
+        .unwrap();
+    let app = build_router(state.clone(), state.app_config.clone());
+
+    let (status, body) = get_json(app, "/kpi").await;
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body["chain"]["tip_height"], 0);
+    assert_eq!(body["blocks"]["total"], 0);
+    assert!(body["blocks"]["last_bitcoin_time"].is_null());
+    assert!(body["hashrate"]["local_hashrate"]["value"].is_null());
+    assert!(body["hashrate"]["local_hashrate"]["sample_time"].is_null());
+    assert_eq!(body["hashrate"]["local_hashrate"]["window_secs"], 600);
+}
+
+#[tokio::test]
+async fn test_kpi_route_opens_on_public_node_without_auth() {
+    let (state, _temp_dir, _base64_credentials) = build_auth_test_state().await;
+    let app = build_router_with_history(
+        state.clone(),
+        state.app_config.clone(),
+        Arc::new(dashboard::history::HashrateHistory::default()),
+        WebOptions {
+            public: true,
+            web_root: None,
+        },
+    );
+
+    let (status, _) = get_json(app, "/kpi").await;
+    assert_eq!(status, http::StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_kpi_route_without_auth_returns_401_on_private_node() {
+    let (state, _temp_dir, _base64_credentials) = build_auth_test_state().await;
+    let app = build_router(state.clone(), state.app_config.clone());
+
+    let (status, _) = get_json(app, "/kpi").await;
+    assert_eq!(status, http::StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

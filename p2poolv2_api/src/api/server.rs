@@ -261,6 +261,7 @@ pub(crate) fn build_router_with_history(
             app_state.clone(),
             history.clone(),
         ))
+        .merge(endpoints::kpi::router(app_state.clone(), history.clone()))
         .merge(endpoints::sharechain::router(
             app_state.clone(),
             history.clone(),

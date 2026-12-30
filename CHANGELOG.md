@@ -23,6 +23,13 @@ genesis re-pin.
 
 ### Added
 
+- The WASM dashboard's overview KPI tiles can poll one small `GET /kpi`
+  response of fixed-size scalars (hashrate, miner counts, chain tip and
+  found-block totals) instead of the full hashrate history, miner list,
+  chain info and found-block summary. Values keep the overview's
+  fallbacks, and the local rate carries its sample time and window so the
+  browser can age it. Public like `/hashrate`. No share-chain rule or
+  store schema change.
 - The WASM dashboard no longer downloads the full found-block history on
   every poll. `GET /found_blocks/summary` returns one page of found blocks
   with the effort averages and optional chart and tag counts for a window,

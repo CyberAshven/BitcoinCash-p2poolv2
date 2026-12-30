@@ -617,9 +617,18 @@ fn network_hashrate_or_sample(
         .or_else(|| samples.iter().rev().find_map(|sample| sample.network))
 }
 
+/// `current` when known, else the newest sample that has a value from `pick`.
+pub(crate) fn hashrate_or_sample(
+    current: Option<f64>,
+    samples: &[Sample],
+    pick: impl Fn(&Sample) -> Option<f64>,
+) -> Option<f64> {
+    current.or_else(|| samples.iter().rev().find_map(pick))
+}
+
 /// The pool's hashrate now, else the newest sample that has one.
-fn pool_hashrate_or_sample(now: Option<f64>, samples: &[Sample]) -> Option<f64> {
-    now.or_else(|| samples.iter().rev().find_map(|sample| sample.pool))
+pub(crate) fn pool_hashrate_or_sample(now: Option<f64>, samples: &[Sample]) -> Option<f64> {
+    hashrate_or_sample(now, samples, |sample| sample.pool)
 }
 
 async fn overview(
