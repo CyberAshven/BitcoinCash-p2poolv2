@@ -17,6 +17,7 @@ use axum::{
     extract::{Query, State},
     routing::get,
 };
+use p2poolv2_lib::accounting::stats::metrics::PoolMetrics;
 use p2poolv2_lib::store::hashrate_samples::RETENTION_SECS;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -118,6 +119,49 @@ fn in_window(samples: &[Sample], window: u64) -> Vec<HashratePoint> {
         .collect()
 }
 
+/// The current hashrate values: the newest sample, or read live before the
+/// first sample. `metrics` is the metrics actor snapshot taken for the same
+/// request, so callers can share one round-trip.
+pub(crate) async fn current_hashrate_point(
+    app: &Arc<AppState>,
+    samples: &[Sample],
+    metrics: &PoolMetrics,
+    now: u64,
+    block_interval: f64,
+) -> Result<HashratePoint, ApiError> {
+    match samples.last() {
+        Some(newest) => Ok(HashratePoint::from(newest)),
+        None => {
+            // Before the first sample: read pool and network live (the
+            // store read is synchronous, so keep it off the async workers)
+            // and the local rate from the metrics actor's window.
+            let store_app = Arc::clone(app);
+            let local = metrics.local_submission_hashrate(now);
+            let pool = run_store_read(&app.store_reads, move || {
+                let shares = history::newest_shares(&store_app, history::POOL_HASHRATE_SHARES);
+                let points: Vec<(u32, bitcoin::CompactTarget)> = shares
+                    .iter()
+                    .map(|share| (share.timestamp, share.bits))
+                    .collect();
+                Ok(history::share_chain_hashrate(&points, now))
+            })
+            .await?;
+            let (miners_online, workers_online) = online_counts_from_metrics(metrics);
+            Ok(HashratePoint {
+                time: 0,
+                pool_hashrate: history::normalize_rate(pool),
+                local_hashrate: history::normalize_rate(local),
+                network_hashrate: app
+                    .tracker_handle
+                    .get_network_difficulty()
+                    .map(|difficulty| history::network_hashrate(difficulty, block_interval)),
+                miners: u64::try_from(miners_online).ok(),
+                workers: u64::try_from(workers_online).ok(),
+            })
+        }
+    }
+}
+
 /// GET /hashrate: the dashboard's hashrate history as JSON.
 ///
 /// `window` is seconds of history ending at the newest sample, clamped
@@ -141,39 +185,9 @@ async fn hashrate(
     // carries.
     let metrics = state.app.metrics_handle.get_metrics().await;
     let block_interval = history::block_interval_seconds(&state.app);
-    let current = match samples.last() {
-        Some(newest) => HashratePoint::from(newest),
-        None => {
-            // Before the first sample: read pool and network live (the
-            // store read is synchronous, so keep it off the async workers)
-            // and the local rate from the metrics actor's window.
-            let app = Arc::clone(&state.app);
-            let now = history::unix_now();
-            let local = metrics.local_submission_hashrate(now);
-            let pool = run_store_read(&state.app.store_reads, move || {
-                let shares = history::newest_shares(&app, history::POOL_HASHRATE_SHARES);
-                let points: Vec<(u32, bitcoin::CompactTarget)> = shares
-                    .iter()
-                    .map(|share| (share.timestamp, share.bits))
-                    .collect();
-                Ok(history::share_chain_hashrate(&points, now))
-            })
-            .await?;
-            let (miners_online, workers_online) = online_counts_from_metrics(&metrics);
-            HashratePoint {
-                time: 0,
-                pool_hashrate: history::normalize_rate(pool),
-                local_hashrate: history::normalize_rate(local),
-                network_hashrate: state
-                    .app
-                    .tracker_handle
-                    .get_network_difficulty()
-                    .map(|difficulty| history::network_hashrate(difficulty, block_interval)),
-                miners: u64::try_from(miners_online).ok(),
-                workers: u64::try_from(workers_online).ok(),
-            }
-        }
-    };
+    let now = history::unix_now();
+    let current =
+        current_hashrate_point(&state.app, &samples, &metrics, now, block_interval).await?;
     Ok(Json(HashrateResponse {
         window_secs: window,
         sample_interval_secs: history::SAMPLE_INTERVAL.as_secs(),
