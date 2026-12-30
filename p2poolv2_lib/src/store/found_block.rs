@@ -25,10 +25,12 @@
 //! check it again.
 
 use super::{ColumnFamily, Store, writer::StoreError};
-use crate::shares::share_block::ShareHeader;
+use crate::shares::share_block::{ShareHeader, coinbase_tag_of};
 use bitcoin::BlockHash;
 use bitcoin::consensus::encode::{self, Decodable, Encodable};
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
+use std::collections::HashMap;
 
 /// Size of the big endian bitcoin height prefix in a block record key.
 const HEIGHT_KEY_PREFIX_LENGTH: usize = 8;
@@ -68,6 +70,39 @@ pub struct LatestFoundBlocks {
     /// True when more entries exist beyond the scan limit, so `counted`
     /// is a lower bound rather than the total
     pub scan_limit_reached: bool,
+}
+
+/// A compact chart point for one accepted block: its Bitcoin Cash height
+/// and header time, without the rest of the found-block record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundBlockChartPoint {
+    pub bitcoin_height: u64,
+    pub bitcoin_time: u32,
+}
+
+/// One exact coinbase tag's count of accepted blocks in a summary window.
+/// `tag` is `None` for finds whose share coinbase carries no tag (or whose
+/// body was pruned).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundBlockTagCount {
+    pub tag: Option<String>,
+    pub count: u64,
+}
+
+/// The data behind the found-block summary: every accepted block newest
+/// first with its effort snapshot, plus the optional window aggregates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoundBlockSummary {
+    /// Number of accepted found blocks.
+    pub total: usize,
+    /// Every accepted block, highest bitcoin height first.
+    pub blocks: Vec<FoundBlock>,
+    /// Compact points of accepted blocks inside the requested window,
+    /// highest bitcoin height first.
+    pub chart_blocks: Vec<FoundBlockChartPoint>,
+    /// Exact coinbase tags inside the requested window, in newest-find
+    /// order, including the untagged group.
+    pub tag_counts: Vec<FoundBlockTagCount>,
 }
 
 /// Where BCHN's best chain stood on an accepted pool block when it was last
@@ -467,6 +502,106 @@ impl Store {
         Ok(found_blocks)
     }
 
+    /// Return the BCHN-accepted pool block with `bitcoin_blockhash`, if
+    /// any, with its effort snapshot. Only keys are compared while scanning
+    /// the accepted column family; only the matching row is decoded.
+    pub fn get_accepted_found_block_by_blockhash(
+        &self,
+        bitcoin_blockhash: &BlockHash,
+    ) -> Result<Option<FoundBlock>, StoreError> {
+        let column_family = self
+            .db
+            .cf_handle(&ColumnFamily::AcceptedFoundBlocks)
+            .unwrap();
+        let wanted = encode::serialize(bitcoin_blockhash);
+        let mut iterator = self.db.raw_iterator_cf(&column_family);
+        iterator.seek_to_first();
+        while let (Some(key), Some(value)) = (iterator.key(), iterator.value()) {
+            if key.len() == HEIGHT_KEY_PREFIX_LENGTH + wanted.len()
+                && &key[HEIGHT_KEY_PREFIX_LENGTH..] == wanted.as_slice()
+            {
+                let mut found_block = decode_found_block(key, value)?;
+                found_block.effort =
+                    self.get_accepted_found_block_effort(&found_block.bitcoin_blockhash)?;
+                iterator.status()?;
+                return Ok(Some(found_block));
+            }
+            iterator.next();
+        }
+        iterator.status()?;
+        Ok(None)
+    }
+
+    /// Return the subset of `share_hashes`, in input order, whose share
+    /// headers name a Bitcoin Cash block BCHN accepted and still has in its
+    /// best chain. Missing share headers are skipped.
+    pub fn get_accepted_found_block_share_hashes(
+        &self,
+        share_hashes: &[BlockHash],
+    ) -> Result<Vec<BlockHash>, StoreError> {
+        let headers = self.get_share_headers(share_hashes)?;
+        let mut accepted = Vec::with_capacity(headers.len());
+        for (share_hash, header) in headers {
+            if self.is_accepted_found_block_share(
+                header.bitcoin_height,
+                &header.bitcoin_header.block_hash(),
+                &share_hash,
+            )? {
+                accepted.push(share_hash);
+            }
+        }
+        Ok(accepted)
+    }
+
+    /// Read the data for the found-block summary: every accepted block
+    /// newest first with its effort snapshot, plus compact chart points and
+    /// exact coinbase-tag counts of the last `window_seconds` before `now`.
+    /// Without a window no coinbase tags are read and both window lists are
+    /// empty.
+    pub fn get_found_block_summary(
+        &self,
+        window_seconds: Option<u64>,
+        now: u64,
+    ) -> Result<FoundBlockSummary, StoreError> {
+        let mut blocks = self.get_found_blocks()?;
+        blocks.sort_by_key(|block| Reverse(block.bitcoin_height));
+        let total = blocks.len();
+        let mut chart_blocks = Vec::new();
+        let mut tag_counts: Vec<FoundBlockTagCount> = Vec::new();
+        if let Some(window_seconds) = window_seconds {
+            let window_start = now.saturating_sub(window_seconds);
+            let mut tag_index: HashMap<Option<String>, usize> =
+                HashMap::with_capacity(blocks.len().min(64));
+            for block in &blocks {
+                let time = u64::from(block.bitcoin_time);
+                if time >= window_start && time <= now {
+                    chart_blocks.push(FoundBlockChartPoint {
+                        bitcoin_height: block.bitcoin_height,
+                        bitcoin_time: block.bitcoin_time,
+                    });
+                    let tag = self
+                        .get_bitcoin_coinbase(&block.share_blockhash)
+                        .ok()
+                        .flatten()
+                        .and_then(|coinbase| coinbase_tag_of(&coinbase));
+                    if let Some(&position) = tag_index.get(&tag) {
+                        tag_counts[position].count += 1;
+                    } else {
+                        let position = tag_counts.len();
+                        tag_index.insert(tag.clone(), position);
+                        tag_counts.push(FoundBlockTagCount { tag, count: 1 });
+                    }
+                }
+            }
+        }
+        Ok(FoundBlockSummary {
+            total,
+            blocks,
+            chart_blocks,
+            tag_counts,
+        })
+    }
+
     /// Whether a block at `bitcoin_height` is a pool block BCHN accepted and
     /// still has in its best chain.
     pub(super) fn is_accepted_found_block(
@@ -480,6 +615,26 @@ impl Store {
             .unwrap();
         let key = found_block_key(bitcoin_height, bitcoin_blockhash);
         Ok(self.db.get_pinned_cf(&column_family, key)?.is_some())
+    }
+
+    /// Whether `share_blockhash` is the exact share recorded for an accepted
+    /// pool block at `bitcoin_height` with `bitcoin_blockhash`.
+    fn is_accepted_found_block_share(
+        &self,
+        bitcoin_height: u64,
+        bitcoin_blockhash: &BlockHash,
+        share_blockhash: &BlockHash,
+    ) -> Result<bool, StoreError> {
+        let column_family = self
+            .db
+            .cf_handle(&ColumnFamily::AcceptedFoundBlocks)
+            .unwrap();
+        let key = found_block_key(bitcoin_height, bitcoin_blockhash);
+        let Some(value) = self.db.get_pinned_cf(&column_family, key)? else {
+            return Ok(false);
+        };
+        let decoded: FoundBlockValue = encode::deserialize(&value)?;
+        Ok(decoded.share_blockhash == *share_blockhash)
     }
 
     /// Whether a block at `bitcoin_height` is known to this store as a

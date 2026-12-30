@@ -1,7 +1,10 @@
 use super::*;
-use crate::test_utils::{TestShareBlockBuilder, setup_test_chain_store_handle};
+use crate::accounting::OutputPair;
+use crate::stratum::work::coinbase::build_bitcoin_coinbase_transaction;
+use crate::test_utils::{TestShareBlockBuilder, make_test_address, setup_test_chain_store_handle};
 use bitcoin::blockdata::constants::genesis_block;
 use bitcoin::hashes::Hash;
+use bitcoin::{Amount, ScriptBuf, script::PushBytesBuf, transaction::Version};
 use tempfile::tempdir;
 
 #[test]
@@ -661,4 +664,362 @@ fn test_has_found_block_returns_false_for_unknown_block() {
             .has_found_block(300, &BlockHash::from_byte_array([0x55; 32]))
             .unwrap()
     );
+}
+
+#[test]
+fn test_get_accepted_found_block_by_blockhash_returns_accepted_match_with_effort() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let older = accepted_block(100);
+    let wanted = accepted_block(101);
+    let newer = accepted_block(102);
+    assert!(store.record_accepted_found_block(&older).unwrap());
+    assert!(store.record_accepted_found_block(&wanted).unwrap());
+    assert!(store.record_accepted_found_block(&newer).unwrap());
+    assert!(store.record_orphaned_found_block(&newer).unwrap());
+    let mut candidate_share = TestShareBlockBuilder::new().nonce(0xe9695799).build();
+    candidate_share.header.bitcoin_header = genesis_block(bitcoin::Network::Regtest).header;
+    candidate_share.header.bitcoin_height = 103;
+    let mut batch = Store::get_write_batch();
+    store.put_found_block_if_bitcoin_block(&candidate_share.header, &mut batch);
+    store.commit_batch(batch).unwrap();
+    let candidate_blockhash = candidate_share.header.bitcoin_header.block_hash();
+    assert_eq!(store.get_candidate_found_blocks().unwrap().len(), 1);
+    let snapshot = EffortSnapshot {
+        work: 460.5,
+        network_difficulty: Some(447_000.0),
+    };
+    store
+        .set_accepted_found_block_effort(&wanted.bitcoin_blockhash, snapshot)
+        .unwrap();
+
+    let mut expected = wanted.clone();
+    expected.effort = Some(snapshot);
+    assert_eq!(
+        store
+            .get_accepted_found_block_by_blockhash(&wanted.bitcoin_blockhash)
+            .unwrap(),
+        Some(expected)
+    );
+    assert_eq!(
+        store
+            .get_accepted_found_block_by_blockhash(&older.bitcoin_blockhash)
+            .unwrap(),
+        Some(older)
+    );
+    assert_eq!(
+        store
+            .get_accepted_found_block_by_blockhash(&newer.bitcoin_blockhash)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .get_accepted_found_block_by_blockhash(&candidate_blockhash)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .get_accepted_found_block_by_blockhash(&BlockHash::from_byte_array([0x77; 32]))
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn test_get_accepted_found_block_share_hashes_excludes_candidates_orphans_and_unknowns() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let mut accepted = TestShareBlockBuilder::new().nonce(0xe9695792).build();
+    accepted.header.bitcoin_height = 101;
+    let mut candidate = TestShareBlockBuilder::new().nonce(0xe9695793).build();
+    candidate.header.bitcoin_header = genesis_block(bitcoin::Network::Regtest).header;
+    candidate.header.bitcoin_height = 102;
+    let mut orphaned = TestShareBlockBuilder::new().nonce(0xe9695794).build();
+    orphaned.header.bitcoin_height = 103;
+    let unknown = TestShareBlockBuilder::new().nonce(0xe9695795).build();
+    let accepted_found = FoundBlock {
+        bitcoin_height: accepted.header.bitcoin_height,
+        bitcoin_blockhash: accepted.header.bitcoin_header.block_hash(),
+        share_blockhash: accepted.block_hash(),
+        bitcoin_time: accepted.header.bitcoin_header.time,
+        miner_bitcoin_address: accepted.header.miner_bitcoin_address.to_string(),
+        effort: None,
+    };
+    let orphaned_found = FoundBlock {
+        bitcoin_height: orphaned.header.bitcoin_height,
+        bitcoin_blockhash: orphaned.header.bitcoin_header.block_hash(),
+        share_blockhash: orphaned.block_hash(),
+        bitcoin_time: orphaned.header.bitcoin_header.time,
+        miner_bitcoin_address: orphaned.header.miner_bitcoin_address.to_string(),
+        effort: None,
+    };
+    let mut batch = Store::get_write_batch();
+    store
+        .add_share_header(&accepted.header, &mut batch)
+        .unwrap();
+    store
+        .add_share_header(&candidate.header, &mut batch)
+        .unwrap();
+    store
+        .add_share_header(&orphaned.header, &mut batch)
+        .unwrap();
+    store.add_share_header(&unknown.header, &mut batch).unwrap();
+    store.put_found_block_if_bitcoin_block(&candidate.header, &mut batch);
+    store.commit_batch(batch).unwrap();
+    assert!(store.record_accepted_found_block(&accepted_found).unwrap());
+    assert!(store.record_accepted_found_block(&orphaned_found).unwrap());
+    assert!(store.record_orphaned_found_block(&orphaned_found).unwrap());
+    assert_eq!(store.get_candidate_found_blocks().unwrap().len(), 1);
+
+    let accepted_hashes = store
+        .get_accepted_found_block_share_hashes(&[
+            unknown.block_hash(),
+            candidate.block_hash(),
+            accepted.block_hash(),
+            BlockHash::from_byte_array([0x77; 32]),
+            orphaned.block_hash(),
+        ])
+        .unwrap();
+
+    assert_eq!(accepted_hashes, vec![accepted.block_hash()]);
+    assert!(
+        store
+            .get_accepted_found_block_share_hashes(&[])
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn test_get_found_block_summary_orders_blocks_and_builds_window_aggregates() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let genesis = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let old_share = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe9695792)
+        .build();
+    let newest_share = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe9695793)
+        .build();
+    let mut alpha_share = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe9695794)
+        .build();
+    alpha_share.bitcoin_coinbase = build_bitcoin_coinbase_transaction(
+        Version::TWO,
+        &[OutputPair {
+            address: make_test_address(1),
+            amount: Amount::from_sat(5_000_000_000),
+        }],
+        1,
+        PushBytesBuf::from(&[0u8]),
+        None,
+        b"Alpha",
+        None,
+        0,
+        None,
+    )
+    .unwrap();
+    let repeat_share = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe9695795)
+        .build();
+    let mut untagged_share = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe9695796)
+        .build();
+    untagged_share.bitcoin_coinbase.input[0].script_sig = ScriptBuf::from_bytes(vec![0x51]);
+    let mut batch = Store::get_write_batch();
+    store.add_share_block(&old_share, &mut batch).unwrap();
+    store.add_share_block(&newest_share, &mut batch).unwrap();
+    store.add_share_block(&alpha_share, &mut batch).unwrap();
+    store.add_share_block(&repeat_share, &mut batch).unwrap();
+    store.add_share_block(&untagged_share, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let old_found = FoundBlock {
+        bitcoin_height: 303,
+        bitcoin_blockhash: old_share.header.bitcoin_header.block_hash(),
+        share_blockhash: old_share.block_hash(),
+        bitcoin_time: 800,
+        miner_bitcoin_address: old_share.header.miner_bitcoin_address.to_string(),
+        effort: None,
+    };
+    let newest_found = FoundBlock {
+        bitcoin_height: 302,
+        bitcoin_blockhash: newest_share.header.bitcoin_header.block_hash(),
+        share_blockhash: newest_share.block_hash(),
+        bitcoin_time: 1200,
+        miner_bitcoin_address: newest_share.header.miner_bitcoin_address.to_string(),
+        effort: None,
+    };
+    let alpha_found = FoundBlock {
+        bitcoin_height: 301,
+        bitcoin_blockhash: alpha_share.header.bitcoin_header.block_hash(),
+        share_blockhash: alpha_share.block_hash(),
+        bitcoin_time: 1100,
+        miner_bitcoin_address: alpha_share.header.miner_bitcoin_address.to_string(),
+        effort: None,
+    };
+    let repeat_found = FoundBlock {
+        bitcoin_height: 300,
+        bitcoin_blockhash: repeat_share.header.bitcoin_header.block_hash(),
+        share_blockhash: repeat_share.block_hash(),
+        bitcoin_time: 1000,
+        miner_bitcoin_address: repeat_share.header.miner_bitcoin_address.to_string(),
+        effort: None,
+    };
+    let untagged_found = FoundBlock {
+        bitcoin_height: 299,
+        bitcoin_blockhash: untagged_share.header.bitcoin_header.block_hash(),
+        share_blockhash: untagged_share.block_hash(),
+        bitcoin_time: 950,
+        miner_bitcoin_address: untagged_share.header.miner_bitcoin_address.to_string(),
+        effort: None,
+    };
+    assert!(store.record_accepted_found_block(&old_found).unwrap());
+    assert!(store.record_accepted_found_block(&newest_found).unwrap());
+    assert!(store.record_accepted_found_block(&alpha_found).unwrap());
+    assert!(store.record_accepted_found_block(&repeat_found).unwrap());
+    assert!(store.record_accepted_found_block(&untagged_found).unwrap());
+    let snapshot = EffortSnapshot {
+        work: 460.5,
+        network_difficulty: Some(447_000.0),
+    };
+    store
+        .set_accepted_found_block_effort(&alpha_found.bitcoin_blockhash, snapshot)
+        .unwrap();
+    let mut alpha_expected = alpha_found.clone();
+    alpha_expected.effort = Some(snapshot);
+
+    let summary = store.get_found_block_summary(None, 1200).unwrap();
+
+    assert_eq!(summary.total, 5);
+    assert_eq!(
+        summary.blocks,
+        vec![
+            old_found,
+            newest_found,
+            alpha_expected,
+            repeat_found,
+            untagged_found,
+        ]
+    );
+    assert!(summary.chart_blocks.is_empty());
+    assert!(summary.tag_counts.is_empty());
+
+    let windowed = store.get_found_block_summary(Some(250), 1200).unwrap();
+
+    assert_eq!(windowed.total, 5);
+    assert_eq!(windowed.blocks, summary.blocks);
+    assert_eq!(
+        windowed.chart_blocks,
+        vec![
+            FoundBlockChartPoint {
+                bitcoin_height: 302,
+                bitcoin_time: 1200,
+            },
+            FoundBlockChartPoint {
+                bitcoin_height: 301,
+                bitcoin_time: 1100,
+            },
+            FoundBlockChartPoint {
+                bitcoin_height: 300,
+                bitcoin_time: 1000,
+            },
+            FoundBlockChartPoint {
+                bitcoin_height: 299,
+                bitcoin_time: 950,
+            },
+        ]
+    );
+    assert_eq!(
+        windowed.tag_counts,
+        vec![
+            FoundBlockTagCount {
+                tag: Some("P2Poolv2".to_string()),
+                count: 2,
+            },
+            FoundBlockTagCount {
+                tag: Some("Alpha".to_string()),
+                count: 1,
+            },
+            FoundBlockTagCount {
+                tag: None,
+                count: 1,
+            },
+        ]
+    );
+
+    let clipped = store.get_found_block_summary(Some(250), 1050).unwrap();
+
+    assert_eq!(
+        clipped.chart_blocks,
+        vec![
+            FoundBlockChartPoint {
+                bitcoin_height: 303,
+                bitcoin_time: 800,
+            },
+            FoundBlockChartPoint {
+                bitcoin_height: 300,
+                bitcoin_time: 1000,
+            },
+            FoundBlockChartPoint {
+                bitcoin_height: 299,
+                bitcoin_time: 950,
+            },
+        ]
+    );
+    assert_eq!(
+        clipped.tag_counts,
+        vec![
+            FoundBlockTagCount {
+                tag: Some("P2Poolv2".to_string()),
+                count: 2,
+            },
+            FoundBlockTagCount {
+                tag: None,
+                count: 1,
+            },
+        ]
+    );
+}
+
+#[test]
+fn test_get_accepted_found_block_share_hashes_ignores_other_share_with_same_bitcoin_header() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let first = TestShareBlockBuilder::new().nonce(0xe9695792).build();
+    let mut second = TestShareBlockBuilder::new()
+        .prev_share_blockhash(first.block_hash().to_string())
+        .nonce(0xe9695793)
+        .build();
+    second.header.bitcoin_height = first.header.bitcoin_height;
+    second.header.bitcoin_header = first.header.bitcoin_header;
+    assert_ne!(first.block_hash(), second.block_hash());
+    let accepted = FoundBlock {
+        bitcoin_height: first.header.bitcoin_height,
+        bitcoin_blockhash: first.header.bitcoin_header.block_hash(),
+        share_blockhash: first.block_hash(),
+        bitcoin_time: first.header.bitcoin_header.time,
+        miner_bitcoin_address: first.header.miner_bitcoin_address.to_string(),
+        effort: None,
+    };
+    let mut batch = Store::get_write_batch();
+    store.add_share_header(&first.header, &mut batch).unwrap();
+    store.add_share_header(&second.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    assert!(store.record_accepted_found_block(&accepted).unwrap());
+
+    let accepted_hashes = store
+        .get_accepted_found_block_share_hashes(&[first.block_hash(), second.block_hash()])
+        .unwrap();
+
+    assert_eq!(accepted_hashes, vec![first.block_hash()]);
 }

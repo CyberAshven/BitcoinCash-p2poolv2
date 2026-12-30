@@ -8,8 +8,8 @@
 //! off until turned on) leads page 1 with the `/ws` feed's newest shares and
 //! re-fetches the page on the app's 30-second tick.
 
-use super::overview::{share_rows, shares_table};
-use crate::api::{ChainInfo, FoundBlock, Share, Shares};
+use super::overview::{share_hashes, share_rows, shares_table};
+use crate::api::{ChainInfo, Share, Shares};
 use crate::app::{Ctx, ctx, flip, stored_opt_in_flag};
 use crate::layout::{Crumb, ErrorPage, dashboard_crumb, loading, pager};
 use crate::route::{PAGE_SIZE, Paging, Route, Tab};
@@ -86,7 +86,6 @@ pub fn SharesPage(page: usize) -> impl IntoView {
     //* first visit finds it off.
     let live = RwSignal::new(stored_opt_in_flag("p2pool.live"));
     let chain = fetched_live::<ChainInfo>(live, || "/chain_info".into());
-    let blocks = fetched_live::<Vec<FoundBlock>>(live, || "/found_blocks".into());
     // The fetch depends on `chain`, but a fetcher that waits on it forever
     // would hold this resource's own worker, which must stay free to re-run
     // once `chain` resolves. So while the tip is unknown it answers at once
@@ -112,15 +111,33 @@ pub fn SharesPage(page: usize) -> impl IntoView {
                 Ok(Some(shares))
             }
         });
-    let found = Memo::new(move |_| {
-        loaded(&blocks, |blocks| {
-            blocks
-                .iter()
-                .map(|block| block.share_blockhash.clone())
-                .collect::<HashSet<String>>()
+    let membership = LocalResource::new(move || {
+        //* Follow `page_shares` and `live`; `page_shares` already advances
+        //* once per live tick via `chain`, so ticking here too would fetch
+        //* `/found_block_shares` twice per tick.
+        let connection = connection.get();
+        let page_hashes = loaded(&page_shares, |shares| {
+            shares
+                .as_ref()
+                .map(|shares| share_hashes(&shares.shares))
+                .unwrap_or_default()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+        let feed_hashes = if live.get() && page == 1 {
+            recent.with_untracked(|shares| share_hashes(shares))
+        } else {
+            Vec::new()
+        };
+        let mut seen = HashSet::with_capacity(page_hashes.len() + feed_hashes.len());
+        let mut hashes = Vec::with_capacity(page_hashes.len() + feed_hashes.len());
+        for hash in page_hashes.into_iter().chain(feed_hashes) {
+            if seen.insert(hash.clone()) {
+                hashes.push(hash);
+            }
+        }
+        async move { connection.found_block_shares(&hashes).await }
     });
+    let found = Memo::new(move |_| loaded(&membership, |found| found.clone()).unwrap_or_default());
     //* A failed request takes the whole page: the node's error page owns
     //* the frame title, so it replaces the panel instead of nesting in
     //* it. The memo notifies only when a request crosses into or out of

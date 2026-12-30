@@ -9,9 +9,10 @@ It looks and reads like the dashboard the node renders itself
 (`/dashboard`): the same header, menu bar, search box, trail and footer, the
 same KPI cards, panels, tables, pager and miners grid, and the same pages:
 Dashboard, Blocks, Miners and Help, with block, miner, share and payouts
-pages behind them. On top of that it takes new shares live from `/ws`, polls the
-overview on a 30-second timer, and its hashrate chart zooms (scroll, drag to
-select, double-click to reset) and shows the values under the cursor. A
+pages behind them. On top of that it takes new shares live from `/ws`, polls
+the overview's panels on a 30-second timer, its visible chart tab on a
+60-second timer, and its hashrate chart zooms (scroll, drag to select,
+double-click to reset) and shows the values under the cursor. A
 Settings page holds the API URL and login. Pages are addressed by the URL
 fragment (`#/miners`, `#/miner?address=...`), so every page is a link that
 works on any static server and never collides with the node's API paths.
@@ -74,13 +75,17 @@ not the browser:
 | Endpoint | Used for |
 |---|---|
 | `/network` | the chain badge, footer and tab title |
-| `/hashrate?window=` | KPIs and chart, from the node's once-a-minute hashrate history (the same one `/dashboard` draws) |
-| `/chain_info` | share chain height |
+| `/kpi` | the overview's KPI tiles: hashrate, miner counts, chain tip, block totals and the block interval |
+| `/hashrate?window=` | the hashrate chart, from the node's once-a-minute history (the same one `/dashboard` draws), polled on the 60-second chart timer only while the Hashrate tab is shown |
+| `/sharechain?window=` | the sharechain chart, polled on the 60-second chart timer only while the Sharechain tab is shown |
+| `/chain_info` | share chain height on the Shares page |
 | `/shares?num=`, `/ws` (topic `shares`) | the first page of recent shares, then live updates |
 | `/shares?to=&num=` | older pages of shares, and the newest 500 shares a miner's hashrate is estimated from |
-| `/found_blocks` | found blocks (each row carrying its coinbase tag, which the Blocks chart's donut and the block page's tag line read), block pages, the block badge on shares, search |
+| `/found_blocks/summary?num=&offset=&window=` | overview and Blocks pages: one page of found blocks, effort averages, chart window points and the window's coinbase tag counts, which the Blocks chart's donut draws. The overview polls its panel without `window` every 30 seconds and the window's data separately on the 60-second chart timer, while the visible tab needs it |
+| `/found_block?hash=` | block pages, with the coinbase tag their tag line shows, and search |
+| `/found_block_shares?hashes=` | the block badge on shares, in batches of at most 100 share hashes |
 | `/out_of_band/mined` | the overview's "Extra fees" panel, shown while the node runs the out-of-band service; its link opens the node's own page "Get a transaction mined" |
-| `/miners?page=`, `/miners?address=` | the miners on this node with their workers, and the online counts |
+| `/miners?page=`, `/miners?address=` | the miners on this node with their workers, and the Miners page's online counts |
 | `/miner?address=` | a miner's window shares and payout fraction |
 | `/payouts?page=` | the overview's Payouts preview card and the Payouts page: every payee in the current PPLNS window with its share, payout level and expected payout |
 | `/share?hash=` | share pages, search |

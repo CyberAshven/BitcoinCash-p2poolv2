@@ -21,7 +21,7 @@
 //! wheel zooms around the cursor, dragging selects a range to zoom into, and
 //! double-click resets.
 
-use crate::api::{FoundBlock, HashratePoint};
+use crate::api::{FoundBlockChartPoint, HashratePoint};
 use crate::format::{fmt_day_time, fmt_difficulty, fmt_hashrate};
 use leptos::prelude::*;
 use std::cmp::Ordering;
@@ -228,7 +228,7 @@ pub struct BlockSlice {
 /// blocks arrive in. `blocks` is skipped as a whole when no series is
 /// drawn: there is no line to snap to.
 fn window_slices(
-    blocks: &[FoundBlock],
+    blocks: &[FoundBlockChartPoint],
     frame: &Frame,
     pool: &[(u64, f64)],
     local: &[(u64, f64)],
@@ -498,7 +498,7 @@ fn log_domain(values: impl Iterator<Item = f64>) -> (i32, i32) {
 /// a shorter history) is dropped rather than drawn off the axis.
 pub fn draw(
     history: &[HashratePoint],
-    blocks: &[FoundBlock],
+    blocks: &[FoundBlockChartPoint],
     range: Option<(f64, f64)>,
     pool_on: bool,
     local_on: bool,
@@ -592,7 +592,7 @@ pub fn sharechain_draw(
     weak: &[(u64, f64)],
     miners: &[(u64, f64)],
     workers: &[(u64, f64)],
-    blocks: &[FoundBlock],
+    blocks: &[FoundBlockChartPoint],
     range: Option<(f64, f64)>,
     height_on: bool,
     dmin_on: bool,
@@ -1134,7 +1134,7 @@ pub fn SharechainChart(
     #[prop(into)] weak: Signal<Vec<(u64, f64)>>,
     #[prop(into)] miners: Signal<Vec<(u64, f64)>>,
     #[prop(into)] workers: Signal<Vec<(u64, f64)>>,
-    #[prop(into)] blocks: Signal<Vec<FoundBlock>>,
+    #[prop(into)] blocks: Signal<Vec<FoundBlockChartPoint>>,
     range: RwSignal<Option<(f64, f64)>>,
     label: &'static str,
     #[prop(into)] height_visible: Signal<bool>,
@@ -1942,7 +1942,7 @@ fn hit_zones(
 #[component]
 pub fn HashrateChart(
     #[prop(into)] history: Signal<Vec<HashratePoint>>,
-    #[prop(into)] blocks: Signal<Vec<FoundBlock>>,
+    #[prop(into)] blocks: Signal<Vec<FoundBlockChartPoint>>,
     range: RwSignal<Option<(f64, f64)>>,
     label: &'static str,
     #[prop(into)] pool_visible: Signal<bool>,
@@ -2353,15 +2353,10 @@ mod tests {
         }
     }
 
-    fn block(height: u64, time: u64) -> FoundBlock {
-        FoundBlock {
+    fn block(height: u64, time: u64) -> FoundBlockChartPoint {
+        FoundBlockChartPoint {
             bitcoin_height: height,
-            bitcoin_blockhash: "00".to_string(),
-            share_blockhash: "00".to_string(),
             bitcoin_time: time,
-            miner_bitcoin_address: "bchtest:qtest".to_string(),
-            effort: None,
-            coinbase_tag: None,
         }
     }
 

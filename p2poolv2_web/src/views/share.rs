@@ -4,7 +4,7 @@
 
 //! One share, as `/dashboard/share/<hash>` shows it.
 
-use crate::api::{FoundBlock, ShareDetail};
+use crate::api::ShareDetail;
 use crate::app::{ctx, fetched};
 use crate::format::{UNKNOWN, fmt_weak_ratio, short, url_component, weak_difficulty};
 use crate::layout::{Crumb, ErrorPage, dashboard_crumb, loading, miner_link, share_link, stat};
@@ -240,8 +240,24 @@ pub fn SharePage(hash: String) -> impl IntoView {
     frame.set(title.clone(), Tab::Miners, share_trail(&hash, None));
     let path = format!("/share?hash={}", url_component(&hash));
     let detail = fetched::<Vec<ShareDetail>>(move || path.clone());
-    // A share that found a block is one the pool's found blocks name.
-    let blocks = fetched::<Vec<FoundBlock>>(|| "/found_blocks".into());
+    let connection = ctx().connection;
+    //* A share that found a block is one the node's accepted finds name.
+    let is_block = LocalResource::new(move || {
+        let connection = connection.get();
+        let blockhash = detail.with(|value| match value {
+            Some(Ok(details)) => details.first().map(|share| share.blockhash.clone()),
+            _ => None,
+        });
+        async move {
+            let Some(blockhash) = blockhash else {
+                return false;
+            };
+            connection
+                .found_block_shares(&[blockhash])
+                .await
+                .is_ok_and(|found| !found.is_empty())
+        }
+    });
     (move || match detail.get() {
         None => view! { <div class="panel">{loading()}</div> }.into_any(),
         Some(Err(message)) => view! { <ErrorPage message=message /> }.into_any(),
@@ -256,12 +272,7 @@ pub fn SharePage(hash: String) -> impl IntoView {
                     Tab::Miners,
                     share_trail(&hash, Some(&share.miner_bitcoin_address)),
                 );
-                let is_block = blocks.get().and_then(Result::ok).is_some_and(|blocks| {
-                    blocks
-                        .iter()
-                        .any(|block| block.share_blockhash == share.blockhash)
-                });
-                share_view(share, is_block).into_any()
+                share_view(share, is_block.get().unwrap_or(false)).into_any()
             }
         },
     })

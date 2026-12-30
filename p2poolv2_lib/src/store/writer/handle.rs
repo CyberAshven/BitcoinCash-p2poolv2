@@ -13,7 +13,9 @@ use crate::accounting::payout::simple_pplns::SimplePplnsShare;
 use crate::shares::bch_headers::KnownBchHeader;
 use crate::shares::share_block::{ShareBlock, ShareHeader};
 use crate::store::Store;
-use crate::store::found_block::{EffortSnapshot, FoundBlock, FoundBlockStatus, LatestFoundBlocks};
+use crate::store::found_block::{
+    EffortSnapshot, FoundBlock, FoundBlockStatus, FoundBlockSummary, LatestFoundBlocks,
+};
 use crate::store::hashrate_samples::HashrateSample;
 use crate::store::mined_payload::{MinedPayload, PoolIncome};
 use crate::store::payout_tree::StoredPayoutTree;
@@ -188,6 +190,34 @@ impl StoreHandle {
         scan_limit: usize,
     ) -> Result<LatestFoundBlocks, StoreError> {
         self.store.get_latest_found_blocks(limit, scan_limit)
+    }
+
+    /// Get the accepted found block with `bitcoin_blockhash`, if any.
+    pub fn get_accepted_found_block_by_blockhash(
+        &self,
+        bitcoin_blockhash: &BlockHash,
+    ) -> Result<Option<FoundBlock>, StoreError> {
+        self.store
+            .get_accepted_found_block_by_blockhash(bitcoin_blockhash)
+    }
+
+    /// Get the found-block summary data, newest first, with optional
+    /// window aggregates.
+    pub fn get_found_block_summary(
+        &self,
+        window_seconds: Option<u64>,
+        now: u64,
+    ) -> Result<FoundBlockSummary, StoreError> {
+        self.store.get_found_block_summary(window_seconds, now)
+    }
+
+    /// Get the input share hashes whose bitcoin blocks were accepted.
+    pub fn get_accepted_found_block_share_hashes(
+        &self,
+        share_hashes: &[BlockHash],
+    ) -> Result<Vec<BlockHash>, StoreError> {
+        self.store
+            .get_accepted_found_block_share_hashes(share_hashes)
     }
 
     /// Get claimed block candidates still awaiting BCHN verification.
@@ -719,6 +749,9 @@ mockall::mock! {
         pub fn get_total_work(&self) -> Result<Work, StoreError>;
         pub fn get_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_latest_found_blocks(&self, limit: usize, scan_limit: usize) -> Result<LatestFoundBlocks, StoreError>;
+        pub fn get_accepted_found_block_by_blockhash(&self, bitcoin_blockhash: &BlockHash) -> Result<Option<FoundBlock>, StoreError>;
+        pub fn get_found_block_summary(&self, window_seconds: Option<u64>, now: u64) -> Result<FoundBlockSummary, StoreError>;
+        pub fn get_accepted_found_block_share_hashes(&self, share_hashes: &[BlockHash]) -> Result<Vec<BlockHash>, StoreError>;
         pub fn get_candidate_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_orphaned_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_latest_accepted_and_orphaned_found_blocks(&self, limit: usize) -> Result<Vec<(FoundBlock, FoundBlockStatus)>, StoreError>;
