@@ -8,6 +8,7 @@
 use crate::ask_paths;
 use crate::ask_study;
 use crate::constants::{HASHES_PER_DIFFICULTY, SHARE_INTERVAL_SECONDS};
+use crate::credit_target;
 use crate::levels::level_amount;
 use crate::miners::{MinerMix, TrackedMiner};
 use crate::report::{
@@ -170,11 +171,19 @@ pub enum Table {
     Ticket,
     /// The most that one miner's lost notes cost every node.
     TicketLoad,
+    /// Per-job credit target compared against today's single weak target.
+    CreditTarget,
+    /// Includer cut budget under today's rule versus per-job credit targets.
+    CreditTargetBudget,
+    /// Refusing-coalition races under per-job credit targets.
+    CreditTargetRefusing,
+    /// `WEAK_DEPTH` and `INCLUDER_CUT` sweep under per-job credit targets.
+    CreditTargetWeakDepth,
 }
 
 impl Table {
     /// Every table, in the order of the default run.
-    pub const ALL: [Table; 42] = [
+    pub const ALL: [Table; 46] = [
         Table::Designs,
         Table::Hashrate,
         Table::Pool,
@@ -217,6 +226,10 @@ impl Table {
         Table::SelfishMdp,
         Table::Ticket,
         Table::TicketLoad,
+        Table::CreditTarget,
+        Table::CreditTargetBudget,
+        Table::CreditTargetRefusing,
+        Table::CreditTargetWeakDepth,
     ];
 
     /// Name on the command line.
@@ -264,6 +277,10 @@ impl Table {
             Table::SelfishMdp => "selfish-mdp",
             Table::Ticket => "ticket",
             Table::TicketLoad => "ticket-load",
+            Table::CreditTarget => "credit-target",
+            Table::CreditTargetBudget => "credit-target-budget",
+            Table::CreditTargetRefusing => "credit-target-refusing",
+            Table::CreditTargetWeakDepth => "credit-target-weak-depth",
         }
     }
 
@@ -383,6 +400,18 @@ impl Table {
             Table::TicketLoad => {
                 "Share-key ticket: the most one miner's lost notes cost every node, at two a weak share (50% industrial)"
             }
+            Table::CreditTarget => {
+                "Credit target per job: today's rule, asks, and per-job credit targets across mixes and scale"
+            }
+            Table::CreditTargetBudget => {
+                "Credit target per job: INCLUDER_CUT budget against today's rule (R_MAX 4,096)"
+            }
+            Table::CreditTargetRefusing => {
+                "Credit target per job: refusing coalition with share races (R_MAX 4,096)"
+            }
+            Table::CreditTargetWeakDepth => {
+                "Credit target per job: WEAK_DEPTH and INCLUDER_CUT against a refusing coalition (R_MAX 4,096)"
+            }
         }
     }
 
@@ -432,6 +461,10 @@ impl Table {
             Table::SelfishMdp => crate::selfish_mdp::selfish_mdp(base.seed),
             Table::Ticket => crate::ticket::ticket(base),
             Table::TicketLoad => crate::ticket::ticket_load(base),
+            Table::CreditTarget => credit_target::credit_target(base),
+            Table::CreditTargetBudget => credit_target::credit_target_budget(base),
+            Table::CreditTargetRefusing => credit_target::credit_target_refusing(base),
+            Table::CreditTargetWeakDepth => credit_target::credit_target_weak_depth(base),
         };
         format!("## {}\n\n{body}", self.title())
     }
