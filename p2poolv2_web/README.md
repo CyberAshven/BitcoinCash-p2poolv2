@@ -8,8 +8,8 @@ loader `wasm-bindgen` generates.
 It looks and reads like the dashboard the node renders itself
 (`/dashboard`): the same header, menu bar, search box, trail and footer, the
 same KPI cards, panels, tables, pager and miners grid, and the same pages:
-Dashboard, Blocks, Miners and Help, with block, miner and share pages behind
-them. On top of that it takes new shares live from `/ws`, polls the
+Dashboard, Blocks, Miners and Help, with block, miner, share and payouts
+pages behind them. On top of that it takes new shares live from `/ws`, polls the
 overview on a 30-second timer, and its hashrate chart zooms (scroll, drag to
 select, double-click to reset) and shows the values under the cursor. A
 Settings page holds the API URL and login. Pages are addressed by the URL
@@ -22,6 +22,30 @@ The shares page carries a **live** switch in its card heading, stored as
 30-second timer; off, the page loads once, as before the switch existed. The
 switch is a `role="switch"` button whose styles live in `pages.css`, beside
 `.head-switch`.
+
+The overview carries a **Payouts** card between Shares and Peers saying
+what each payee in the current PPLNS window would earn **if the block
+being mined is found**. It previews the five biggest payees by expected
+payout and links to the full Payouts page (`#/payouts`), which lists every
+payee the window credits, 25 to a page with the usual pager. The table is
+`Payee | Share | Level | Expected payout (BCH) | Expected / month (BCH)`:
+the payee links to its miner page, Share is its fraction of the window's
+weight, Level is the Bitcoin Cash payout level `k` with its `546 * 2^k`
+satoshis (a dash on Bitcoin, where there are no levels), and the expected
+payout is the payee's fraction of the current template's coinbase value.
+The footer states the payee count, the window's share count and the
+template's coinbase total. The table values are post-cut: on Bitcoin Cash
+each share's own donation and fee are already taken off its weight, and
+donation and fee recipients are listed as payees.
+
+Both read the node's public `GET /payouts?page=N` endpoint. A node without
+a share chain PPLNS window (or without a share chain tip to anchor it)
+answers 404, and a node whose window has not loaded yet answers 503; both
+render the panel's empty state with the node's message instead of failing
+the page. Without a block template the rows still show their share and
+level, the expected payout and monthly columns show a dash, and a note
+says no block template is available yet. A node whose binary predates the
+endpoint degrades to the same empty state.
 
 ## One stylesheet source
 
@@ -58,6 +82,7 @@ not the browser:
 | `/out_of_band/mined` | the overview's "Extra fees" panel, shown while the node runs the out-of-band service; its link opens the node's own page "Get a transaction mined" |
 | `/miners?page=`, `/miners?address=` | the miners on this node with their workers, and the online counts |
 | `/miner?address=` | a miner's window shares and payout fraction |
+| `/payouts?page=` | the overview's Payouts preview card and the Payouts page: every payee in the current PPLNS window with its share, payout level and expected payout |
 | `/share?hash=` | share pages, search |
 
 Memory stays bounded: the live share list keeps one page (25 shares), and
