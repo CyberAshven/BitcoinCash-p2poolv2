@@ -1157,6 +1157,17 @@ genesis re-pin.
 
 ### Fixed
 
+- A node restarted in the middle of its first share-chain sync now finishes it.
+  With more than 512 shares stored but not yet validated, it confirmed 512 of
+  them after every start and then hardly any, and its log filled with
+  `Pending block buffer full`. The rest was left to the shares that arrive on
+  top, each of which had the stored ones checked again from the top down, one
+  at a time: during a sync these walks pile up, and none got down thousands of
+  shares to the confirmed tip. The node now validates such a run in windows of
+  512 from the confirmed tip up, and a share that arrives above the window waits
+  in the store for its turn. On a chipnet store with 23,723 such shares the old
+  node stood still for 50 minutes; the new one was in sync after five. No
+  share-chain rule, message or store change.
 - A declared job whose template `bits` differ from the current template's on
   the same parent now gets `stale-chain-tip`. Chipnet switches to
   minimum-difficulty `bits` without a new parent. Before, a job with the new

@@ -263,7 +263,7 @@ impl Store {
     /// The complement of [`Store::get_candidate_blocks_missing_data`]: that
     /// returns candidate blocks whose body is *missing*; this returns those
     /// whose body is *present* but still unvalidated. The organise worker's
-    /// startup seed uses it to resume promotion after a restart.
+    /// seed uses it to resume promotion after a restart.
     ///
     /// Restricted to `ChainMembership::Candidate` so off-chain siblings -- a
     /// dense height's flood of HeaderValid-with-body blocks -- are never
