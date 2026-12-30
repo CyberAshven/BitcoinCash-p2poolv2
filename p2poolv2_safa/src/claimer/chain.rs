@@ -1564,96 +1564,120 @@ mod tests {
 
     #[tokio::test]
     async fn reorged_scan_anchor_fails_closed_before_a_block_search() {
-        // Block 100, the last one scanned, was replaced (tip 100) or is gone (tip 99).
-        for (tip, reason) in [
-            (100, "anchor changed"),
-            (99, "tip precedes the journal scan"),
-        ] {
-            let directory = tempfile::tempdir().unwrap();
-            let point = VaultPoint {
-                txid: "11".repeat(32),
-                vout: 3,
-            };
-            let mut journal =
-                Journal::load(&directory.path().join("journal.json"), &point).unwrap();
-            journal.thread = Some(3);
-            journal.scan_height = Some(100);
-            journal.scan_hash = Some("old-tip".into());
-            let mut cache = ChainScanCache::default();
-            let covenant =
-                create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
-            let mut responses = VecDeque::from([
+        let directory = tempfile::tempdir().unwrap();
+        let point = VaultPoint {
+            txid: "11".repeat(32),
+            vout: 3,
+        };
+        let mut journal = Journal::load(&directory.path().join("journal.json"), &point).unwrap();
+        journal.thread = Some(3);
+        journal.scan_height = Some(100);
+        journal.scan_hash = Some("old-tip".into());
+        let mut cache = ChainScanCache::default();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
+        let rpc = QueuedRpc {
+            responses: Mutex::new(VecDeque::from([
                 (
                     "gettxout",
                     vec![json!(point.txid), json!(3), json!(true)],
                     Ok(json!(null)),
                 ),
                 ("getmempoolentry", vec![json!(point.txid)], not_found()),
-            ]);
-            if tip == 100 {
-                responses.push_back(("getblockhash", vec![json!(100)], Ok(json!("new-tip"))));
-            }
-            responses.push_back(("getrawmempool", vec![], Ok(json!([]))));
-            let rpc = QueuedRpc {
-                responses: Mutex::new(responses),
-            };
-            let error = follow_with_rpc(
-                &rpc,
-                &covenant,
-                &"aa".repeat(32),
-                &mut journal,
-                &mut cache,
-                tip,
-            )
-            .await
-            .unwrap_err();
-            assert!(error.contains(reason), "tip {tip}: {error}");
-            assert_eq!(journal.vault, point);
-            assert_eq!(journal.scan_hash.as_deref(), Some("old-tip"));
-            assert!(rpc.responses.lock().unwrap().is_empty());
-        }
+                ("getblockhash", vec![json!(100)], Ok(json!("new-tip"))),
+                ("getrawmempool", vec![], Ok(json!([]))),
+            ])),
+        };
+        let error = follow_with_rpc(
+            &rpc,
+            &covenant,
+            &"aa".repeat(32),
+            &mut journal,
+            &mut cache,
+            100,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("anchor changed"), "{error}");
+        assert_eq!(journal.vault, point);
+        assert_eq!(journal.scan_hash.as_deref(), Some("old-tip"));
+        assert!(rpc.responses.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn scan_anchor_above_the_tip_fails_closed_before_a_block_search() {
+        // Block 100, the last one scanned, is gone and nothing has replaced it yet.
+        let directory = tempfile::tempdir().unwrap();
+        let point = VaultPoint {
+            txid: "11".repeat(32),
+            vout: 3,
+        };
+        let mut journal = Journal::load(&directory.path().join("journal.json"), &point).unwrap();
+        journal.thread = Some(3);
+        journal.scan_height = Some(100);
+        journal.scan_hash = Some("old-tip".into());
+        let mut cache = ChainScanCache::default();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
+        let rpc = QueuedRpc {
+            responses: Mutex::new(VecDeque::from([
+                (
+                    "gettxout",
+                    vec![json!(point.txid), json!(3), json!(true)],
+                    Ok(json!(null)),
+                ),
+                ("getmempoolentry", vec![json!(point.txid)], not_found()),
+                ("getrawmempool", vec![], Ok(json!([]))),
+            ])),
+        };
+        let error = follow_with_rpc(
+            &rpc,
+            &covenant,
+            &"aa".repeat(32),
+            &mut journal,
+            &mut cache,
+            99,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("tip precedes the journal scan"), "{error}");
+        assert_eq!(journal.vault, point);
+        assert_eq!(journal.scan_hash.as_deref(), Some("old-tip"));
+        assert!(rpc.responses.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn reorged_scan_anchor_does_not_stop_an_unconfirmed_spender() {
-        for tip in [100, 99] {
-            let directory = tempfile::tempdir().unwrap();
-            let point = VaultPoint {
-                txid: "11".repeat(32),
-                vout: 3,
-            };
-            let mut journal =
-                Journal::load(&directory.path().join("journal.json"), &point).unwrap();
-            journal.thread = Some(3);
-            journal.scan_height = Some(100);
-            journal.scan_hash = Some("old-tip".into());
-            let mut cache = ChainScanCache::default();
-            let covenant =
-                create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
-            let category = "aa".repeat(32);
-            let (spender_txid, spender_bytes) = raw_tx(
-                &point.txid,
-                3,
-                vault_output(&covenant, &category, 3_000_000),
-            );
-            let output = json!({
-                "value": 0.03, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
-                "tokenData": {"category": category, "amount": "525000000000000", "nft": {
-                    "capability": "mutable", "commitment": "0300000011090500ffff001d"
-                }}
-            });
-            let mut responses = VecDeque::from([
+        let directory = tempfile::tempdir().unwrap();
+        let point = VaultPoint {
+            txid: "11".repeat(32),
+            vout: 3,
+        };
+        let mut journal = Journal::load(&directory.path().join("journal.json"), &point).unwrap();
+        journal.thread = Some(3);
+        journal.scan_height = Some(100);
+        journal.scan_hash = Some("old-tip".into());
+        let mut cache = ChainScanCache::default();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
+        let category = "aa".repeat(32);
+        let (spender_txid, spender_bytes) = raw_tx(
+            &point.txid,
+            3,
+            vault_output(&covenant, &category, 3_000_000),
+        );
+        let output = json!({
+            "value": 0.03, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
+            "tokenData": {"category": category, "amount": "525000000000000", "nft": {
+                "capability": "mutable", "commitment": "0300000011090500ffff001d"
+            }}
+        });
+        let rpc = QueuedRpc {
+            responses: Mutex::new(VecDeque::from([
                 (
                     "gettxout",
                     vec![json!(point.txid), json!(3), json!(true)],
                     Ok(json!(null)),
                 ),
                 ("getmempoolentry", vec![json!(point.txid)], not_found()),
-            ]);
-            if tip == 100 {
-                responses.push_back(("getblockhash", vec![json!(100)], Ok(json!("new-tip"))));
-            }
-            responses.extend([
+                ("getblockhash", vec![json!(100)], Ok(json!("new-tip"))),
                 ("getrawmempool", vec![], Ok(json!([spender_txid]))),
                 (
                     "getrawtransaction",
@@ -1665,23 +1689,79 @@ mod tests {
                     vec![json!(spender_txid), json!(0), json!(true)],
                     Ok(output),
                 ),
-                ("getblockhash", vec![json!(tip)], Ok(json!("new-tip"))),
-            ]);
-            let rpc = QueuedRpc {
-                responses: Mutex::new(responses),
-            };
-            let followed =
-                follow_with_rpc(&rpc, &covenant, &category, &mut journal, &mut cache, tip)
-                    .await
-                    .unwrap();
-            assert_eq!(followed.vault.unwrap().value, 3_000_000);
-            assert_eq!(followed.transactions, std::slice::from_ref(&spender_txid));
-            assert_eq!(journal.vault.txid, spender_txid);
-            assert_eq!(journal.scan_height, Some(tip));
-            assert_eq!(journal.scan_hash.as_deref(), Some("new-tip"));
-            assert_eq!(cache.stats.block_calls, 0);
-            assert!(rpc.responses.lock().unwrap().is_empty());
-        }
+                ("getblockhash", vec![json!(100)], Ok(json!("new-tip"))),
+            ])),
+        };
+        let followed = follow_with_rpc(&rpc, &covenant, &category, &mut journal, &mut cache, 100)
+            .await
+            .unwrap();
+        assert_eq!(followed.vault.unwrap().value, 3_000_000);
+        assert_eq!(followed.transactions, std::slice::from_ref(&spender_txid));
+        assert_eq!(journal.vault.txid, spender_txid);
+        assert_eq!(journal.scan_height, Some(100));
+        assert_eq!(journal.scan_hash.as_deref(), Some("new-tip"));
+        assert_eq!(cache.stats.block_calls, 0);
+        assert!(rpc.responses.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn scan_anchor_above_the_tip_does_not_stop_an_unconfirmed_spender() {
+        // Block 100, the last one scanned, is gone and nothing has replaced it yet.
+        let directory = tempfile::tempdir().unwrap();
+        let point = VaultPoint {
+            txid: "11".repeat(32),
+            vout: 3,
+        };
+        let mut journal = Journal::load(&directory.path().join("journal.json"), &point).unwrap();
+        journal.thread = Some(3);
+        journal.scan_height = Some(100);
+        journal.scan_hash = Some("old-tip".into());
+        let mut cache = ChainScanCache::default();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
+        let category = "aa".repeat(32);
+        let (spender_txid, spender_bytes) = raw_tx(
+            &point.txid,
+            3,
+            vault_output(&covenant, &category, 3_000_000),
+        );
+        let output = json!({
+            "value": 0.03, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
+            "tokenData": {"category": category, "amount": "525000000000000", "nft": {
+                "capability": "mutable", "commitment": "0300000011090500ffff001d"
+            }}
+        });
+        let rpc = QueuedRpc {
+            responses: Mutex::new(VecDeque::from([
+                (
+                    "gettxout",
+                    vec![json!(point.txid), json!(3), json!(true)],
+                    Ok(json!(null)),
+                ),
+                ("getmempoolentry", vec![json!(point.txid)], not_found()),
+                ("getrawmempool", vec![], Ok(json!([spender_txid]))),
+                (
+                    "getrawtransaction",
+                    vec![json!(spender_txid), json!(false)],
+                    Ok(json!(hex::encode(&spender_bytes))),
+                ),
+                (
+                    "gettxout",
+                    vec![json!(spender_txid), json!(0), json!(true)],
+                    Ok(output),
+                ),
+                ("getblockhash", vec![json!(99)], Ok(json!("new-tip"))),
+            ])),
+        };
+        let followed = follow_with_rpc(&rpc, &covenant, &category, &mut journal, &mut cache, 99)
+            .await
+            .unwrap();
+        assert_eq!(followed.vault.unwrap().value, 3_000_000);
+        assert_eq!(followed.transactions, std::slice::from_ref(&spender_txid));
+        assert_eq!(journal.vault.txid, spender_txid);
+        assert_eq!(journal.scan_height, Some(99));
+        assert_eq!(journal.scan_hash.as_deref(), Some("new-tip"));
+        assert_eq!(cache.stats.block_calls, 0);
+        assert!(rpc.responses.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
