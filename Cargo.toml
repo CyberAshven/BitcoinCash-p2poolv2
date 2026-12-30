@@ -46,6 +46,11 @@ panic = "abort"
 # payout, fee, share-weight, and consensus calculations.
 overflow-checks = true
 
+# Dependencies keep the release default. Their arithmetic was not read for
+# this, and with `panic = "abort"` an overflow in one would stop the node.
+[profile.release.package."*"]
+overflow-checks = false
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

@@ -562,6 +562,8 @@ time filtering.
 | `start_time` | `string` | epoch (0)     | RFC 3339 timestamp for range start           |
 | `end_time`   | `string` | current time  | RFC 3339 timestamp for range end             |
 
+A time before 1970 is refused with HTTP 400.
+
 ### WebSocket /ws
 
 Real-time push notifications for share chain events, new shares, and

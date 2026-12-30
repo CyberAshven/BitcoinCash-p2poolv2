@@ -724,6 +724,11 @@ genesis re-pin.
 
 ### Changed
 
+- Release builds check the integer arithmetic of the workspace crates for
+  overflow (`overflow-checks = true`); dependencies keep the release default.
+  With `panic = "abort"` an overflow stops the node instead of going on with a
+  wrong payout, fee or share weight, so arithmetic on a value from a peer, a
+  miner or an API caller must be bounded, checked or saturating.
 - `onlynet = ["ipv6"]` no longer covers Yggdrasil addresses (`200::/7`), which
   are a network of their own: add `"yggdrasil"` to dial them. A host that is
   not on Yggdrasil no longer keeps or dials them.
@@ -1124,6 +1129,10 @@ genesis re-pin.
 
 ### Fixed
 
+- `/pplns_shares` refuses a `start_time` or `end_time` before 1970 with a 400
+  that says so. Such a time became a number near 2^64 whose microseconds
+  overflowed: the query read the wrong range, and with the overflow checks now
+  on in release builds it would have stopped the node.
 - `start_gbt` no longer waits up to the full 10 second poll interval after the
   node briefly refuses `getblocktemplate` on a new block (for example Knuth
   answering `-32603` while its connected chain catches up with its headers).
