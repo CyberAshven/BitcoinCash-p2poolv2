@@ -368,6 +368,8 @@ where unknown at that time.
   `pool_hashrate` is the other nodes' work plus shares older than the
   ten-minute window.
 - `network_hashrate`: template difficulty × 2^32 / 600.
+- `block_interval_secs`: seconds between Bitcoin Cash blocks now, 600 or 60
+  after a network's switch to one-minute blocks.
 
 The top-level values are the newest sample (read live before the first one).
 
@@ -402,6 +404,9 @@ overview uses. Public like `/hashrate`.
 - `hashrate.network_difficulty_from_hashrate`: the difficulty implied by
   the displayed network rate and block interval; used for the network
   card.
+- `hashrate.block_interval_secs`: seconds between Bitcoin Cash blocks now,
+  as `/hashrate` reports it; the Blocks chart's distribution scales its
+  window with it.
 - `miners`: `miners_online`, `workers_online`,
   `accepted_shares_total` and `rejected_shares_total`.
 - `chain.tip_height`: confirmed share-chain tip height.
@@ -413,7 +418,7 @@ overview uses. Public like `/hashrate`.
   "local_hashrate":{"value":7.5e9,"sample_time":1792672402,"window_secs":600},
   "network_hashrate":5.8e14,"share_difficulty":5000.0,
   "work_since_last_block":4000.0,"network_difficulty":8.1e7,
-  "network_difficulty_from_hashrate":8.1e7},
+  "network_difficulty_from_hashrate":8.1e7,"block_interval_secs":600.0},
  "miners":{"miners_online":2,"workers_online":3,
   "accepted_shares_total":312,"rejected_shares_total":4},
  "chain":{"tip_height":1249},

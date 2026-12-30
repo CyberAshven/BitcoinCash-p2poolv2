@@ -49,6 +49,9 @@ pub struct HashrateKpi {
     /// The difficulty implied by the displayed network rate, used for the
     /// network card.
     pub network_difficulty_from_hashrate: Option<f64>,
+    /// Seconds between Bitcoin Cash blocks now, as `/hashrate` reports it.
+    /// The blocks chart's distribution scales its window with it.
+    pub block_interval_secs: f64,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -168,6 +171,7 @@ async fn kpi(State(state): State<Arc<KpiState>>) -> Result<Json<KpiResponse>, Ap
             work_since_last_block: Some(metrics.work_since_last_block),
             network_difficulty,
             network_difficulty_from_hashrate,
+            block_interval_secs: block_interval,
         },
         miners,
         chain,

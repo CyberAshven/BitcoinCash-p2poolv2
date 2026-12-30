@@ -1474,6 +1474,7 @@ async fn test_kpi_route_serves_scalars_with_history_fallbacks() {
         .expect("share_difficulty must be present");
     assert!((share_difficulty - expected_share_difficulty).abs() < 1e-9);
     assert_eq!(body["hashrate"]["work_since_last_block"], 4000.0);
+    assert_eq!(body["hashrate"]["block_interval_secs"], 600.0);
     assert_eq!(body["miners"]["miners_online"], 1);
     assert_eq!(body["miners"]["workers_online"], 1);
     assert_eq!(body["miners"]["accepted_shares_total"], 1);

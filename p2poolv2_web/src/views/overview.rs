@@ -11,7 +11,7 @@ use crate::api::{
     ExtraFees, FoundBlockSummary, Hashrate, HashratePoint, Kpi, LocalHashrateKpi, Peer, Share,
     SharechainSeries, Site,
 };
-use crate::app::{Ctx, ctx, flip, polled};
+use crate::app::{Ctx, ctx, flip, polled, polled_when};
 use crate::chart::{HashrateChart, SharechainChart};
 use crate::distribution::block_distribution;
 use crate::donut::distribution_figure;
@@ -60,6 +60,11 @@ pub const MAX_HISTORY_POINTS: usize = 2_592_000 / 60;
 
 /// Found blocks the overview lists; the blocks page has them all.
 const RECENT_BLOCKS: usize = 5;
+
+/// Rows the chart's found-block summary asks for. Its window aggregates
+/// cover every find regardless of the page size, so one row keeps the
+/// response to the aggregates the chart reads.
+const CHART_SUMMARY_NUM: u32 = 1;
 
 /// Confirmed share heights the overview's Recent shares lists; the shares
 /// page has them all. [`RECENT_ROWS`] caps the rows those heights expand
@@ -300,12 +305,53 @@ fn loaded<T: 'static, R>(
     })
 }
 
+/// `read` applied to an optional resource's value once it loaded and ran,
+/// without copying the value.
+fn loaded_optional<T: 'static, R>(
+    resource: &LocalResource<Option<Result<T, String>>>,
+    read: impl FnOnce(&T) -> R,
+) -> Option<R> {
+    resource.with(|value| match value {
+        Some(Some(Ok(value))) => Some(read(value)),
+        _ => None,
+    })
+}
+
 /// A resource's error, once it failed.
 fn failure<T: 'static>(resource: &LocalResource<Result<T, String>>) -> Option<String> {
     resource.with(|value| match value {
         Some(Err(message)) => Some(message.clone()),
         _ => None,
     })
+}
+
+/// An optional resource's error, once it failed while active.
+fn failure_optional<T: 'static>(
+    resource: &LocalResource<Option<Result<T, String>>>,
+) -> Option<String> {
+    resource.with(|value| match value {
+        Some(Some(Err(message))) => Some(message.clone()),
+        _ => None,
+    })
+}
+
+/// The blocks panel's request: the newest rows and effort averages, without
+/// the window aggregates only the charts read.
+fn blocks_panel_path() -> String {
+    format!("/found_blocks/summary?num={RECENT_BLOCKS}")
+}
+
+/// The chart's found-block request: the selected window's points and tag
+/// counts, with the smallest page the endpoint allows.
+fn chart_summary_path(window: u64) -> String {
+    format!("/found_blocks/summary?num={CHART_SUMMARY_NUM}&window={window}")
+}
+
+/// Whether the chart needs the found-block summary window: the Blocks donut
+/// always reads its tag counts, while the two line charts draw the block
+/// diamonds only while the Blocks chip is on.
+fn chart_summary_active(chart_tab: &str, blocks_visible: bool) -> bool {
+    chart_tab == "blocks" || blocks_visible
 }
 
 /// The node's hashrate the KPI card shows: the newest sample's rate while it
@@ -329,7 +375,7 @@ fn fmt_local_rate(rate: Option<f64>) -> String {
 
 /// The first error among the overview's requests, shown above it as the
 /// node's error page would.
-fn first_error(errors: [Option<String>; 5]) -> Option<String> {
+fn first_error<const N: usize>(errors: [Option<String>; N]) -> Option<String> {
     errors.into_iter().flatten().next()
 }
 
@@ -342,6 +388,7 @@ pub fn OverviewPage() -> impl IntoView {
         connection,
         recent,
         tick,
+        chart_tick,
         site,
         ..
     } = context;
@@ -408,16 +455,23 @@ pub fn OverviewPage() -> impl IntoView {
     // they start from their own opt-in flags.
     let miners_visible = RwSignal::new(crate::app::stored_opt_in_flag("p2pool.miners-visible"));
     let workers_visible = RwSignal::new(crate::app::stored_opt_in_flag("p2pool.workers-visible"));
-    let hashrate = polled::<Hashrate>(move || format!("/hashrate?window={}", window.get()));
+    let hashrate = polled_when::<Hashrate>(
+        chart_tick,
+        move || chart_tab.get() == "hashrate",
+        move || format!("/hashrate?window={}", window.get()),
+    );
     let kpi = polled::<Kpi>(|| "/kpi".into());
-    let sharechain =
-        polled::<SharechainSeries>(move || format!("/sharechain?window={}", window.get()));
-    let blocks = polled::<FoundBlockSummary>(move || {
-        format!(
-            "/found_blocks/summary?num={RECENT_BLOCKS}&window={}",
-            window.get()
-        )
-    });
+    let sharechain = polled_when::<SharechainSeries>(
+        chart_tick,
+        move || chart_tab.get() == "sharechain",
+        move || format!("/sharechain?window={}", window.get()),
+    );
+    let blocks = polled::<FoundBlockSummary>(blocks_panel_path);
+    let chart_summary = polled_when::<FoundBlockSummary>(
+        chart_tick,
+        move || chart_summary_active(chart_tab.get(), blocks_visible.get()),
+        move || chart_summary_path(window.get()),
+    );
     let recent_ready = Signal::derive(move || recent.with(|shares| !shares.is_empty()));
     let membership = LocalResource::new(move || {
         tick.track();
@@ -447,7 +501,7 @@ pub fn OverviewPage() -> impl IntoView {
         })
     });
     let history = Memo::new(move |_| {
-        loaded(&hashrate, |hashrate| {
+        loaded_optional(&hashrate, |hashrate| {
             capped_history(hashrate.history.clone())
         })
         .unwrap_or_default()
@@ -457,7 +511,7 @@ pub fn OverviewPage() -> impl IntoView {
     // to the chart, which drops blocks outside its own frame when it snaps
     // them to the line.
     let chart_blocks = Memo::new(move |_| {
-        loaded(&blocks, |summary| {
+        loaded_optional(&chart_summary, |summary| {
             summary
                 .window
                 .as_ref()
@@ -476,8 +530,8 @@ pub fn OverviewPage() -> impl IntoView {
     // carries. A Memo, so the figure re-renders only when the distribution
     // itself changes, not on every tick of the clock.
     let distribution = Memo::new(move |_| {
-        let interval = loaded(&hashrate, |hashrate| hashrate.block_interval_secs).flatten();
-        loaded(&blocks, |summary| {
+        let interval = loaded(&kpi, |kpi| kpi.hashrate.block_interval_secs);
+        loaded_optional(&chart_summary, |summary| {
             summary
                 .window
                 .as_ref()
@@ -485,22 +539,26 @@ pub fn OverviewPage() -> impl IntoView {
         })
         .flatten()
     });
-    let sc_height =
-        Memo::new(move |_| loaded(&sharechain, |data| to_points(&data.height)).unwrap_or_default());
+    let sc_height = Memo::new(move |_| {
+        loaded_optional(&sharechain, |data| to_points(&data.height)).unwrap_or_default()
+    });
     let sc_dmin = Memo::new(move |_| {
-        loaded(&sharechain, |data| to_points(&data.diff_min)).unwrap_or_default()
+        loaded_optional(&sharechain, |data| to_points(&data.diff_min)).unwrap_or_default()
     });
     let sc_dmax = Memo::new(move |_| {
-        loaded(&sharechain, |data| to_points(&data.diff_max)).unwrap_or_default()
+        loaded_optional(&sharechain, |data| to_points(&data.diff_max)).unwrap_or_default()
     });
-    let sc_uncles =
-        Memo::new(move |_| loaded(&sharechain, |data| to_points(&data.uncles)).unwrap_or_default());
-    let sc_weak =
-        Memo::new(move |_| loaded(&sharechain, |data| to_points(&data.weak)).unwrap_or_default());
-    let sc_miners =
-        Memo::new(move |_| loaded(&sharechain, |data| to_points(&data.miners)).unwrap_or_default());
+    let sc_uncles = Memo::new(move |_| {
+        loaded_optional(&sharechain, |data| to_points(&data.uncles)).unwrap_or_default()
+    });
+    let sc_weak = Memo::new(move |_| {
+        loaded_optional(&sharechain, |data| to_points(&data.weak)).unwrap_or_default()
+    });
+    let sc_miners = Memo::new(move |_| {
+        loaded_optional(&sharechain, |data| to_points(&data.miners)).unwrap_or_default()
+    });
     let sc_workers = Memo::new(move |_| {
-        loaded(&sharechain, |data| to_points(&data.workers)).unwrap_or_default()
+        loaded_optional(&sharechain, |data| to_points(&data.workers)).unwrap_or_default()
     });
     // Harmonize the KPI cards: fall back to the newest non-null history
     // sample when the live read is unknown. Pool and network then show a
@@ -514,9 +572,10 @@ pub fn OverviewPage() -> impl IntoView {
     });
     let error = Signal::derive(move || {
         first_error([
-            failure(&hashrate),
+            failure_optional(&hashrate),
             failure(&kpi),
             failure(&blocks),
+            failure_optional(&chart_summary),
             failure(&membership),
             failure(&peers),
         ])
@@ -695,9 +754,10 @@ pub fn OverviewPage() -> impl IntoView {
         view! { <div class="chart-wrap">{figure}</div> }.into_any()
     };
     let series_toggles = move || {
-        // A donut draws no series: the range buttons alone name the card.
+        // A donut draws no series: keep an empty toggle row to hold the
+        // other tabs' height so switching tabs never resizes the card.
         if chart_tab.get() == "blocks" {
-            return ().into_any();
+            return view! { <span class="series-toggles" aria-hidden="true"></span> }.into_any();
         }
         if chart_tab.get() == "sharechain" {
             view! {
@@ -1391,6 +1451,28 @@ mod tests {
         let peers = vec![connected_peer("10.0.0.1")];
         assert_eq!(capped_peers(&peers), peers);
         assert!(capped_peers(&Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn test_the_blocks_panel_request_leaves_out_the_chart_window() {
+        assert_eq!(blocks_panel_path(), "/found_blocks/summary?num=5");
+    }
+
+    #[test]
+    fn test_the_chart_summary_request_asks_for_the_window_and_one_row() {
+        assert_eq!(
+            chart_summary_path(3_600),
+            "/found_blocks/summary?num=1&window=3600"
+        );
+    }
+
+    #[test]
+    fn test_the_chart_summary_runs_on_the_blocks_tab_or_while_diamonds_are_shown() {
+        assert!(chart_summary_active("blocks", false));
+        assert!(chart_summary_active("hashrate", true));
+        assert!(chart_summary_active("sharechain", true));
+        assert!(!chart_summary_active("hashrate", false));
+        assert!(!chart_summary_active("sharechain", false));
     }
 
     #[test]

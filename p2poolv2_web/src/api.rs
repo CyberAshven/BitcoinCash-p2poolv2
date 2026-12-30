@@ -341,6 +341,8 @@ pub struct HashrateKpi {
     pub work_since_last_block: Option<f64>,
     pub network_difficulty: Option<f64>,
     pub network_difficulty_from_hashrate: Option<f64>,
+    /// Seconds between Bitcoin Cash blocks now.
+    pub block_interval_secs: f64,
 }
 
 /// This node's hashrate and how the browser ages a sampled value.
@@ -1015,7 +1017,8 @@ mod tests {
             {"value":2.0,"sample_time":1700000000,"window_secs":600},
             "network_hashrate":3.0,"share_difficulty":4.0,
             "work_since_last_block":5.0,"network_difficulty":6.0,
-            "network_difficulty_from_hashrate":7.0},
+            "network_difficulty_from_hashrate":7.0,
+            "block_interval_secs":600.0},
             "miners":{"miners_online":1,"workers_online":2,
             "accepted_shares_total":3,"rejected_shares_total":4},
             "chain":{"tip_height":5},
@@ -1030,6 +1033,7 @@ mod tests {
         assert_eq!(kpi.hashrate.work_since_last_block, Some(5.0));
         assert_eq!(kpi.hashrate.network_difficulty, Some(6.0));
         assert_eq!(kpi.hashrate.network_difficulty_from_hashrate, Some(7.0));
+        assert_eq!(kpi.hashrate.block_interval_secs, 600.0);
         assert_eq!(kpi.miners.miners_online, 1);
         assert_eq!(kpi.miners.workers_online, 2);
         assert_eq!(kpi.miners.accepted_shares_total, 3);

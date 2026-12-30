@@ -23,6 +23,14 @@ genesis re-pin.
 
 ### Added
 
+- The WASM dashboard polls its overview panels on the 30-second timer and
+  its visible chart tab on a 60-second timer, so hidden chart resources are
+  not fetched. `/sharechain` is polled only on the Sharechain tab,
+  `/hashrate` only on the Hashrate tab, and the chart's found-block window
+  aggregates are polled separately from the Blocks panel; `GET /kpi` also
+  reports `block_interval_secs` so the Blocks donut does not need
+  `/hashrate`. KPI tiles and panels still refresh every 30 seconds. No
+  share-chain rule or store schema change.
 - The WASM dashboard's overview KPI tiles read one small `GET /kpi`
   response of fixed-size scalars (hashrate, miner counts, chain tip and
   found-block totals) instead of deriving them from `/hashrate`, `/miners`,

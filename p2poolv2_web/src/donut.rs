@@ -290,14 +290,14 @@ pub fn donut(
     total: usize,
     nest: Option<(&[NodeSlice], usize)>,
 ) -> AnyView {
-    //* Reject the empty window before any geometry.
-    if total == 0 {
-        return ().into_any();
-    }
+    //* Reject the empty window before any geometry, keeping the figure
+    //* wrapper so the row keeps the chart's height.
     let counts: usize = slices.iter().map(|slice_| slice_.count).sum();
-    if counts == 0 {
+    if total == 0 || counts == 0 {
         return view! {
-            <p class="empty">"No blocks to chart in this window."</p>
+            <figure class="chart">
+                <p class="empty">"No blocks to chart in this window."</p>
+            </figure>
         }
         .into_any();
     }
@@ -529,12 +529,18 @@ pub fn donut(
 /// collecting note; a window with no blocks at all is the donut's own
 /// empty state inside the same row.
 pub fn distribution_figure(distribution: Option<&Distribution>, period: &str) -> AnyView {
-    //* Name the empty window before any geometry.
+    //* Name the empty window before any geometry, inside the same figure
+    //* and row the donut uses so the card height does not change.
     let Some(data) = distribution else {
         return view! {
-            <p class="empty">
-                "Collecting data: the first blocks appear a minute or two after the node starts."
-            </p>
+            <div class="chart-wrap donut-row">
+                <figure class="chart">
+                    <p class="empty">
+                        "Collecting data: the first blocks appear a minute or two after the node starts."
+                    </p>
+                </figure>
+            </div>
+            <p class="donut-note"></p>
         }
         .into_any();
     };

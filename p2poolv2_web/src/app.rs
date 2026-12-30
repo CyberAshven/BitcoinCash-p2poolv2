@@ -24,6 +24,11 @@ use std::cmp::Reverse;
 /// the node's (which no longer meta-refreshes).
 const REFRESH_MS: u32 = 30_000;
 
+/// Milliseconds between polls of the chart endpoints. The node samples its
+/// hashrate history once a minute, so polling the charts faster only
+/// downloads the same samples twice.
+const CHART_REFRESH_MS: u32 = 60_000;
+
 /// Milliseconds before the live feed reconnects.
 const RECONNECT_MS: u32 = 5_000;
 
@@ -44,6 +49,8 @@ pub struct Ctx {
     pub route: RwSignal<Route>,
     /// Bumped on a timer; resources that refresh read it.
     pub tick: RwSignal<u64>,
+    /// Bumped on a slower timer; chart resources that refresh read it.
+    pub chart_tick: RwSignal<u64>,
     /// Unix seconds, updated every second, for ages.
     pub clock: RwSignal<u64>,
     /// The newest page of the confirmed share chain, newest first, at most
@@ -181,21 +188,61 @@ pub fn open_route(route: &Route) {
 }
 
 /// A resource that fetches `path` again when the connection changes or the
-/// timer ticks.
+/// app's 30-second timer ticks.
 pub fn polled<T>(
     path: impl Fn() -> String + Send + Sync + 'static,
 ) -> LocalResource<Result<T, String>>
 where
     T: serde::de::DeserializeOwned + 'static,
 {
-    let Ctx {
-        connection, tick, ..
-    } = ctx();
+    polled_on(ctx().tick, path)
+}
+
+/// A resource that fetches `path` again when the connection changes or
+/// `timer` ticks.
+pub fn polled_on<T>(
+    timer: RwSignal<u64>,
+    path: impl Fn() -> String + Send + Sync + 'static,
+) -> LocalResource<Result<T, String>>
+where
+    T: serde::de::DeserializeOwned + 'static,
+{
+    let connection = ctx().connection;
     LocalResource::new(move || {
-        tick.track();
+        timer.track();
         let connection = connection.get();
         let path = path();
         async move { connection.get::<T>(&path).await }
+    })
+}
+
+/// A resource that fetches `path` again when the connection changes or
+/// `timer` ticks, but only while `active` is true. It holds `None` and
+/// sends no request while inactive; becoming active fetches at once.
+pub fn polled_when<T>(
+    timer: RwSignal<u64>,
+    active: impl Fn() -> bool + Send + Sync + 'static,
+    path: impl Fn() -> String + Send + Sync + 'static,
+) -> LocalResource<Option<Result<T, String>>>
+where
+    T: serde::de::DeserializeOwned + 'static,
+{
+    let connection = ctx().connection;
+    LocalResource::new(move || {
+        let request = if active() {
+            timer.track();
+            let connection = connection.get();
+            let path = path();
+            Some((connection, path))
+        } else {
+            None
+        };
+        async move {
+            match request {
+                Some((connection, path)) => Some(connection.get::<T>(&path).await),
+                None => None,
+            }
+        }
     })
 }
 
@@ -221,6 +268,7 @@ pub fn App() -> impl IntoView {
         connection: RwSignal::new(initial_connection()),
         route: RwSignal::new(current_route()),
         tick: RwSignal::new(0),
+        chart_tick: RwSignal::new(0),
         clock: RwSignal::new(unix_now()),
         recent: RwSignal::new(Vec::with_capacity(PAGE_SIZE)),
         live: RwSignal::new(Feed::Connecting),
@@ -230,6 +278,10 @@ pub fn App() -> impl IntoView {
     provide_context(ctx);
     gloo_timers::callback::Interval::new(REFRESH_MS, move || ctx.tick.update(|tick| *tick += 1))
         .forget();
+    gloo_timers::callback::Interval::new(CHART_REFRESH_MS, move || {
+        ctx.chart_tick.update(|tick| *tick += 1);
+    })
+    .forget();
     gloo_timers::callback::Interval::new(1_000, move || ctx.clock.set(unix_now())).forget();
     // Links change the fragment; a new page starts at the top, as a new
     // document from the node does.
