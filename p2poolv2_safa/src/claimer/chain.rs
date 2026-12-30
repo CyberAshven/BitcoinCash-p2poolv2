@@ -688,8 +688,9 @@ async fn block_spender(
 /// An absent vault means its spender is not visible yet; the verified lineage
 /// still lets the caller reconcile a pending transaction seen along the way.
 /// The chain scan anchor only guards the block search for a confirmed spender,
-/// so a reorg under an unspent vault moves the anchor to the new tip. A changed
-/// anchor before that block search fails closed for operator-reviewed recovery.
+/// so a reorg under an unspent vault, or under one whose spender is still in
+/// the mempool, moves the anchor to the new tip. Without such a spender a
+/// changed anchor fails closed for operator-reviewed recovery.
 pub(super) async fn follow_vault(
     client: &impl ChainRpc,
     covenant: &Covenant,
@@ -751,9 +752,8 @@ async fn follow_with_rpc(
         let spender = match mempool_entry_spender(client, &journal.vault, &txid_wire, cache).await?
         {
             Some(found) => Some(found),
-            None => {
-                let verified_anchor = check_scan_anchor(client, journal, tip).await?;
-                match block_spender(
+            None => match check_scan_anchor(client, journal, tip).await {
+                Ok(verified_anchor) => match block_spender(
                     client,
                     journal,
                     tip,
@@ -766,8 +766,15 @@ async fn follow_with_rpc(
                 {
                     Some(found) => Some(found),
                     None => mempool_spender(client, &journal.vault, &txid_wire, cache).await?,
-                }
-            }
+                },
+                // The anchor guards the block search only: a move that is
+                // still unconfirmed is followed across a reorg.
+                Err(changed) => Some(
+                    mempool_spender(client, &journal.vault, &txid_wire, cache)
+                        .await?
+                        .ok_or(changed)?,
+                ),
+            },
         };
         if let Some((next_txid, transaction)) = spender {
             let output = transaction
@@ -1476,43 +1483,124 @@ mod tests {
 
     #[tokio::test]
     async fn reorged_scan_anchor_fails_closed_before_a_block_search() {
-        let directory = tempfile::tempdir().unwrap();
-        let point = VaultPoint {
-            txid: "11".repeat(32),
-            vout: 3,
-        };
-        let mut journal = Journal::load(&directory.path().join("journal.json"), &point).unwrap();
-        journal.thread = Some(3);
-        journal.scan_height = Some(100);
-        journal.scan_hash = Some("old-tip".into());
-        let mut cache = ChainScanCache::default();
-        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
-        let rpc = QueuedRpc {
-            responses: Mutex::new(VecDeque::from([
+        // Block 100, the last one scanned, was replaced (tip 100) or is gone (tip 99).
+        for (tip, reason) in [
+            (100, "anchor changed"),
+            (99, "tip precedes the journal scan"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let point = VaultPoint {
+                txid: "11".repeat(32),
+                vout: 3,
+            };
+            let mut journal =
+                Journal::load(&directory.path().join("journal.json"), &point).unwrap();
+            journal.thread = Some(3);
+            journal.scan_height = Some(100);
+            journal.scan_hash = Some("old-tip".into());
+            let mut cache = ChainScanCache::default();
+            let covenant =
+                create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
+            let mut responses = VecDeque::from([
                 (
                     "gettxout",
                     vec![json!(point.txid), json!(3), json!(true)],
                     Ok(json!(null)),
                 ),
                 ("getmempoolentry", vec![json!(point.txid)], not_found()),
-                ("getblockhash", vec![json!(100)], Ok(json!("new-tip"))),
-            ])),
-        };
-        assert!(
-            follow_with_rpc(
+            ]);
+            if tip == 100 {
+                responses.push_back(("getblockhash", vec![json!(100)], Ok(json!("new-tip"))));
+            }
+            responses.push_back(("getrawmempool", vec![], Ok(json!([]))));
+            let rpc = QueuedRpc {
+                responses: Mutex::new(responses),
+            };
+            let error = follow_with_rpc(
                 &rpc,
                 &covenant,
                 &"aa".repeat(32),
                 &mut journal,
                 &mut cache,
-                100,
+                tip,
             )
             .await
-            .unwrap_err()
-            .contains("anchor changed")
-        );
-        assert_eq!(journal.vault, point);
-        assert!(rpc.responses.lock().unwrap().is_empty());
+            .unwrap_err();
+            assert!(error.contains(reason), "tip {tip}: {error}");
+            assert_eq!(journal.vault, point);
+            assert_eq!(journal.scan_hash.as_deref(), Some("old-tip"));
+            assert!(rpc.responses.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn reorged_scan_anchor_does_not_stop_an_unconfirmed_spender() {
+        for tip in [100, 99] {
+            let directory = tempfile::tempdir().unwrap();
+            let point = VaultPoint {
+                txid: "11".repeat(32),
+                vout: 3,
+            };
+            let mut journal =
+                Journal::load(&directory.path().join("journal.json"), &point).unwrap();
+            journal.thread = Some(3);
+            journal.scan_height = Some(100);
+            journal.scan_hash = Some("old-tip".into());
+            let mut cache = ChainScanCache::default();
+            let covenant =
+                create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
+            let category = "aa".repeat(32);
+            let (spender_txid, spender_bytes) = raw_tx(
+                &point.txid,
+                3,
+                vault_output(&covenant, &category, 3_000_000),
+            );
+            let output = json!({
+                "value": 0.03, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
+                "tokenData": {"category": category, "amount": "525000000000000", "nft": {
+                    "capability": "mutable", "commitment": "0300000011090500ffff001d"
+                }}
+            });
+            let mut responses = VecDeque::from([
+                (
+                    "gettxout",
+                    vec![json!(point.txid), json!(3), json!(true)],
+                    Ok(json!(null)),
+                ),
+                ("getmempoolentry", vec![json!(point.txid)], not_found()),
+            ]);
+            if tip == 100 {
+                responses.push_back(("getblockhash", vec![json!(100)], Ok(json!("new-tip"))));
+            }
+            responses.extend([
+                ("getrawmempool", vec![], Ok(json!([spender_txid]))),
+                (
+                    "getrawtransaction",
+                    vec![json!(spender_txid), json!(false)],
+                    Ok(json!(hex::encode(&spender_bytes))),
+                ),
+                (
+                    "gettxout",
+                    vec![json!(spender_txid), json!(0), json!(true)],
+                    Ok(output),
+                ),
+                ("getblockhash", vec![json!(tip)], Ok(json!("new-tip"))),
+            ]);
+            let rpc = QueuedRpc {
+                responses: Mutex::new(responses),
+            };
+            let followed =
+                follow_with_rpc(&rpc, &covenant, &category, &mut journal, &mut cache, tip)
+                    .await
+                    .unwrap();
+            assert_eq!(followed.vault.unwrap().value, 3_000_000);
+            assert_eq!(followed.transactions, [spender_txid.clone()]);
+            assert_eq!(journal.vault.txid, spender_txid);
+            assert_eq!(journal.scan_height, Some(tip));
+            assert_eq!(journal.scan_hash.as_deref(), Some("new-tip"));
+            assert_eq!(cache.stats.block_calls, 0);
+            assert!(rpc.responses.lock().unwrap().is_empty());
+        }
     }
 
     #[tokio::test]

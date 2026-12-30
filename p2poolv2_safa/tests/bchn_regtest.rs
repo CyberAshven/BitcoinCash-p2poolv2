@@ -1462,9 +1462,8 @@ fn asert_band_and_600_to_60_switch_on_bchn_mr2184() {
     );
     let genesis_bytes = hex::decode(&genesis_txid).unwrap();
 
-    // Build a second real P2Pool coinbase block on the current tip (which is after S_reg,
-    // so wait: let's build a real post-switch block right at tip+1!).
-    // First, test pre-switch ASERT band edges using a synthetic coinbase proof at height = s_reg.
+    // Pre-switch ASERT band edges, with a synthetic coinbase proof at height = s_reg. The
+    // post-switch claim further down proves a real P2Pool coinbase block.
     let pre_height = s_reg;
     let pre_time = switch_header["time"].as_u64().unwrap() as u32;
     let pre_computed = safa::asert_target_for(&reg_params, pre_height, pre_time)
@@ -1868,6 +1867,89 @@ fn send_batch(node: &BchnRegtest, txs: &[String]) {
             }
         });
     }
+}
+
+/// One follow pass of the claimer against `node` at its current tip.
+fn follow_once(
+    node: &BchnRegtest,
+    covenant: &safa::Covenant,
+    category_hex: &str,
+    journal: &mut safa::claimer::files::Journal,
+) -> Result<safa::claimer::chain::Followed, String> {
+    let mut cache = safa::claimer::chain::ChainScanCache::default();
+    node.rt.block_on(safa::claimer::chain::follow_vault_rpc(
+        &node.client,
+        covenant,
+        category_hex,
+        journal,
+        &mut cache,
+        node.tip(),
+    ))
+}
+
+#[test]
+#[ignore = "requires Docker image bchn-test:29.2.0"]
+fn claimer_follows_an_unconfirmed_move_across_a_reorg() {
+    let node = BchnRegtest::start(BCHN_29_2_0, &[]);
+    let address: String = node.rpc("getnewaddress", vec![]);
+    node.mine(105, &address);
+    let covenant = safa::create_covenant("chipnet", 4, safa::Emission::BITCOIN_ON_FOUR_THREADS)
+        .expect("chipnet covenant");
+    let (genesis_txid, category_hex, vaults) = node.deploy_genesis(
+        &covenant,
+        &address,
+        "0.081",
+        2_000_000,
+        node.tip(),
+        GRIND_TARGET_BITS,
+    );
+    let (fund_txid, fund_sats, fund_script) = node.make_funding_vout0(&address, "0.01");
+    node.mine(1, &address);
+
+    // The claimer sees the unspent vault and pins the tip it scanned.
+    let dir = tempfile::tempdir().unwrap();
+    let start = safa::claimer::config::VaultPoint {
+        txid: genesis_txid.clone(),
+        vout: 0,
+    };
+    let mut journal =
+        safa::claimer::files::Journal::load(&dir.path().join("reorg.json"), &start).unwrap();
+    let seen = follow_once(&node, &covenant, &category_hex, &mut journal).unwrap();
+    assert_eq!(seen.vault.unwrap().value, vaults[0].value);
+    let scanned = journal.scan_hash.clone().unwrap();
+
+    // Another block replaces that tip, and a top-up of the vault waits in the mempool.
+    node.rpc::<Value>("invalidateblock", vec![json!(scanned)]);
+    let other_address: String = node.rpc("getnewaddress", vec![]);
+    let replaced_by = node.mine(1, &other_address).pop().unwrap();
+    assert_ne!(replaced_by, scanned);
+    assert_eq!(Some(node.tip()), journal.scan_height);
+    let top_up = node.sign_top_up_with_funding(
+        &covenant,
+        &category_hex,
+        &genesis_txid,
+        0,
+        &vaults[0],
+        10_000,
+        0,
+        &fund_txid,
+        fund_sats,
+        &fund_script,
+    );
+    let top_up_txid: String = node.rpc("sendrawtransaction", vec![json!(top_up)]);
+    let mut missed_it = journal.clone();
+    let followed = follow_once(&node, &covenant, &category_hex, &mut journal).unwrap();
+    assert_eq!(followed.transactions, [top_up_txid.clone()]);
+    assert_eq!(followed.vault.unwrap().value, vaults[0].value + 10_000);
+    assert_eq!(journal.vault.txid, top_up_txid);
+    assert_eq!(journal.scan_hash, Some(replaced_by));
+
+    // A claimer that sees the move only after it confirmed has to search blocks from a
+    // block that is gone, so it stops for the operator and keeps its journal.
+    node.mine(1, &address);
+    let error = follow_once(&node, &covenant, &category_hex, &mut missed_it).unwrap_err();
+    assert!(error.contains("anchor changed"), "{error}");
+    assert_eq!(missed_it.vault, start);
 }
 
 #[test]
