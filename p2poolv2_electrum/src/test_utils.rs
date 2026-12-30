@@ -36,20 +36,17 @@ use tokio::io::{
 };
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::oneshot;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-/// Bound on every client read, so a broken server fails the test instead
-/// of hanging it.
+/// Bound on every client read and on the wait for a server to listen, so a
+/// broken server fails the test instead of hanging it.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// In-memory buffer per direction of a duplex test connection.
 const DUPLEX_BUFFER_SIZE: usize = 64 * 1024;
-
-/// Pause between connection attempts in `connect_with_retry`.
-const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(10);
 
 /// A client over the in-memory end of a duplex test connection.
 pub(crate) type DuplexClient = TestClient<ReadHalf<DuplexStream>, WriteHalf<DuplexStream>>;
@@ -127,6 +124,15 @@ pub(crate) fn ping_only_dispatch(method: &str, _params: &Value) -> Result<Value,
     }
 }
 
+/// The address a server listens on, once it does. A test connects only then:
+/// until the server holds a port, a listener of another test may be on it.
+pub(crate) async fn listening_on(ready_rx: &mut mpsc::UnboundedReceiver<SocketAddr>) -> SocketAddr {
+    timeout(READ_TIMEOUT, ready_rx.recv())
+        .await
+        .expect("timed out waiting for the Electrum server to listen")
+        .expect("the server ended before it listened")
+}
+
 /// Spawn `run_server` with `test_config` and wait until it is listening.
 /// The server task owns its monitoring channel, which no test sends on.
 pub(crate) async fn start_test_server(
@@ -134,7 +140,7 @@ pub(crate) async fn start_test_server(
     shutdown: CancellationToken,
 ) -> (SocketAddr, JoinHandle<Result<(), ElectrumServerError>>) {
     let config = test_config();
-    let (ready_tx, ready_rx) = oneshot::channel();
+    let (ready_tx, mut ready_rx) = mpsc::unbounded_channel();
     let monitoring_event_sender = create_monitoring_event_channel();
     let server = tokio::spawn(async move {
         run_server(
@@ -146,28 +152,8 @@ pub(crate) async fn start_test_server(
         )
         .await
     });
-    let address = ready_rx.await.unwrap();
+    let address = listening_on(&mut ready_rx).await;
     (address, server)
-}
-
-/// Connect to `address`, retrying until a server is listening there.
-/// Panics after `READ_TIMEOUT`.
-pub(crate) async fn connect_with_retry(address: SocketAddr) -> TestClient {
-    timeout(READ_TIMEOUT, async {
-        let mut stream = TcpStream::connect(address).await;
-        while stream.is_err() {
-            tokio::time::sleep(CONNECT_RETRY_DELAY).await;
-            stream = TcpStream::connect(address).await;
-        }
-        stream
-    })
-    .await
-    .expect("timed out waiting for the Electrum server to listen")
-    .map(|stream| {
-        let (reader, writer) = stream.into_split();
-        TestClient::new(reader, writer)
-    })
-    .expect("Electrum server connection failed")
 }
 
 /// Run `handle_connection` on one end of an in-memory duplex stream and

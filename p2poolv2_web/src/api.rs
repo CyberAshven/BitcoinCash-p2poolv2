@@ -10,6 +10,43 @@
 use crate::format::{fmt_bp, url_component};
 use base64::Engine;
 use serde::{Deserialize, de::DeserializeOwned};
+use std::collections::HashSet;
+
+/// The largest batch of share hashes `/found_block_shares` accepts in one
+/// query.
+const FOUND_BLOCK_SHARE_BATCH: usize = 100;
+
+/// A failed request: the node's HTTP status when it answered with an error
+/// status, whether the body was a JSON API error, and the message to show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RequestError {
+    /// The node's HTTP status, or `None` when the request failed or its body
+    /// was not the endpoint's JSON.
+    pub status: Option<u16>,
+    /// True when the error body decoded as the node's JSON `{"error": ...}`.
+    pub api_error: bool,
+    /// The message to show, as the node's own pages would word it.
+    pub message: String,
+}
+
+impl RequestError {
+    /// Build a failed request from an HTTP error response.
+    pub fn from_http_error(status: u16, body: &str, path: &str) -> Self {
+        let api_error = serde_json::from_str::<ErrorBody>(body).is_ok();
+        Self {
+            status: Some(status),
+            api_error,
+            message: error_message(status, body, path),
+        }
+    }
+
+    /// True when the node itself answered 404 with a JSON API error,
+    /// distinguishing a missing record from an older node that does not
+    /// serve the route at all.
+    pub fn is_not_found(&self) -> bool {
+        self.status == Some(404) && self.api_error
+    }
+}
 
 /// Where the API is and how to authenticate to it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,17 +90,74 @@ impl Connection {
     /// GET `path` (with query) and decode the JSON body. An error is the
     /// message to show, as the node's own pages would word it.
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+        self.get_checked(path).await.map_err(|error| error.message)
+    }
+
+    /// GET `path` and decode the JSON body, keeping the node's HTTP status
+    /// on an error answer so a caller can tell a missing record (404) from
+    /// a failed request.
+    pub async fn get_checked<T: DeserializeOwned>(&self, path: &str) -> Result<T, RequestError> {
         let mut request = gloo_net::http::Request::get(&format!("{}{path}", self.base));
         request = request.header("X-Requested-With", "XMLHttpRequest");
         if let Some(token) = self.credentials() {
             request = request.header("Authorization", &format!("Basic {token}"));
         }
-        let response = request.send().await.map_err(|error| error.to_string())?;
-        let body = response.text().await.map_err(|error| error.to_string())?;
+        let response = request.send().await.map_err(|error| RequestError {
+            status: None,
+            api_error: false,
+            message: error.to_string(),
+        })?;
+        let body = response.text().await.map_err(|error| RequestError {
+            status: None,
+            api_error: false,
+            message: error.to_string(),
+        })?;
         if !response.ok() {
-            return Err(error_message(response.status(), &body, path));
+            return Err(RequestError::from_http_error(
+                response.status(),
+                &body,
+                path,
+            ));
         }
-        decode(&body, path)
+        decode(&body, path).map_err(|message| RequestError {
+            status: None,
+            api_error: false,
+            message,
+        })
+    }
+
+    /// The subset of `hashes` whose shares carry a BCH block the node
+    /// accepted, asked in batches of the largest query the node accepts.
+    pub async fn found_block_shares(&self, hashes: &[String]) -> Result<HashSet<String>, String> {
+        let mut accepted = HashSet::new();
+        for batch in hashes.chunks(FOUND_BLOCK_SHARE_BATCH) {
+            let path = format!(
+                "/found_block_shares?hashes={}",
+                batch
+                    .iter()
+                    .map(|hash| url_component(hash))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            let found: Vec<String> = self.get(&path).await?;
+            accepted.extend(found);
+        }
+        Ok(accepted)
+    }
+
+    /// GET `path` and decode the JSON body, keeping the node's 404 and 503
+    /// answers (a resource the node does not have or has not loaded yet) as
+    /// `Ok(Err(message))`, so the caller can show its empty state. Every
+    /// other failure stays `Err(message)`.
+    pub async fn get_soft<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<Result<T, String>, String> {
+        match self.get_checked(path).await {
+            Ok(value) => Ok(Ok(value)),
+            Err(error) if matches!(error.status, Some(404 | 503)) => Ok(Err(error.message)),
+            Err(error) => Err(error.message),
+        }
     }
 
     /// True when the node still answers 401 on `path` with these credentials:
@@ -243,6 +337,59 @@ pub struct Hashrate {
     pub history: Vec<HashratePoint>,
 }
 
+/// `/kpi`: the overview's KPI tiles as fixed-size scalars.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Kpi {
+    pub hashrate: HashrateKpi,
+    pub miners: MinersKpi,
+    pub chain: ChainKpi,
+    pub blocks: BlocksKpi,
+}
+
+/// The hashrate tile values of `/kpi`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HashrateKpi {
+    pub pool_hashrate: Option<f64>,
+    pub local_hashrate: LocalHashrateKpi,
+    pub network_hashrate: Option<f64>,
+    pub share_difficulty: Option<f64>,
+    pub work_since_last_block: Option<f64>,
+    pub network_difficulty: Option<f64>,
+    pub network_difficulty_from_hashrate: Option<f64>,
+    /// Seconds between Bitcoin Cash blocks now.
+    pub block_interval_secs: f64,
+}
+
+/// This node's hashrate and how the browser ages a sampled value.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct LocalHashrateKpi {
+    pub value: Option<f64>,
+    pub sample_time: Option<u64>,
+    pub window_secs: u64,
+}
+
+/// The miner tile values of `/kpi`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MinersKpi {
+    pub miners_online: usize,
+    pub workers_online: usize,
+    pub accepted_shares_total: u64,
+    pub rejected_shares_total: u64,
+}
+
+/// The chain tile value of `/kpi`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ChainKpi {
+    pub tip_height: Option<u32>,
+}
+
+/// The found-block tile values of `/kpi`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct BlocksKpi {
+    pub total: usize,
+    pub last_bitcoin_time: Option<u32>,
+}
+
 /// An uncle a confirmed share includes.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Uncle {
@@ -305,6 +452,63 @@ pub struct FoundBlock {
 pub struct FoundBlockEffort {
     pub work: f64,
     pub network_difficulty: Option<f64>,
+}
+
+/// `/found_blocks/summary`: one page of `blocks` plus the averages and
+/// optional window aggregates the dashboards show.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FoundBlockSummary {
+    /// Accepted found blocks in all, not just the page.
+    pub total: usize,
+    /// The requested page of rows, newest first.
+    #[serde(default)]
+    pub blocks: Vec<FoundBlock>,
+    pub effort_averages: FoundBlockEffortAverages,
+    /// Only present when the request named a window.
+    #[serde(default)]
+    pub window: Option<FoundBlockSummaryWindow>,
+}
+
+/// The effort averages over the newest 10, 50 and 100 finds and over every
+/// find.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FoundBlockEffortAverages {
+    #[serde(default)]
+    pub newest_10: Option<f64>,
+    #[serde(default)]
+    pub newest_50: Option<f64>,
+    #[serde(default)]
+    pub newest_100: Option<f64>,
+    #[serde(default)]
+    pub all: Option<f64>,
+}
+
+/// The window aggregates of a found-block summary.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FoundBlockSummaryWindow {
+    pub seconds: u64,
+    /// Compact points of accepted blocks inside the window.
+    #[serde(default)]
+    pub chart_blocks: Vec<FoundBlockChartPoint>,
+    /// Exact coinbase tag counts inside the window, newest find first.
+    #[serde(default)]
+    pub tag_counts: Vec<FoundBlockTagCount>,
+}
+
+/// One compact point of a summary window, the fields the chart diamonds
+/// draw.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FoundBlockChartPoint {
+    pub bitcoin_height: u64,
+    pub bitcoin_time: u64,
+}
+
+/// One exact coinbase tag's count of accepted blocks in a summary window.
+/// `tag` is `None` for finds whose share coinbase carries no tag.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FoundBlockTagCount {
+    pub tag: Option<String>,
+    pub count: u64,
 }
 
 /// `/out_of_band/mined`: what the pool earned with transactions that nodes
@@ -421,6 +625,61 @@ pub struct MinerShare {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Window {
     pub share_count: usize,
+}
+
+/// The PPLNS window summary `/payouts` carries. Only the share count is
+/// read, for the footer; the heights and weight are ignored.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct WindowSummary {
+    #[serde(default)]
+    pub share_count: Option<usize>,
+}
+
+/// One payout address the current PPLNS window credits, from `/payouts`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PayoutRow {
+    /// The payout address, rendered for this node's chain.
+    pub address: String,
+    /// The payee's fraction of the window's weight, after each share's own
+    /// donation and fee cuts on Bitcoin Cash.
+    #[serde(default)]
+    pub payout_fraction: Option<f64>,
+    /// Bitcoin Cash: the payout level `k` of the payee's newest credited
+    /// entry in the window. `None` on Bitcoin and for a donation or fee
+    /// recipient, which is never drawn.
+    #[serde(default)]
+    pub payout_level: Option<u8>,
+    /// The smallest payment at `payout_level`, `546 * 2^k` satoshis.
+    #[serde(default)]
+    pub payout_level_satoshis: Option<u64>,
+    /// Expected payout in satoshis if a block were found now: the fraction
+    /// of the template's coinbase value. `None` without a template.
+    #[serde(default)]
+    pub expected_payout_satoshis: Option<f64>,
+    /// Expected satoshis a month, from the pool's recent block rate. `None`
+    /// without a template or a pool hashrate.
+    #[serde(default)]
+    pub expected_income_a_month: Option<f64>,
+}
+
+/// `/payouts?page=`: every payee the current PPLNS window credits, whether
+/// or not it mines on this node, paged.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Payouts {
+    /// The window as a whole.
+    pub window: WindowSummary,
+    /// The current template's coinbase value in satoshis, or null without a
+    /// template.
+    #[serde(default)]
+    pub coinbase_value: Option<u64>,
+    /// Payees the window credits, on every page.
+    pub total: usize,
+    /// The page returned, counted from 1.
+    pub page: usize,
+    /// Pages there are.
+    pub pages: usize,
+    /// This page's payees by weight, most first.
+    pub payees: Vec<PayoutRow>,
 }
 
 /// `/miner?address=`.
@@ -823,6 +1082,102 @@ mod tests {
     }
 
     #[test]
+    fn test_kpi_parses_the_tile_scalars() {
+        let body = r#"{"hashrate":{"pool_hashrate":1.0,"local_hashrate":
+            {"value":2.0,"sample_time":1700000000,"window_secs":600},
+            "network_hashrate":3.0,"share_difficulty":4.0,
+            "work_since_last_block":5.0,"network_difficulty":6.0,
+            "network_difficulty_from_hashrate":7.0,
+            "block_interval_secs":600.0},
+            "miners":{"miners_online":1,"workers_online":2,
+            "accepted_shares_total":3,"rejected_shares_total":4},
+            "chain":{"tip_height":5},
+            "blocks":{"total":6,"last_bitcoin_time":1700000000}}"#;
+        let kpi: Kpi = serde_json::from_str(body).unwrap();
+        assert_eq!(kpi.hashrate.pool_hashrate, Some(1.0));
+        assert_eq!(kpi.hashrate.local_hashrate.value, Some(2.0));
+        assert_eq!(kpi.hashrate.local_hashrate.sample_time, Some(1_700_000_000));
+        assert_eq!(kpi.hashrate.local_hashrate.window_secs, 600);
+        assert_eq!(kpi.hashrate.network_hashrate, Some(3.0));
+        assert_eq!(kpi.hashrate.share_difficulty, Some(4.0));
+        assert_eq!(kpi.hashrate.work_since_last_block, Some(5.0));
+        assert_eq!(kpi.hashrate.network_difficulty, Some(6.0));
+        assert_eq!(kpi.hashrate.network_difficulty_from_hashrate, Some(7.0));
+        assert_eq!(kpi.hashrate.block_interval_secs, 600.0);
+        assert_eq!(kpi.miners.miners_online, 1);
+        assert_eq!(kpi.miners.workers_online, 2);
+        assert_eq!(kpi.miners.accepted_shares_total, 3);
+        assert_eq!(kpi.miners.rejected_shares_total, 4);
+        assert_eq!(kpi.chain.tip_height, Some(5));
+        assert_eq!(kpi.blocks.total, 6);
+        assert_eq!(kpi.blocks.last_bitcoin_time, Some(1_700_000_000));
+    }
+
+    #[test]
+    fn test_payouts_parses_its_payees_and_template() {
+        let body = r#"{"anchor":"aa","anchor_height":30,
+            "window":{"newest_height":30,"oldest_height":1,"share_count":30,"weight":"1000"},
+            "coinbase_value":312500000,"total":2,"page":1,"pages":1,"page_size":25,
+            "payees":[
+                {"address":"bchtest:qminer","weight":"600","payout_fraction":0.6,
+                 "payout_level":5,"payout_level_satoshis":17472,
+                 "expected_payout_satoshis":187500000.0,"expected_income_a_month":1000000.0},
+                {"address":"bchtest:qdonate","weight":"400","payout_fraction":0.4,
+                 "payout_level":null,"payout_level_satoshis":null,
+                 "expected_payout_satoshis":125000000.0,"expected_income_a_month":null}
+            ]}"#;
+        let payouts: Payouts = decode(body, "/payouts").unwrap();
+        assert_eq!(payouts.window.share_count, Some(30));
+        assert_eq!(payouts.coinbase_value, Some(312_500_000));
+        assert_eq!(payouts.total, 2);
+        assert_eq!(payouts.page, 1);
+        assert_eq!(payouts.pages, 1);
+        assert_eq!(payouts.payees.len(), 2);
+        assert_eq!(payouts.payees[0].address, "bchtest:qminer");
+        assert_eq!(payouts.payees[0].payout_fraction, Some(0.6));
+        assert_eq!(payouts.payees[0].payout_level, Some(5));
+        assert_eq!(payouts.payees[0].payout_level_satoshis, Some(17_472));
+        assert_eq!(
+            payouts.payees[0].expected_payout_satoshis,
+            Some(187_500_000.0)
+        );
+        assert_eq!(payouts.payees[0].expected_income_a_month, Some(1_000_000.0));
+        assert_eq!(payouts.payees[1].payout_level, None);
+        assert_eq!(payouts.payees[1].expected_income_a_month, None);
+    }
+
+    #[test]
+    fn test_payouts_without_a_template_leaves_expected_payouts_absent() {
+        let body = r#"{"window":{"share_count":30},"coinbase_value":null,
+            "total":1,"page":1,"pages":1,
+            "payees":[{"address":"bchtest:qminer","weight":"600",
+            "payout_fraction":0.6,"payout_level":5,"payout_level_satoshis":17472,
+            "expected_payout_satoshis":null,"expected_income_a_month":null}]}"#;
+        let payouts: Payouts = decode(body, "/payouts").unwrap();
+        assert_eq!(payouts.coinbase_value, None);
+        assert_eq!(payouts.payees[0].payout_fraction, Some(0.6));
+        assert_eq!(payouts.payees[0].payout_level, Some(5));
+        assert_eq!(payouts.payees[0].expected_payout_satoshis, None);
+        assert_eq!(payouts.payees[0].expected_income_a_month, None);
+    }
+
+    #[test]
+    fn test_payouts_older_node_leaves_optional_fields_absent() {
+        // A node that predates the template and per-row columns still
+        // answers the WASM app.
+        let body = r#"{"window":{},"total":1,"page":1,"pages":1,
+            "payees":[{"address":"bchtest:qminer"}]}"#;
+        let payouts: Payouts = decode(body, "/payouts").unwrap();
+        assert_eq!(payouts.window.share_count, None);
+        assert_eq!(payouts.coinbase_value, None);
+        assert_eq!(payouts.payees[0].payout_fraction, None);
+        assert_eq!(payouts.payees[0].payout_level, None);
+        assert_eq!(payouts.payees[0].payout_level_satoshis, None);
+        assert_eq!(payouts.payees[0].expected_payout_satoshis, None);
+        assert_eq!(payouts.payees[0].expected_income_a_month, None);
+    }
+
+    #[test]
     fn test_found_block_parses_its_kept_effort() {
         let body = r#"{"bitcoin_height":100,"bitcoin_blockhash":"aa",
             "share_blockhash":"bb","bitcoin_time":1700000000,
@@ -836,6 +1191,60 @@ mod tests {
                 network_difficulty: Some(600_000.0),
             })
         );
+    }
+
+    #[test]
+    fn test_found_block_summary_parses_its_window_and_averages() {
+        let body = r#"{"total":7,
+            "blocks":[{"bitcoin_height":100,"bitcoin_blockhash":"aa",
+              "share_blockhash":"bb","bitcoin_time":1700000000,
+              "miner_bitcoin_address":"miner","effort":null,"coinbase_tag":null}],
+            "effort_averages":{"newest_10":1.25,"newest_50":null,
+              "newest_100":0.91,"all":0.93},
+            "window":{"seconds":3600,
+              "chart_blocks":[{"bitcoin_height":100,"bitcoin_time":1700000000}],
+              "tag_counts":[{"tag":"P2Poolv2","count":2},{"tag":null,"count":1}]}}"#;
+        let summary: FoundBlockSummary = serde_json::from_str(body).unwrap();
+        assert_eq!(summary.total, 7);
+        assert_eq!(summary.blocks.len(), 1);
+        assert_eq!(summary.effort_averages.newest_10, Some(1.25));
+        assert_eq!(summary.effort_averages.newest_50, None);
+        assert_eq!(summary.effort_averages.newest_100, Some(0.91));
+        assert_eq!(summary.effort_averages.all, Some(0.93));
+        let window = summary.window.unwrap();
+        assert_eq!(window.seconds, 3_600);
+        assert_eq!(
+            window.chart_blocks,
+            vec![FoundBlockChartPoint {
+                bitcoin_height: 100,
+                bitcoin_time: 1_700_000_000,
+            }]
+        );
+        assert_eq!(
+            window.tag_counts,
+            vec![
+                FoundBlockTagCount {
+                    tag: Some("P2Poolv2".to_string()),
+                    count: 2,
+                },
+                FoundBlockTagCount {
+                    tag: None,
+                    count: 1
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_found_block_summary_parses_without_a_window() {
+        let body = r#"{"total":0,"blocks":[],
+            "effort_averages":{"newest_10":null,"newest_50":null,
+              "newest_100":null,"all":null}}"#;
+        let summary: FoundBlockSummary = serde_json::from_str(body).unwrap();
+        assert_eq!(summary.total, 0);
+        assert!(summary.blocks.is_empty());
+        assert_eq!(summary.effort_averages.all, None);
+        assert_eq!(summary.window, None);
     }
 
     #[test]
@@ -916,5 +1325,25 @@ mod tests {
             "weak_shares":[]}"#;
         let share: ShareDetail = serde_json::from_str(body).unwrap();
         assert_eq!(share.coinbase_tag, None);
+    }
+
+    #[test]
+    fn test_request_error_distinguishes_api_not_found_from_unserved_route() {
+        let missing = RequestError::from_http_error(
+            404,
+            r#"{"error":"Found block not found"}"#,
+            "/found_block?hash=aa",
+        );
+        assert!(missing.is_not_found());
+        assert_eq!(missing.message, "Found block not found");
+
+        let unserved = RequestError::from_http_error(404, "", "/found_block?hash=aa");
+        assert!(!unserved.is_not_found());
+        assert!(unserved.message.contains("is not served by this node"));
+
+        let server_error =
+            RequestError::from_http_error(500, r#"{"error":"boom"}"#, "/found_block?hash=aa");
+        assert!(!server_error.is_not_found());
+        assert_eq!(server_error.message, "boom");
     }
 }

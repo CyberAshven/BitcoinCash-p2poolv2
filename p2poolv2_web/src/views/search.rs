@@ -21,16 +21,14 @@ async fn resolve_hash(connection: &Connection, hash: &str) -> Result<Route, Stri
     if connection.get::<Vec<ShareDetail>>(&path).await.is_ok() {
         return Ok(Route::Share(hash.to_string()));
     }
-    let blocks = connection.get::<Vec<FoundBlock>>("/found_blocks").await?;
-    if blocks
-        .iter()
-        .any(|block| block.bitcoin_blockhash.eq_ignore_ascii_case(hash))
-    {
-        return Ok(Route::Block(hash.to_string()));
+    let path = format!("/found_block?hash={}", url_component(hash));
+    match connection.get_checked::<FoundBlock>(&path).await {
+        Ok(_) => Ok(Route::Block(hash.to_string())),
+        Err(error) if error.is_not_found() => Err(format!(
+            "No share and no block found by the pool has hash {hash}."
+        )),
+        Err(error) => Err(error.message),
     }
-    Err(format!(
-        "No share and no block found by the pool has hash {hash}."
-    ))
 }
 
 #[component]

@@ -892,6 +892,47 @@ fn the_blocks_donut_centres_whether_or_not_the_nest_ring_draws() {
 }
 
 #[test]
+fn the_chart_empty_note_holds_the_svg_figure_height() {
+    let css = without_comments(&read(&assets_dir().join("pages.css")));
+    assert!(
+        css.contains(
+            ".chart-wrap p.empty {\n  color: var(--pico-muted-color);\n  \
+             text-align: center;\n  display: grid;\n  place-items: center;\n  \
+             aspect-ratio: 3 / 1;\n  padding: 0 1rem;\n  font-size: 0.85rem;\n  \
+             margin: 0;\n}"
+        ),
+        "pages.css must give an empty chart note the SVG figure's 3:1 height, \
+         so collecting and hidden-series states keep the card size"
+    );
+}
+
+#[test]
+fn the_blocks_note_holds_its_height_before_data_arrives() {
+    let css = without_comments(&read(&assets_dir().join("pages.css")));
+    assert!(
+        css.contains(".donut-note:empty {\n  height: 40px;\n  padding-top: 0;\n}"),
+        "pages.css must reserve the Blocks method note's 40px while it is empty, \
+         so the collecting state matches the other tabs' card height"
+    );
+    assert!(
+        css.contains("  min-height: 40px;\n  box-sizing: border-box;\n  display: flex;\n  align-items: flex-end;"),
+        "pages.css must hold the Blocks method note at 40px for one or two lines, \
+         so the chart card keeps its height, and let it grow on a phone instead \
+         of cutting the text off"
+    );
+}
+
+#[test]
+fn the_empty_toggle_row_holds_the_series_chip_height() {
+    let css = without_comments(&read(&assets_dir().join("pages.css")));
+    assert!(
+        css.contains("box-sizing: border-box;\n  min-height: calc(1.348rem + 2px);"),
+        "pages.css must hold the empty Blocks toggle row to the chip row's height, \
+         so switching to the Blocks tab never shrinks the chart card"
+    );
+}
+
+#[test]
 fn every_class_the_pages_render_has_a_selector() {
     let used = class_attribute_names(&every_page());
     assert!(used.contains("kpi-card") && used.contains("grid-row") && used.contains("line"));

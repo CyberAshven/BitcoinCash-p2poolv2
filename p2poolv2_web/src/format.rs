@@ -15,15 +15,6 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/// Hashes a difficulty-1 share takes on average.
-pub const HASHES_PER_DIFFICULTY: f64 = 4_294_967_296.0;
-
-/// Seconds between Bitcoin Cash blocks the network difficulty targets when
-/// the node does not say: ten minutes. A node sends its own,
-/// `block_interval_secs`, which is 60 after a network's switch to
-/// one-minute blocks (CHIP-2025-03).
-pub const BLOCK_INTERVAL_SECONDS: f64 = 600.0;
-
 /// Shown where a value is not known.
 pub const UNKNOWN: &str = "\u{2014}";
 
@@ -231,6 +222,32 @@ pub fn optional(value: Option<f64>, format: fn(f64) -> String) -> String {
     value.map(format).unwrap_or_else(|| UNKNOWN.to_string())
 }
 
+/// Satoshis as BCH, to four decimals, e.g. `3.1250`. Used by the Payouts
+/// card and page for expected payouts and the window's coinbase total;
+/// four places read as a payout and keep the columns narrow. A smaller
+/// amount than the last place prints `<0.0001`, because `0.0000` would read
+/// as nothing.
+pub fn fmt_bch(sats: f64) -> String {
+    if sats > 0.0 && sats < 10_000.0 {
+        return "<0.0001".to_string();
+    }
+    format!("{:.4}", sats / 100_000_000.0)
+}
+
+/// An output's share of the coinbase total, as the Payouts table's percent.
+/// Two decimals with a floor: a payout under one hundredth of a percent
+/// would print `0.00%` and read as nothing, so it prints `<0.01%` instead.
+pub fn fmt_share(fraction: f64) -> String {
+    let share = fraction * 100.0;
+    if share == 0.0 {
+        return "0%".to_string();
+    }
+    if share < 0.01 {
+        return "<0.01%".to_string();
+    }
+    format!("{share:.2}%")
+}
+
 /// A fraction as a percentage with two decimals.
 pub fn percent(fraction: f64) -> String {
     format!("{:.2}%", fraction * 100.0)
@@ -320,13 +337,6 @@ pub fn weak_difficulty(bits: &str) -> String {
     optional(difficulty, fmt_difficulty)
 }
 
-/// Block difficulty implied by a network hashrate, for blocks
-/// `interval_seconds` apart: the inverse of how the node estimates the
-/// hashrate from the difficulty.
-pub fn difficulty_from_network_hashrate(hashes_per_second: f64, interval_seconds: f64) -> f64 {
-    hashes_per_second * interval_seconds / HASHES_PER_DIFFICULTY
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,6 +382,27 @@ mod tests {
         assert_eq!(fmt_bp(50), "0.5%");
         assert_eq!(fmt_bp(125), "1.25%");
         assert_eq!(fmt_bp(150), "1.5%");
+    }
+
+    #[test]
+    fn test_payout_amounts_print_as_bch_to_four_decimals() {
+        assert_eq!(fmt_bch(0.0), "0.0000");
+        assert_eq!(fmt_bch(0.4), "<0.0001");
+        assert_eq!(fmt_bch(1.0), "<0.0001");
+        assert_eq!(fmt_bch(9_999.0), "<0.0001");
+        assert_eq!(fmt_bch(10_000.0), "0.0001");
+        assert_eq!(fmt_bch(125_000_000.0), "1.2500");
+        assert_eq!(fmt_bch(312_500_000.0), "3.1250");
+    }
+
+    #[test]
+    fn test_payout_shares_print_as_percents_with_a_floor() {
+        assert_eq!(fmt_share(0.0), "0%");
+        assert_eq!(fmt_share(0.000_01), "<0.01%");
+        assert_eq!(fmt_share(0.001), "0.10%");
+        assert_eq!(fmt_share(0.123_4), "12.34%");
+        assert_eq!(fmt_share(0.5), "50.00%");
+        assert_eq!(fmt_share(1.0), "100.00%");
     }
 
     #[test]
@@ -469,17 +500,5 @@ mod tests {
         assert_eq!(weak_difficulty("0x1c0448d7"), "59.7");
         assert_eq!(weak_difficulty("1d00ffff"), "1.00");
         assert_eq!(weak_difficulty("not hex"), UNKNOWN);
-    }
-
-    #[test]
-    fn test_network_difficulty_inverts_the_hashrate_estimate() {
-        let hashrate = 2.0 * HASHES_PER_DIFFICULTY / BLOCK_INTERVAL_SECONDS;
-        assert!(
-            (difficulty_from_network_hashrate(hashrate, BLOCK_INTERVAL_SECONDS) - 2.0).abs()
-                < 1e-12
-        );
-        // One-minute blocks: the same hashrate meets a tenth of the
-        // difficulty.
-        assert!((difficulty_from_network_hashrate(hashrate, 60.0) - 0.2).abs() < 1e-12);
     }
 }
