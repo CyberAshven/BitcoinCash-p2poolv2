@@ -414,8 +414,8 @@ says what can:
 - **A signature, for a miner.** Their shares belong to a share address, which
   is a receiving address of their own wallet
   ([address format](../architecture/address-format.md)). No wallet signs a
-  note, but wallets sign a line of text, so the page gives them one: `P2Pool
-  <network>: my shares vouch for <id> until block <height>`. The node reads the
+  note, but wallets sign a line of text, so the page gives them one: `P2Pool BCH
+  <network> (<genesis_tag>): my shares vouch for <id> until block <height>`. The node reads the
   key from the signature. From there it is a peer's swap request: the key needs
   work in the last week and something left of its allowance, and a lost race
   uses that up at this node.
@@ -424,8 +424,9 @@ says what can:
 - **An envelope, for anyone.** Its commit is in the newest block and names the
   transaction.
 
-- **One signature buys one look.** It names the transaction, the network and
-  the last block, so a copy of it is good for nothing else. After a look that
+- **One signature buys one look.** It names the transaction, the base chain,
+  the network, the genesis tag and the last block, so a copy of it is good for
+  nothing else. After a look that
   came to nothing, a line for a later block buys another. The line gives no
   fee, so it can claim nothing false, and costs the key one of its allowance
   and never a week.
@@ -1115,3 +1116,4 @@ speak in money.
 | 28 Dec 2026 | Relayer key | The relayer key is a node-owned 32-byte secret key file (`relayer_key_path`, mode 600), made on the first opt-in and logged with its share address. The node never reads a wallet key export for it. It is a dedicated hot key for announcing for others, never a wallet or payout key |
 | 25 Dec 2026 | Build, PR #297 | After the last review, so that no block is lost over a held transaction: each transaction of a package is listed with its own fee, since a job that the coinbase does not fit gives up its cheapest ones; a template leaves room for the pool's coinbase, and no held transaction pays for what that pushes out; on a Template Provider's template one that went over the SigChecks left is checked each time; one whose coin a reorg put back into the mempool waits for the block that holds it again; after a new block the plain template goes out before the node is asked anything |
 | 25 Dec 2026 | Build, PR #297 | From the check of those changes: a transaction that the node cannot check in 10 seconds is refused, where it was checked again with each template and held up the node and the others every time; a node that gives no answer is left alone for three times as long; clean jobs are always on the newest block, and go out before the node is asked anything; a package's jobs stay only once all of it is public; transactions that lost a coin take no room from those that wait; a payment's proof goes out however the node learned of the payment; and one that spends a coin of another held one waits when a reorg undoes that one's block |
+| 30 Dec 2026 | Build, part of #175 | The line a wallet signs names the base chain and the first eight characters of the genesis share hash: `P2Pool BCH chipnet (<genesis tag>): ...`. A share key is a key of the normal wallet, so the same one can own shares on two pools of one network, and a line that names only the network held on both. P2P message version 3: a version 2 node takes the new signatures for bad ones and stops listening for a day, so the two trade nothing out of band and keep peering for shares |

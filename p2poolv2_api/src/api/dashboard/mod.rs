@@ -981,7 +981,19 @@ async fn share(State(dashboard): State<Arc<DashboardState>>, Path(hash): Path<St
     }
 }
 
-async fn help(State(dashboard): State<Arc<DashboardState>>, headers: HeaderMap) -> Response {
+#[derive(Debug, Default, Deserialize)]
+struct HelpQuery {
+    #[serde(default)]
+    payout: Option<String>,
+    #[serde(default)]
+    worker: Option<String>,
+}
+
+async fn help(
+    State(dashboard): State<Arc<DashboardState>>,
+    Query(query): Query<HelpQuery>,
+    headers: HeaderMap,
+) -> Response {
     let state = &dashboard.app;
     let now = unix_now();
     let share_to_copy = read_store(state, move |state| {
@@ -996,10 +1008,38 @@ async fn help(State(dashboard): State<Arc<DashboardState>>, headers: HeaderMap) 
     .await
     .ok()
     .flatten();
-    html(pages::help(
+    let payout_input = query.payout.as_deref().map(str::trim).unwrap_or("");
+    let worker_input = query.worker.as_deref().map(str::trim).unwrap_or("");
+    let builder = state.app_config.cash_network.map(|share_network| {
+        let result = if payout_input.is_empty() {
+            None
+        } else {
+            Some(
+                crate::api::endpoints::share_address::build_share_address_response(
+                    share_network,
+                    payout_input,
+                    query.worker.as_deref(),
+                )
+                .map_err(|error| match error {
+                    ApiError::BadRequest(message)
+                    | ApiError::Forbidden(message)
+                    | ApiError::ServiceUnavailable(message)
+                    | ApiError::ServerError(message)
+                    | ApiError::NotFound(message) => message,
+                }),
+            )
+        };
+        pages::ShareAddressBuilderView {
+            payout: payout_input.to_string(),
+            worker: worker_input.to_string(),
+            result,
+        }
+    });
+    html(pages::help_with_builder(
         &site(state),
         &request_host(&headers),
         share_to_copy.as_ref(),
+        builder.as_ref(),
     ))
 }
 

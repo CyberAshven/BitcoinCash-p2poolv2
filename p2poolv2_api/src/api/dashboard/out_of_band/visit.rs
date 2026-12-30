@@ -70,6 +70,8 @@ struct Visit {
 /// What this node asks of its visitors.
 pub(crate) struct Terms {
     pub(crate) network: BitcoinCashNetwork,
+    /// Genesis share hash of this node's share chain.
+    pub(crate) genesis: bitcoin::BlockHash,
     /// The height of the next block.
     pub(crate) next_height: u32,
     /// What a transaction must pay in it.
@@ -291,9 +293,12 @@ impl Visit {
 /// What this node asks of its visitors; `None` while it has no template, or no
 /// time to say.
 pub(super) async fn terms(state: &AppState) -> Option<Terms> {
-    let notes = soon(state.out_of_band.as_ref()?.notes.status()).await?;
+    let notes_handle = &state.out_of_band.as_ref()?.notes;
+    let genesis = notes_handle.genesis();
+    let notes = soon(notes_handle.status()).await?;
     Some(Terms {
         network: BitcoinCashNetwork::from_share_network(state.app_config.cash_network?),
+        genesis,
         next_height: notes.next_height,
         bar: notes.pool_bar?,
         has_peers: notes.peers > 0,

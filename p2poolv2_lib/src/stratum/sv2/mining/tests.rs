@@ -2833,6 +2833,99 @@ async fn a_bitcoin_cash_channel_with_a_taproot_share_address_is_refused() {
 }
 
 #[tokio::test]
+async fn a_bitcoin_cash_channel_accepts_p2p_self_for_p2pkh_and_rejects_p2sh() {
+    use crate::address::bch_share::{CashAddrType, encode_cashaddr};
+
+    let (emissions_tx, _emissions_rx) = mpsc::channel(10);
+    let stats_dir = tempfile::tempdir().unwrap();
+    let metrics_handle = metrics::start_metrics(stats_dir.path().to_str().unwrap().to_string())
+        .await
+        .unwrap();
+    let (chain_store_handle, _store_dir) = setup_test_chain_store_handle(true).await;
+    let ctx = StratumContext {
+        found_block_submitter: FoundBlockSubmitter::single_attempt(),
+        tracker_handle: start_tracker_actor(),
+        bitcoindrpc_client: BitcoindRpcClient::new("http://127.0.0.1:1", "user", "pass").unwrap(),
+        start_difficulty: 1,
+        minimum_difficulty: 1,
+        maximum_difficulty: None,
+        ignore_difficulty: true,
+        validate_addresses: true,
+        emissions_tx,
+        pplns_shares_tx: mpsc::channel(10).0,
+        network: Network::Regtest,
+        metrics: metrics_handle,
+        chain_store_handle,
+        mode: PoolMode::P2poolv2,
+        miner_address: None,
+        share_chain: Chain::BitcoinCash,
+        bch_share_network: Some(BchShareNetwork::Regtest),
+        cash_share: None,
+        template_refresh_tx: None,
+        merge_mining_logs: None,
+        weak_share_tx: None,
+    };
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let key_hash = [0x42; 20];
+    let p2pkh = encode_cashaddr("bchreg", CashAddrType::PayToPublicKeyHash, &key_hash);
+    let ok_identity = format!("{p2pkh}.rig1,p2p=SELF");
+    let mut open_ok = payload(
+        &encode_message(
+            OpenStandardMiningChannel {
+                request_id: 1,
+                user_identity: ok_identity.as_str().try_into().unwrap(),
+                nominal_hash_rate: 1.0,
+                max_target: U256::new(&[0xff; 32]).unwrap(),
+            },
+            MESSAGE_TYPE_OPEN_STANDARD_MINING_CHANNEL,
+        )
+        .unwrap(),
+    );
+    let opened = channels
+        .handle(
+            MESSAGE_TYPE_OPEN_STANDARD_MINING_CHANNEL,
+            &mut open_ok,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        frame_type(&opened[0]),
+        MESSAGE_TYPE_OPEN_STANDARD_MINING_CHANNEL_SUCCESS
+    );
+    assert_eq!(
+        channels.channels[&1].session.share_owner,
+        Some(ShareOwner::CashP2pkh(key_hash))
+    );
+
+    let p2sh = encode_cashaddr("bchreg", CashAddrType::PayToScriptHash, &[0x55; 20]);
+    let bad_identity = format!("{p2sh}.rig1,p2p=self");
+    let mut open_bad = payload(
+        &encode_message(
+            OpenStandardMiningChannel {
+                request_id: 2,
+                user_identity: bad_identity.as_str().try_into().unwrap(),
+                nominal_hash_rate: 1.0,
+                max_target: U256::new(&[0xff; 32]).unwrap(),
+            },
+            MESSAGE_TYPE_OPEN_STANDARD_MINING_CHANNEL,
+        )
+        .unwrap(),
+    );
+    let refused = channels
+        .handle(
+            MESSAGE_TYPE_OPEN_STANDARD_MINING_CHANNEL,
+            &mut open_bad,
+            None,
+        )
+        .await
+        .unwrap();
+    let mut refused_payload = payload(&refused[0]);
+    let refusal = OpenMiningChannelError::from_bytes(&mut refused_payload).unwrap();
+    assert_eq!(refusal.error_code.as_utf8_or_hex(), "invalid-share-address");
+}
+
+#[tokio::test]
 async fn update_channel_answers_with_a_target_capped_by_the_new_maximum() {
     let (emissions_tx, _emissions_rx) = mpsc::channel(10);
     let stats_dir = tempfile::tempdir().unwrap();

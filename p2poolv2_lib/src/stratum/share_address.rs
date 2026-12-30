@@ -8,8 +8,10 @@
 
 use crate::address::{Address as P2PoolAddress, AddressError};
 use crate::config::PoolMode;
+use crate::shares::bch_script::p2pkh_hash;
 use crate::stratum::parse_password::extract_string_value;
 use p2poolv2_wallet::bch_share::{self, BchShareNetwork};
+use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
 
 /// Resolve which share chain address owns this miner's shares.
@@ -73,11 +75,14 @@ fn share_address_text(value: &str) -> &str {
 ///
 /// Same conflict rules as [`resolve_share_address`]: a configured hash owns
 /// every share, and a miner who names a different hash is told so.
-/// `password` is the SV1 login options (those after the username, then the
-/// password) or the options of an SV2 `user_identity`.
+/// `p2p=self` (case-insensitive) explicitly reuses a P2PKH `payout` address key
+/// hash; omitting `p2p=` still fails unless the node configures a share
+/// address. `password` is the SV1 login options (those after the username,
+/// then the password) or the options of an SV2 `user_identity`.
 pub(crate) fn resolve_cash_share(
     configured: Option<[u8; 20]>,
     password: Option<&str>,
+    payout: Option<&PayoutAddress>,
     network: BchShareNetwork,
     mode: PoolMode,
 ) -> Result<Option<ShareOwner>, String> {
@@ -88,9 +93,18 @@ pub(crate) fn resolve_cash_share(
         .and_then(|password| extract_string_value(password, "p2p="))
         .map(share_address_text);
     let supplied_hash = supplied.map(|address| {
-        bch_share::parse(address, network)
-            .map(|decoded| decoded.hash)
-            .map_err(|error| error.to_string())
+        if address.eq_ignore_ascii_case("self") {
+            payout
+                .and_then(|payout| p2pkh_hash(payout.as_script().as_bytes()).copied())
+                .ok_or_else(|| {
+                    "p2p=self requires a P2PKH (q...) payout address. Supply an explicit p2p=<share address> instead."
+                        .to_string()
+                })
+        } else {
+            bch_share::parse(address, network)
+                .map(|decoded| decoded.hash)
+                .map_err(|error| error.to_string())
+        }
     });
     match (configured, supplied_hash) {
         (Some(configured_hash), Some(Ok(supplied_hash))) if supplied_hash != configured_hash => {
@@ -108,7 +122,7 @@ pub(crate) fn resolve_cash_share(
             "Could not read the p2p= share address ({error})."
         )),
         (None, None) => Err(
-            "This pool needs a Bitcoin Cash share address. Set the stratum password to p2p=<address>."
+            "This pool needs a Bitcoin Cash share address. Set the stratum password to p2p=<address> (or p2p=self if your payout address is a self-custodied P2PKH q... address)."
                 .to_string(),
         ),
     }
@@ -314,8 +328,16 @@ mod resolve_share_address_tests {
 mod resolve_cash_share_tests {
     use super::resolve_cash_share;
     use crate::config::PoolMode;
+    use bitcoin::hashes::Hash;
+    use bitcoin::{Network, PubkeyHash, ScriptBuf, ScriptHash};
     use p2poolv2_wallet::bch_share::{BchShareAddress, BchShareNetwork};
+    use p2poolv2_wallet::payout_address::PayoutAddress;
     use p2poolv2_wallet::share_owner::ShareOwner;
+
+    fn p2pkh_payout(byte: u8) -> PayoutAddress {
+        let script = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([byte; 20]));
+        PayoutAddress::from_script(&script, Network::Testnet).unwrap()
+    }
 
     #[test]
     fn password_hash_owns_the_share() {
@@ -323,6 +345,7 @@ mod resolve_cash_share_tests {
         let owner = resolve_cash_share(
             None,
             Some(&format!("p2p={text}")),
+            None,
             BchShareNetwork::Chipnet,
             PoolMode::P2poolv2,
         )
@@ -342,6 +365,7 @@ mod resolve_cash_share_tests {
             let owner = resolve_cash_share(
                 None,
                 Some(&options),
+                None,
                 BchShareNetwork::Chipnet,
                 PoolMode::P2poolv2,
             )
@@ -351,10 +375,88 @@ mod resolve_cash_share_tests {
     }
 
     #[test]
+    fn p2p_self_reuses_p2pkh_payout_key_hash() {
+        let payout = p2pkh_payout(0x44);
+        for options in ["p2p=self", "p2p=SELF", "p2p=self.miner1", "p2p=Self,d=100"] {
+            let owner = resolve_cash_share(
+                None,
+                Some(options),
+                Some(&payout),
+                BchShareNetwork::Chipnet,
+                PoolMode::P2poolv2,
+            )
+            .unwrap();
+            assert_eq!(owner, Some(ShareOwner::CashP2pkh([0x44; 20])), "{options}");
+        }
+    }
+
+    #[test]
+    fn p2p_self_rejects_non_p2pkh_payouts() {
+        let p2sh20 = PayoutAddress::from_script(
+            &ScriptBuf::new_p2sh(&ScriptHash::from_byte_array([0x55; 20])),
+            Network::Testnet,
+        )
+        .unwrap();
+        let p2sh32 = PayoutAddress::p2sh32([0x66; 32], Network::Testnet);
+        for payout in [p2sh20, p2sh32] {
+            let reason = resolve_cash_share(
+                None,
+                Some("p2p=self"),
+                Some(&payout),
+                BchShareNetwork::Chipnet,
+                PoolMode::P2poolv2,
+            )
+            .unwrap_err();
+            assert!(reason.contains("p2p=self"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn p2p_self_respects_configured_share_address() {
+        let matching = p2pkh_payout(0x22);
+        let owner = resolve_cash_share(
+            Some([0x22; 20]),
+            Some("p2p=self"),
+            Some(&matching),
+            BchShareNetwork::Chipnet,
+            PoolMode::P2poolv2,
+        )
+        .unwrap();
+        assert_eq!(owner, Some(ShareOwner::CashP2pkh([0x22; 20])));
+
+        let other = p2pkh_payout(0x33);
+        let reason = resolve_cash_share(
+            Some([0x22; 20]),
+            Some("p2p=self"),
+            Some(&other),
+            BchShareNetwork::Chipnet,
+            PoolMode::P2poolv2,
+        )
+        .unwrap_err();
+        assert!(reason.contains("conflicts"), "{reason}");
+    }
+
+    #[test]
+    fn omitting_p2p_is_still_rejected_without_configured_address() {
+        let payout = p2pkh_payout(0x44);
+        let reason = resolve_cash_share(
+            None,
+            None,
+            Some(&payout),
+            BchShareNetwork::Chipnet,
+            PoolMode::P2poolv2,
+        )
+        .unwrap_err();
+        assert!(reason.contains("p2p=<address>"), "{reason}");
+        assert!(reason.contains("p2p=self"), "{reason}");
+    }
+
+    #[test]
     fn payout_cashaddr_is_rejected() {
         let reason = resolve_cash_share(
             None,
             Some("p2p=bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a"),
+            None,
             BchShareNetwork::Mainnet,
             PoolMode::P2poolv2,
         )
@@ -368,6 +470,7 @@ mod resolve_cash_share_tests {
         let reason = resolve_cash_share(
             Some([0x22; 20]),
             Some(&format!("p2p={text}")),
+            None,
             BchShareNetwork::Regtest,
             PoolMode::P2poolv2,
         )

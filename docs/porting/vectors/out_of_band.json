@@ -6,7 +6,7 @@
     "claims.<name>.secret_key": "The signing key, 32 bytes big-endian. A test key: anyone can spend what it holds.",
     "claims.<name>.purpose": "0 for a note, 1 for a request that another miner's node announces the payload.",
     "claims.<name>.id, fee, size, expiry": "The claimed payload id, fee in satoshis, size in bytes and last height.",
-    "claims.<name>.text": "The exact UTF-8 text that is signed: P2Pool <network>: my shares <action> <id>, fee <fee> sat, size <size> bytes, until block <expiry>.",
+    "claims.<name>.text": "The exact UTF-8 text that is signed: P2Pool BCH <network> (<genesis_tag>): my shares <action> <id>, fee <fee> sat, size <size> bytes, until block <expiry>.",
     "claims.<name>.signature": "The signed-message signature, 65 bytes with Bitcoin's header byte, in hex. Any recoverable signature is accepted.",
     "claims.<name>.signature_base64": "The same signature as wallets print it and the API takes it.",
     "claims.<name>.key_hash": "HASH160 of the key the signature recovers: the miner_address of the key's shares.",
@@ -31,12 +31,12 @@
       "fee": 1904695,
       "size": 974144,
       "expiry": 332600,
-      "text": "P2Pool chipnet: my shares vouch for d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e, fee 1904695 sat, size 974144 bytes, until block 332600",
-      "signature": "1f29d3a2d8366f5e07d2a3be7901c9953192679b8305f0c6c48fa59565b06fb113485e99d9fa0b22f7de63b7af81f591235f09f30ae1d04aba2fd919b6c0085501",
-      "signature_base64": "HynTotg2b14H0qO+eQHJlTGSZ5uDBfDGxI+llWWwb7ETSF6Z2foLIvfeY7evgfWRI18J8wrh0Eq6L9kZtsAIVQE=",
+      "text": "P2Pool BCH chipnet (ebfe6801): my shares vouch for d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e, fee 1904695 sat, size 974144 bytes, until block 332600",
+      "signature": "201f88b22db2ec1fffd794db3592b00994a8492912ae5fcae4f5a508fefc9ed39c21aa35ed800248830af8e469923a10899f6741f22a13ed5393e12f6efbd55d4e",
+      "signature_base64": "IB+Isi2y7B//15TbNZKwCZSoSSkSrl/K5PWlCP78ntOcIao17YACSIMK+ORpkjoQiZ9nQfIqE+1Tk+EvbvvVXU4=",
       "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9",
       "public_key": "035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483",
-      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e00381305001f29d3a2d8366f5e07d2a3be7901c9953192679b8305f0c6c48fa59565b06fb113485e99d9fa0b22f7de63b7af81f591235f09f30ae1d04aba2fd919b6c0085501d6b6a5667f48a2f0d24f49651542dc0719bb01c9"
+      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500201f88b22db2ec1fffd794db3592b00994a8492912ae5fcae4f5a508fefc9ed39c21aa35ed800248830af8e469923a10899f6741f22a13ed5393e12f6efbd55d4ed6b6a5667f48a2f0d24f49651542dc0719bb01c9"
     },
     "chipnet_request": {
       "network": "chipnet",
@@ -46,21 +46,21 @@
       "fee": 1904695,
       "size": 974144,
       "expiry": 332600,
-      "text": "P2Pool chipnet: my shares ask another miner to announce d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e, fee 1904695 sat, size 974144 bytes, until block 332600",
-      "signature": "1fb2a91cd151dbfaf8c601c1e14d31313ca165ae23fd19b57cde725c67665a83f212ce6dc860b6d0c07cca4d8ce5b69f48b747fec03a9c9fb97432b20cbdf87123",
-      "signature_base64": "H7KpHNFR2/r4xgHB4U0xMTyhZa4j/Rm1fN5yXGdmWoPyEs5tyGC20MB8yk2M5bafSLdH/sA6nJ+5dDKyDL34cSM=",
+      "text": "P2Pool BCH chipnet (ebfe6801): my shares ask another miner to announce d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e, fee 1904695 sat, size 974144 bytes, until block 332600",
+      "signature": "209febb34f799162a11285fef67c8ce391bb92df6ffcbb0d5ae4abb5dfbc09a7af1cfe9ced7f96e4959e1eb29c180f502dc5122c49550eb2c980a57afb9be2b2ad",
+      "signature_base64": "IJ/rs095kWKhEoX+9nyM45G7kt9v/LsNWuSrtd+8CaevHP6c7X+W5JWeHrKcGA9QLcUSLElVDrLJgKV6+5visq0=",
       "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9",
       "public_key": "035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483",
-      "encoded": "01014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e00381305001fb2a91cd151dbfaf8c601c1e14d31313ca165ae23fd19b57cde725c67665a83f212ce6dc860b6d0c07cca4d8ce5b69f48b747fec03a9c9fb97432b20cbdf87123d6b6a5667f48a2f0d24f49651542dc0719bb01c9"
+      "encoded": "01014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500209febb34f799162a11285fef67c8ce391bb92df6ffcbb0d5ae4abb5dfbc09a7af1cfe9ced7f96e4959e1eb29c180f502dc5122c49550eb2c980a57afb9be2b2add6b6a5667f48a2f0d24f49651542dc0719bb01c9"
     }
   },
   "must_fail": {
     "unknown_version": {
-      "encoded": "03004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e00381305001f29d3a2d8366f5e07d2a3be7901c9953192679b8305f0c6c48fa59565b06fb113485e99d9fa0b22f7de63b7af81f591235f09f30ae1d04aba2fd919b6c0085501d6b6a5667f48a2f0d24f49651542dc0719bb01c9",
+      "encoded": "03004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500201f88b22db2ec1fffd794db3592b00994a8492912ae5fcae4f5a508fefc9ed39c21aa35ed800248830af8e469923a10899f6741f22a13ed5393e12f6efbd55d4ed6b6a5667f48a2f0d24f49651542dc0719bb01c9",
       "reason": "claim version 3 does not exist"
     },
     "unknown_purpose": {
-      "encoded": "01ff4e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e00381305001f29d3a2d8366f5e07d2a3be7901c9953192679b8305f0c6c48fa59565b06fb113485e99d9fa0b22f7de63b7af81f591235f09f30ae1d04aba2fd919b6c0085501d6b6a5667f48a2f0d24f49651542dc0719bb01c9",
+      "encoded": "01ff4e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500201f88b22db2ec1fffd794db3592b00994a8492912ae5fcae4f5a508fefc9ed39c21aa35ed800248830af8e469923a10899f6741f22a13ed5393e12f6efbd55d4ed6b6a5667f48a2f0d24f49651542dc0719bb01c9",
       "reason": "claim purpose 255 does not exist"
     },
     "bad_signature_header": {
@@ -68,11 +68,11 @@
       "reason": "a message signature header is 27 to 34"
     },
     "one_byte_short": {
-      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e00381305001f29d3a2d8366f5e07d2a3be7901c9953192679b8305f0c6c48fa59565b06fb113485e99d9fa0b22f7de63b7af81f591235f09f30ae1d04aba2fd919b6c0085501d6b6a5667f48a2f0d24f49651542dc0719bb01",
+      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500201f88b22db2ec1fffd794db3592b00994a8492912ae5fcae4f5a508fefc9ed39c21aa35ed800248830af8e469923a10899f6741f22a13ed5393e12f6efbd55d4ed6b6a5667f48a2f0d24f49651542dc0719bb01",
       "reason": "the signature ends one byte early"
     },
     "one_byte_long": {
-      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e00381305001f29d3a2d8366f5e07d2a3be7901c9953192679b8305f0c6c48fa59565b06fb113485e99d9fa0b22f7de63b7af81f591235f09f30ae1d04aba2fd919b6c0085501d6b6a5667f48a2f0d24f49651542dc0719bb01c900",
+      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500201f88b22db2ec1fffd794db3592b00994a8492912ae5fcae4f5a508fefc9ed39c21aa35ed800248830af8e469923a10899f6741f22a13ed5393e12f6efbd55d4ed6b6a5667f48a2f0d24f49651542dc0719bb01c900",
       "reason": "a byte is left over after the claim"
     }
   },

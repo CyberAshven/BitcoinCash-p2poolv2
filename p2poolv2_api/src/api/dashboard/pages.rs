@@ -2275,7 +2275,24 @@ fn network_name(badge: &str) -> &str {
     badge_network(badge).map_or("<network>", |_| badge)
 }
 
+/// State of the zero-script share-address helper form on `/dashboard/help`.
+pub(crate) struct ShareAddressBuilderView {
+    pub(crate) payout: String,
+    pub(crate) worker: String,
+    pub(crate) result:
+        Option<Result<crate::api::endpoints::share_address::ShareAddressResponse, String>>,
+}
+
 pub(crate) fn help(site: &Site, host: &str, share_to_copy: Option<&ShareToCopy>) -> Html {
+    help_with_builder(site, host, share_to_copy, None)
+}
+
+pub(crate) fn help_with_builder(
+    site: &Site,
+    host: &str,
+    share_to_copy: Option<&ShareToCopy>,
+    builder: Option<&ShareAddressBuilderView>,
+) -> Html {
     // The host the operator browsed the dashboard with: a miner on the
     // same network reaches this node at it. Absent (HTTP/1.0, or a client
     // that sent no Host header) falls back to the placeholder.
@@ -2336,6 +2353,56 @@ pub(crate) fn help(site: &Site, host: &str, share_to_copy: Option<&ShareToCopy>)
                     "p2poolv2_cli available at "
                     a href="https://github.com/CyberAshven/BitcoinCash-p2poolv2" {
                         "https://github.com/CyberAshven/BitcoinCash-p2poolv2"
+                    }
+                }
+                @if let Some(builder) = builder {
+                    form.transaction-form method="get" action="/dashboard/help" {
+                        label for="help-payout" { "Self-custodied P2PKH receiving address" }
+                        input #help-payout type="text" name="payout" autocomplete="off"
+                            autocapitalize="off" spellcheck="false"
+                            placeholder=(format!("{payout_example}qq..."))
+                            value=(builder.payout);
+                        label for="help-worker" { "Worker name (optional)" }
+                        input #help-worker type="text" name="worker" autocomplete="off"
+                            autocapitalize="off" spellcheck="false"
+                            placeholder="rig1"
+                            value=(builder.worker);
+                        button.btn-primary type="submit" { "Build Stratum config" }
+                    }
+                    @match &builder.result {
+                        Some(Ok(derived)) => {
+                            div.help-section {
+                                p { "Share chain address: " code { (derived.share_address) } }
+                                ul {
+                                    li { "User: " code { (derived.stratum_user) } }
+                                    li {
+                                        "Password: " code { (derived.stratum_password) }
+                                        " (" (derived.password_length) " characters)"
+                                    }
+                                    li {
+                                        "SV2 identity (no password field): "
+                                        code { (derived.sv2_identity) }
+                                    }
+                                    li {
+                                        "Short password (reuses payout key hash): "
+                                        code { (derived.stratum_password_short) }
+                                        " (8 characters), SV2 identity: "
+                                        code { (derived.sv2_identity_short) }
+                                    }
+                                    li {
+                                        "Pickaxe: "
+                                        code { "--upstream-user " (derived.sv2_identity) }
+                                    }
+                                }
+                                @for note in &derived.warnings {
+                                    p.form-note { (note) }
+                                }
+                            }
+                        }
+                        Some(Err(reason)) => {
+                            div.banner-warn role="alert" { (reason) }
+                        }
+                        None => {}
                     }
                 }
             }

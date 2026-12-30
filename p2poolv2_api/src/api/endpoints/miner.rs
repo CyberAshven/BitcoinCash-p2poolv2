@@ -29,7 +29,8 @@ use bitcoin::{BlockHash, Network};
 use p2poolv2_lib::accounting::payout::payout_levels::{PplnsWeights, level_amount};
 use p2poolv2_lib::accounting::payout::sharechain_pplns::PplnsWindow;
 use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::{
-    MinerCredits, PayingBlock, WindowCredit, WindowCredits, WindowError, bitcoin_block_difficulty,
+    MinerCredits, PayingBlock, ShareRightsSnapshot, WindowCredit, WindowCredits, WindowError,
+    bitcoin_block_difficulty,
 };
 use p2poolv2_lib::address::bch_share::{self, BchShareNetwork};
 use p2poolv2_lib::address::share_owner::{ShareOwner, to_address_string};
@@ -186,6 +187,8 @@ pub(crate) struct MinerWindowSource {
     snapshot: Arc<Mutex<Option<Arc<WindowSnapshot>>>>,
     /// The payout weights last asked for, built and stored the same way.
     preparation: Arc<Mutex<Option<PreparationSnapshot>>>,
+    /// Cached payout rights across confirmed shares at the last anchor queried.
+    rights_snapshot: Arc<Mutex<Option<Arc<ShareRightsSnapshot>>>>,
 }
 
 /// All `/miner` reads from the store at one anchor, read together on a
@@ -214,7 +217,56 @@ impl MinerWindowSource {
             window,
             snapshot: Arc::new(Mutex::new(None)),
             preparation: Arc::new(Mutex::new(None)),
+            rights_snapshot: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Payout rights across cached confirmed shares at `anchor`, cached per
+    /// anchor on a blocking thread so repeated `/share_utxos` lookups never
+    /// hold up job creation.
+    pub(crate) async fn share_rights_at(
+        &self,
+        anchor: BlockHash,
+        chain_store_handle: &ChainStoreHandle,
+    ) -> Result<Arc<ShareRightsSnapshot>, ApiError> {
+        let mut newest = Arc::clone(&self.rights_snapshot).lock_owned().await;
+        if let Some(snapshot) = newest.as_ref()
+            && snapshot.anchor == anchor
+        {
+            return Ok(Arc::clone(snapshot));
+        }
+        let window = Arc::clone(&self.window);
+        let chain_store_handle = chain_store_handle.clone();
+        tokio::task::spawn_blocking(move || {
+            let anchor_share = chain_store_handle
+                .get_share_header(&anchor)
+                .map_err(|error| {
+                    ApiError::ServerError(format!("Failed to read the anchor share: {error}"))
+                })?;
+            let anchor_header = anchor_share.bitcoin_header;
+            let mut window = window
+                .write()
+                .map_err(|_| ApiError::ServerError("PPLNS window lock poisoned".to_string()))?;
+            if window.is_empty() {
+                return Err(ApiError::ServiceUnavailable(
+                    "PPLNS window is not loaded yet".to_string(),
+                ));
+            }
+            let paying_block = PayingBlock::new(
+                bitcoin_block_difficulty(anchor_header.bits, window.network()),
+                anchor_header.prev_blockhash,
+                anchor_share.share_version.version,
+            );
+            let snapshot = Arc::new(
+                window
+                    .share_rights_snapshot(anchor, paying_block, &chain_store_handle)
+                    .map_err(window_error)?,
+            );
+            *newest = Some(Arc::clone(&snapshot));
+            Ok(snapshot)
+        })
+        .await
+        .map_err(|error| ApiError::ServerError(format!("Payout rights task failed: {error}")))?
     }
 
     /// Exact payout weights use the selected paying block's bits and

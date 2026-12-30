@@ -770,6 +770,51 @@ async fn the_help_page_builds_the_stratum_v2_host_from_the_hosts_header() {
 }
 
 #[tokio::test]
+async fn the_help_page_derives_share_address_without_scripts() {
+    let (state, _store, _metrics) = build_state(None, Some(BchShareNetwork::Chipnet)).await;
+    let payout = p2poolv2_lib::address::bch_share::encode_cashaddr(
+        "bchtest",
+        p2poolv2_lib::address::bch_share::CashAddrType::PayToPublicKeyHash,
+        &[0x22; 20],
+    );
+    let expected_share = p2poolv2_lib::address::bch_share::BchShareAddress::new(
+        BchShareNetwork::Chipnet,
+        [0x22; 20],
+    )
+    .encode();
+    let uri = format!("/dashboard/help?payout={payout}&worker=asic1");
+    let (status, body, _) = get_with_headers(
+        &state,
+        &uri,
+        WebOptions::default(),
+        &[("host", "pool.example.org")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(&expected_share), "{body}");
+    assert!(body.contains("p2p=self"), "{body}");
+    assert!(body.contains("never an exchange deposit address"), "{body}");
+    assert!(!body.contains("<script"), "{body}");
+
+    let p2sh = p2poolv2_lib::address::bch_share::encode_cashaddr(
+        "bchtest",
+        p2poolv2_lib::address::bch_share::CashAddrType::PayToScriptHash,
+        &[0x33; 20],
+    );
+    let uri = format!("/dashboard/help?payout={p2sh}");
+    let (status, body, _) = get_with_headers(
+        &state,
+        &uri,
+        WebOptions::default(),
+        &[("host", "pool.example.org")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("P2PKH (q...)"), "{body}");
+    assert!(!body.contains("<script"), "{body}");
+}
+
+#[tokio::test]
 async fn the_assets_are_served_from_the_binary() {
     let (state, _store, _metrics) = build_state(None, None).await;
     let (status, body, headers) = get(&state, "/dashboard/assets/dashboard.css").await;

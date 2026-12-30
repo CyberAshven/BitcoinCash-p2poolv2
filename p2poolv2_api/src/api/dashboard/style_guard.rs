@@ -754,6 +754,44 @@ fn every_page() -> String {
         .into_string(),
         transaction_pages().concat(),
         pages::help(&site(), "pool.example.org", None).into_string(),
+        pages::help_with_builder(
+            &site(),
+            "pool.example.org",
+            None,
+            Some(&pages::ShareAddressBuilderView {
+                payout: "bchtest:qqexample".to_string(),
+                worker: "rig1".to_string(),
+                result: Some(Ok(
+                    crate::api::endpoints::share_address::ShareAddressResponse {
+                        network: "chipnet".to_string(),
+                        payout_address: "bchtest:qqexample".to_string(),
+                        share_address: "tp2pool:qqexample".to_string(),
+                        stratum_user: "bchtest:qqexample.rig1".to_string(),
+                        stratum_password: "p2p=tp2pool:qqexample".to_string(),
+                        stratum_password_short: "p2p=self",
+                        sv2_identity: "bchtest:qqexample.rig1,p2p=tp2pool:qqexample".to_string(),
+                        sv2_identity_short: "bchtest:qqexample.rig1,p2p=self".to_string(),
+                        password_length: 21,
+                        warnings: crate::api::endpoints::share_address::SHARE_ADDRESS_WARNINGS
+                            .to_vec(),
+                    },
+                )),
+            }),
+        )
+        .into_string(),
+        pages::help_with_builder(
+            &site(),
+            "pool.example.org",
+            None,
+            Some(&pages::ShareAddressBuilderView {
+                payout: "bad".to_string(),
+                worker: String::new(),
+                result: Some(Err(
+                    "A BCH share address requires a P2PKH (q...)".to_string()
+                )),
+            }),
+        )
+        .into_string(),
         pages::trusted_share_banner(
             None,
             Some(&DeepSplitStatus {

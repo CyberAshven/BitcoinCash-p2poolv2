@@ -23,7 +23,13 @@ impl Pool {
         signer: u8,
         expiry: u32,
     ) -> (Vec<Action>, Answer) {
-        let signed = voucher(signer, self.book.settings.network, &payload.id(), expiry);
+        let signed = voucher(
+            signer,
+            self.book.settings.network,
+            self.book.settings.genesis,
+            &payload.id(),
+            expiry,
+        );
         self.submit(payload, Announce::Visitor(Some(signed)))
     }
 
@@ -127,7 +133,7 @@ fn a_key_without_work_vouches_for_nothing() {
 fn a_signature_for_another_payload_vouches_for_nothing() {
     let (mut pool, _) = relayer(100, 0);
     let network = settings().network;
-    let signed = voucher(1, network, &payload(2).id(), EXPIRY);
+    let signed = voucher(1, network, settings().genesis, &payload(2).id(), EXPIRY);
     let (actions, mut answer) = pool.submit(&payload(1), Announce::Visitor(Some(signed)));
     assert_eq!(actions, Vec::new());
     let reason = unpaid(&mut answer);

@@ -1146,7 +1146,12 @@ mod tests {
         let address = encode_cashaddr("bchtest", CashAddrType::PayToPublicKeyHash, &hash);
         let until = 123_456u32;
         let txid = Txid::from_byte_array([0x22; 32]);
-        let line = voucher::text(BitcoinCashNetwork::Chipnet, &txid, until);
+        let line = voucher::text(
+            BitcoinCashNetwork::Chipnet,
+            bitcoin::BlockHash::all_zeros(),
+            &txid,
+            until,
+        );
         Ticket {
             hash,
             address,
@@ -1160,6 +1165,7 @@ mod tests {
         wizard::Finish::Voucher {
             until: ticket.until,
             network: BitcoinCashNetwork::Chipnet,
+            genesis: bitcoin::BlockHash::all_zeros(),
             raw: vec![vec![0xaa]],
         }
     }

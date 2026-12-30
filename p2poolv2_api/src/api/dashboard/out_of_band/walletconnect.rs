@@ -1282,7 +1282,12 @@ mod tests {
         let address = encode_cashaddr("bchtest", CashAddrType::PayToPublicKeyHash, &hash);
         let until = 123_456u32;
         let txid = Txid::from_byte_array([0x22; 32]);
-        let line = voucher::text(BitcoinCashNetwork::Chipnet, &txid, until);
+        let line = voucher::text(
+            BitcoinCashNetwork::Chipnet,
+            bitcoin::BlockHash::all_zeros(),
+            &txid,
+            until,
+        );
         let signature = sign(&key, &line);
         Ticket {
             hash,
@@ -1710,7 +1715,11 @@ mod tests {
         match announce {
             Announce::Visitor(Some(voucher)) => {
                 assert_eq!(
-                    voucher.key_hash(BitcoinCashNetwork::Chipnet, &ticket.txid),
+                    voucher.key_hash(
+                        BitcoinCashNetwork::Chipnet,
+                        bitcoin::BlockHash::all_zeros(),
+                        &ticket.txid
+                    ),
                     Some(ticket.hash)
                 );
             }

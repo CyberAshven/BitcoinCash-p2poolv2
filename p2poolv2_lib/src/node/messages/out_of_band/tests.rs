@@ -27,7 +27,12 @@ fn claim(seed: u8) -> Claim {
 
 fn signed(seed: u8, purpose: Purpose) -> SignedClaim {
     claim(seed)
-        .sign(purpose, &signing_key(), BitcoinCashNetwork::Regtest)
+        .sign(
+            purpose,
+            &signing_key(),
+            BitcoinCashNetwork::Regtest,
+            BlockHash::from_byte_array([0x11; 32]),
+        )
         .unwrap()
 }
 

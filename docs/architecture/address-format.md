@@ -382,7 +382,10 @@ Implemented in `resolve_share_address`
 Two rules drive that table: never silently derive an address, and never
 silently substitute one for another. `set + unparseable` rejects rather
 than quietly falling back to the config address, because the miner asked
-for something specific and the node cannot verify it matches.
+for something specific and the node cannot verify it matches. On Bitcoin
+Cash, `p2p=self` is treated as an explicit miner request for the P2PKH
+payout key hash (never implicit when `p2p=` is omitted) and is checked
+against the same conflict rule when `[stratum] miner_address` is set.
 
 Rejection sends a stratum error (`UnauthorizedWorker`, code 24) naming
 the actual cause. A second failure on the same connection disconnects
@@ -446,6 +449,23 @@ p2poolv2_cli bch-share-address --network mainnet bitcoincash:q...
 
 The command only changes the prefix and checksum. It takes no private key
 and rejects a P2SH address, because a share is owned by a P2PKH script.
+
+A miner can also derive the same share address and Stratum settings from the
+node's `GET /share_address?payout=<cashaddr>&worker=<name>` endpoint or the
+server-rendered form on `/dashboard/help` (no client-side script). Both reject
+P2SH20 and P2SH32 addresses and remind miners never to use an exchange deposit
+address.
+
+With explicit opt-in, a miner whose P2PKH payout address belongs to their own
+wallet can pass `p2p=self` (case-insensitive, 8 characters) instead of the full
+`p2p=p2pool:...` share address. It reuses the payout address's 20-byte key hash
+and is shorter for ASIC firmware that truncates long Stratum passwords. It is
+rejected for P2SH20 and P2SH32 payouts and when `[stratum] miner_address` is set
+to a different key hash. Leaving `p2p=` out is still rejected when no
+`miner_address` is configured, so nothing is derived implicitly. Reusing one
+key hash couples payouts and share ownership (and complicates cold storage and
+future post-quantum setups), so a separate receiving address for `p2p=` remains
+recommended.
 
 The share owner's key signs share transactions the way a Bitcoin Cash
 wallet does (`SIGHASH_FORKID`, ECDSA or Bitcoin Cash Schnorr), checked by

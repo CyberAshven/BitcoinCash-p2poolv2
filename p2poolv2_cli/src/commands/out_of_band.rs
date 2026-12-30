@@ -75,6 +75,10 @@ pub enum OutOfBandCommand {
         /// key, so that the pool does not learn whose they are
         #[arg(long)]
         private: bool,
+        /// Share chain genesis hash in hex. Defaults to the network's built-in
+        /// Bitcoin Cash share chain genesis
+        #[arg(long, value_name = "BLOCKHASH")]
+        genesis: Option<BlockHash>,
         /// File holding the share key as 32 raw bytes. Prompts for 64 hex
         /// characters when omitted.
         #[arg(long, value_name = "FILE")]
@@ -167,18 +171,31 @@ pub async fn execute(command: &OutOfBandCommand) -> Result<(), Box<dyn Error>> {
             fee,
             expiry,
             private,
+            genesis: genesis_override,
             key_file,
             transactions,
         } => {
             // The transactions first, so that a typo costs no key prompt.
             let payload = given_payload(transactions)?;
+            let genesis_hash = match genesis_override {
+                Some(hash) => *hash,
+                None => genesis(*network)?,
+            };
             let key = read_share_key(key_file.as_deref(), *network)?;
             let purpose = if *private {
                 Purpose::Swap
             } else {
                 Purpose::Note
             };
-            sign_note(&payload, *fee, *expiry, purpose, &key, *network)?
+            sign_note(
+                &payload,
+                *fee,
+                *expiry,
+                purpose,
+                &key,
+                *network,
+                genesis_hash,
+            )?
         }
         OutOfBandCommand::Commit {
             expiry,
@@ -273,6 +290,7 @@ fn sign_note(
     purpose: Purpose,
     key: &TradeKey,
     network: BitcoinCashNetwork,
+    genesis: BlockHash,
 ) -> Result<Value, Box<dyn Error>> {
     let claim = Claim {
         id: payload.id(),
@@ -280,7 +298,7 @@ fn sign_note(
         size: u32::try_from(payload.size())?,
         expiry,
     };
-    let note = claim.sign(purpose, key, network)?;
+    let note = claim.sign(purpose, key, network, genesis)?;
     let share_address = BchShareAddress::new(network.share_network(), key.pubkey_hash());
     Ok(json!({
         "id": claim.id.to_string(),
@@ -288,6 +306,7 @@ fn sign_note(
         "fee": claim.fee,
         "expiry": claim.expiry,
         "private": purpose == Purpose::Swap,
+        "genesis": genesis.to_string(),
         "share_address": share_address.encode(),
         "note": note.to_hex(),
     }))
@@ -555,9 +574,19 @@ mod tests {
         let payload = read_payload(stdin.lines()).unwrap();
         assert_eq!(payload.transactions(), [parent, child]);
 
+        let chipnet_genesis = genesis(BitcoinCashNetwork::Chipnet).unwrap();
         let sign = |purpose| {
             let network = BitcoinCashNetwork::Chipnet;
-            sign_note(&payload, 5_000, 332_600, purpose, &key(), network).unwrap()
+            sign_note(
+                &payload,
+                5_000,
+                332_600,
+                purpose,
+                &key(),
+                network,
+                chipnet_genesis,
+            )
+            .unwrap()
         };
         let printed = sign(Purpose::Note);
         let note = SignedClaim::from_hex(printed["note"].as_str().unwrap()).unwrap();
@@ -571,16 +600,35 @@ mod tests {
             }
         );
         assert_eq!(printed["id"], payload.id().to_string());
+        assert_eq!(printed["genesis"], chipnet_genesis.to_string());
         assert!(
             printed["share_address"]
                 .as_str()
                 .unwrap()
                 .starts_with("tp2pool:q")
         );
-        assert!(note.is_signed(BitcoinCashNetwork::Chipnet));
-        assert!(!note.is_signed(BitcoinCashNetwork::Mainnet));
+        assert!(note.is_signed(BitcoinCashNetwork::Chipnet, chipnet_genesis));
+        assert!(!note.is_signed(BitcoinCashNetwork::Mainnet, chipnet_genesis));
+        let other_genesis = BlockHash::from_byte_array([0x42; 32]);
+        assert!(!note.is_signed(BitcoinCashNetwork::Chipnet, other_genesis));
         assert_eq!(note.purpose, Purpose::Note);
         assert_eq!(printed["private"], false);
+
+        // A custom genesis override binds the note to that fork only.
+        let custom = sign_note(
+            &payload,
+            5_000,
+            332_600,
+            Purpose::Note,
+            &key(),
+            BitcoinCashNetwork::Chipnet,
+            other_genesis,
+        )
+        .unwrap();
+        let custom_note = SignedClaim::from_hex(custom["note"].as_str().unwrap()).unwrap();
+        assert!(custom_note.is_signed(BitcoinCashNetwork::Chipnet, other_genesis));
+        assert!(!custom_note.is_signed(BitcoinCashNetwork::Chipnet, chipnet_genesis));
+        assert_eq!(custom["genesis"], other_genesis.to_string());
 
         // The same claim, signed as a request, is no note.
         let printed = sign(Purpose::Swap);

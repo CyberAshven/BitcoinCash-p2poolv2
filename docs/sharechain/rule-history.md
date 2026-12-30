@@ -98,7 +98,7 @@ The rule tag's segments today, in order:
 | `found-block-on-chain` | a share that found a block is paid only on a chain holding the block | `BCH_FOUND_BLOCK_RULE_TAG` |
 | `donation-any-address` | a donation may pay any payout address; peers check only its rate | `BCH_DONATION_ANY_ADDRESS_RULE_TAG` |
 
-The message tag today is `messages-by-handshake`, with message version 2.
+The message tag today is `messages-by-handshake`, with message version 3.
 
 ## Rule segments
 
@@ -157,6 +157,7 @@ Since then a message change raises the message version
 | Date | Message version | Change | PR |
 | --- | --- | --- | --- |
 | 2026-12-22 | 2 | `OutOfBand` (message type 18): notes and the bytes of [out-of-band](../out-of-band/README.md) payloads, and what nodes do for each other to announce them, sent only to peers on version 2. The share chain needs none of it: a node on version 1 keeps peering and misses no share. | #297 |
+| 2026-12-30 | 3 | The line a claim signs names the base chain and the genesis tag, so a note holds on one share chain only. Nodes on version 3 trade `OutOfBand` with each other and not with version 2, which reads the new signatures as bad. Shares and everything else pass as before. | part of #175 |
 
 ## Store format
 

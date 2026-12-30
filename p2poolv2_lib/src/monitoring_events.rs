@@ -29,6 +29,16 @@ pub struct ChainInfo {
     pub chain_tip_blockhash: Option<String>,
     pub top_candidate_height: Option<u32>,
     pub top_candidate_blockhash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_chain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genesis_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_string: Option<String>,
 }
 
 /// JSON response for a peer event.

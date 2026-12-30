@@ -209,7 +209,12 @@ fn claim(size: usize) -> Claim {
 
 fn signed(claim: Claim, purpose: Purpose) -> SignedClaim {
     claim
-        .sign(purpose, &signing_key(), BitcoinCashNetwork::Regtest)
+        .sign(
+            purpose,
+            &signing_key(),
+            BitcoinCashNetwork::Regtest,
+            BlockHash::from_byte_array(GENESIS),
+        )
         .unwrap()
 }
 
@@ -465,7 +470,12 @@ async fn a_sender_waits_for_the_node_to_announce() {
         ..claim(size)
     };
     let elsewhere = claim(size)
-        .sign(Purpose::Note, &signing_key(), BitcoinCashNetwork::Chipnet)
+        .sign(
+            Purpose::Note,
+            &signing_key(),
+            BitcoinCashNetwork::Chipnet,
+            BlockHash::from_byte_array(GENESIS),
+        )
         .unwrap();
     let notes = |note: SignedClaim| Some(OutOfBandMessage::Notes(vec![note]));
     let request = signed(claim(size), Purpose::Swap);

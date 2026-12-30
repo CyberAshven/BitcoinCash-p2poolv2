@@ -155,6 +155,7 @@ fn view(outcome: Option<Outcome>) -> TransactionView {
         extra_fees: Some(extra_fees()),
         max_inputs: 500,
         network: Some(BitcoinCashNetwork::Chipnet),
+        genesis: Some(bitcoin::BlockHash::all_zeros()),
         reader: Reader::Operator { is_public: false },
         filled: Filled {
             transactions: "0200".to_string(),
@@ -253,11 +254,13 @@ fn a_node_without_a_relayer_key_still_offers_wallet_sending() {
     };
     assert!(page.contains(&voucher::ticket_text(
         BitcoinCashNetwork::Chipnet,
+        bitcoin::BlockHash::all_zeros(),
         Purpose::Note,
         &claim
     )));
     assert!(page.contains(&voucher::ticket_text(
         BitcoinCashNetwork::Chipnet,
+        bitcoin::BlockHash::all_zeros(),
         Purpose::Swap,
         &claim
     )));

@@ -384,7 +384,7 @@ Kademlia.
 When a connection to a peer is established, the reference node sends that
 peer a `Handshake` request carrying the height and hash of its confirmed
 share chain tip and, on Bitcoin Cash, its message version
-(`BCH_MESSAGE_VERSION`, 2 today; [02](02-wire-messages.md) section 6.9a:
+(`BCH_MESSAGE_VERSION`, 3 today; [02](02-wire-messages.md) section 6.9a:
 discriminant 17, then height u32 little-endian, the 32-byte hash, and the
 version u32 little-endian. A Bitcoin node sends discriminant 8 without the
 version) (`build_handshake_message`,
@@ -419,7 +419,7 @@ A compatible peer:
   section 6.9a: send a peer only the messages of the peer's version, and
   treat a peer as `BCH_MIN_MESSAGE_VERSION` until its handshake arrives. The
   reference node disconnects a peer whose version is below
-  `BCH_MIN_MESSAGE_VERSION`. A peer MAY give version 1: version 2 adds only
+  `BCH_MIN_MESSAGE_VERSION`. A peer MAY give version 1: versions 2 and 3 add only
   the out-of-band messages, which the share chain does not need.
 - MUST put in `tip_hash` the hash of the share it considers its confirmed
   tip, and in `tip_height` that share's height. A reference node whose

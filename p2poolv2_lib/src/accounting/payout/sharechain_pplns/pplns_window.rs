@@ -14,7 +14,9 @@ mod weak_walk_cost;
 
 use super::address_keys::AddressKeys;
 use super::bch_eligibility::{BchPlace, BchProof, PayingChain, main_chain_tip};
-use super::payout_rights::{ChainShare, PayoutRights, has_share_transactions, share_coinbase_txid};
+use super::payout_rights::{
+    ChainShare, PayoutRights, RightsOverlay, has_share_transactions, share_coinbase_txid,
+};
 use crate::accounting::payout::payout_levels::{PayoutLevels, PplnsWeights};
 use crate::config::Chain;
 use crate::shares::bch_headers::{BchHeaderRules, KnownBchHeader};
@@ -32,7 +34,7 @@ use bitcoin::Address;
 use bitcoin::BlockHash;
 use bitcoin::hashes::Hash;
 use bitcoin::params::Params;
-use bitcoin::{CompactTarget, PubkeyHash, ScriptBuf, Target, Txid, Work};
+use bitcoin::{CompactTarget, OutPoint, PubkeyHash, ScriptBuf, Target, Txid, Work};
 use p2poolv2_config::MAX_BITCOIN_CASH_CUT;
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
@@ -44,6 +46,41 @@ use std::iter;
 use std::ops::Index;
 use tracing::{debug, warn};
 use weak_credit::WeakEntry;
+
+/// The payout right of one confirmed share: where it is, who holds it and
+/// what it is worth (`payout_rights`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareRightRecord {
+    pub share_hash: BlockHash,
+    pub share_height: u32,
+    /// The output carrying the right: the share's coinbase output, or the
+    /// output a share transaction last moved it to. Spent when the right is
+    /// frozen.
+    pub outpoint: OutPoint,
+    /// The share's own `miner_address`, the right's first holder.
+    pub owner: ShareOwner,
+    /// Who holds the right now.
+    pub holder: ShareOwner,
+    /// Where the window pays the share's own weight: the payout address the
+    /// share names, or the holder's P2PKH once the right has moved to
+    /// someone else.
+    pub payout_address: PayoutAddress,
+    /// The share's exact work. A share mined at the minimum is credited at
+    /// its parent's weak work instead (`weak_credit`).
+    pub exact_work: u128,
+    /// Whether the window that the share after the anchor pays reaches this
+    /// share: not among the newest, still immature ones, nor below its end.
+    pub in_pplns_window: bool,
+}
+
+/// The payout right of every confirmed share the window caches at or below
+/// `anchor`, newest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareRightsSnapshot {
+    pub anchor: BlockHash,
+    pub anchor_height: u32,
+    pub records: Vec<ShareRightRecord>,
+}
 
 /// The PPLNS window: a coinbase pays at most `PPLNS_WINDOW_SHARES` shares,
 /// each weighted by its difficulty, starting at the newest share that is
@@ -1818,6 +1855,75 @@ impl PplnsWindow {
         Ok(window_credits)
     }
 
+    /// Who holds the payout right of every confirmed share cached at or below
+    /// `start_hash`, where that right is and whether the window reaches it.
+    /// Bitcoin Cash only: Bitcoin has no payout rights, so its snapshot lists
+    /// none.
+    ///
+    /// The window and the rights are resolved as they are for the coinbase
+    /// that `start_hash` pays, so both answers agree with the payout. Walks
+    /// the whole cache; a caller answering many lookups builds this once per
+    /// anchor, as with `get_window_credits_from_start_hash`, and estimates
+    /// `paying_block` the same way.
+    pub fn share_rights_snapshot(
+        &mut self,
+        start_hash: BlockHash,
+        paying_block: PayingBlock,
+        chain_store_handle: &ChainStoreHandle,
+    ) -> Result<ShareRightsSnapshot, WindowError> {
+        let resolved = self.resolve_window(start_hash, paying_block, chain_store_handle)?;
+        let mut snapshot = ShareRightsSnapshot {
+            anchor: start_hash,
+            anchor_height: resolved.height_at(0),
+            records: Vec::new(),
+        };
+        let (candidate_headers, confirmed_start_index) =
+            self.resolve_start_hash(start_hash, chain_store_handle)?;
+        let Some(rights) = self.rights_at(
+            start_hash,
+            &candidate_headers,
+            confirmed_start_index,
+            chain_store_handle,
+        )?
+        else {
+            return Ok(snapshot);
+        };
+
+        //* The window is one unbroken run of heights on the anchor's chain.
+        let mut window_heights: Option<(u32, u32)> = None;
+        self.walk_window_entries(&resolved, |height, _| {
+            let newest = window_heights.map_or(height, |(newest, _)| newest);
+            window_heights = Some((newest, height));
+        });
+
+        let confirmed = self.confirmed_entries.iter().skip(confirmed_start_index);
+        snapshot.records.reserve_exact(confirmed.len());
+        for entry in confirmed {
+            let (Some(owner), Some(payout_address)) = (
+                self.owner_keys.value_for(entry.owner_key),
+                self.address_keys.value_for(resolved.share_payee(entry)),
+            ) else {
+                continue;
+            };
+            let (outpoint, holder) = match rights.right_of(&entry.blockhash) {
+                Some(moved) => (moved.location, moved.holder),
+                None => (OutPoint::new(entry.coinbase_txid, 0), *owner),
+            };
+            snapshot.records.push(ShareRightRecord {
+                share_hash: entry.blockhash,
+                share_height: entry.height,
+                outpoint,
+                owner: *owner,
+                holder,
+                payout_address: payout_address.clone(),
+                exact_work: entry.difficulty,
+                in_pplns_window: window_heights
+                    .is_some_and(|(newest, oldest)| (oldest..=newest).contains(&entry.height)),
+            });
+        }
+        Ok(snapshot)
+    }
+
     /// Resolve the anchor and work out where its window starts and what
     /// bounds it: the walk's entries, the paying share's height, the immature
     /// skip and the work target, and on Bitcoin Cash with header rules the
@@ -2168,17 +2274,49 @@ impl PplnsWindow {
         }
     }
 
-    /// Bitcoin Cash: the payout address key of every share whose payout right
-    /// is held, at the anchor, by someone other than its own miner.
+    /// Bitcoin Cash: the payout rights at the anchor. `None` on Bitcoin.
     ///
-    /// The rights at the anchor are the index's, with the cached shares above
-    /// the anchor's fork point undone and the anchor's branch shares (the
+    /// These are the index's rights, with the cached shares above the
+    /// anchor's fork point undone and the anchor's branch shares (the
     /// candidate headers, newest first) applied, so the answer depends on the
-    /// anchor's own ancestry only. Empty on Bitcoin.
+    /// anchor's own ancestry only.
     ///
     /// Errors with `RightsHistoryTooShallow` when the fork point is deeper
     /// than the index can undo, with `MissingShares` when the body of a branch
     /// share is not stored, and with `ReadFailure` when it cannot be read.
+    fn rights_at(
+        &self,
+        start_hash: BlockHash,
+        candidate_headers: &[(BlockHash, ShareHeader)],
+        confirmed_start_index: usize,
+        chain_store_handle: &ChainStoreHandle,
+    ) -> Result<Option<RightsOverlay<'_>>, WindowError> {
+        let Some(rights) = &self.rights else {
+            return Ok(None);
+        };
+        let fork_height = self.confirmed_entries[confirmed_start_index].height;
+        let mut overlay = rights
+            .overlay(confirmed_start_index, fork_height)
+            .map_err(|too_shallow| WindowError::RightsHistoryTooShallow {
+                anchor: start_hash,
+                fork_depth: too_shallow.requested,
+                undo_depth: too_shallow.available,
+            })?;
+        for (height_above_fork, (blockhash, header)) in (1u32..).zip(candidate_headers.iter().rev())
+        {
+            let transactions = branch_share_transactions(blockhash, header, chain_store_handle)?;
+            overlay.apply_share(
+                ChainShare::from_header(*blockhash, fork_height + height_above_fork, header),
+                share_coinbase_txid(header),
+                &transactions,
+            );
+        }
+        Ok(Some(overlay))
+    }
+
+    /// Bitcoin Cash: the payout address key of every share whose payout right
+    /// is held, at the anchor, by someone other than its own miner. Empty on
+    /// Bitcoin. Errors as `rights_at` does.
     fn transferred_payees(
         &mut self,
         start_hash: BlockHash,
@@ -2186,31 +2324,14 @@ impl PplnsWindow {
         confirmed_start_index: usize,
         chain_store_handle: &ChainStoreHandle,
     ) -> Result<HashMap<BlockHash, usize>, WindowError> {
-        let Some(rights) = &self.rights else {
-            return Ok(HashMap::new());
-        };
-        let fork_height = self.confirmed_entries[confirmed_start_index].height;
-        let holders = {
-            let mut overlay =
-                rights
-                    .overlay(confirmed_start_index, fork_height)
-                    .map_err(|too_shallow| WindowError::RightsHistoryTooShallow {
-                        anchor: start_hash,
-                        fork_depth: too_shallow.requested,
-                        undo_depth: too_shallow.available,
-                    })?;
-            for (height_above_fork, (blockhash, header)) in
-                (1u32..).zip(candidate_headers.iter().rev())
-            {
-                let transactions =
-                    branch_share_transactions(blockhash, header, chain_store_handle)?;
-                overlay.apply_share(
-                    ChainShare::from_header(*blockhash, fork_height + height_above_fork, header),
-                    share_coinbase_txid(header),
-                    &transactions,
-                );
-            }
-            overlay.transferred_holders()
+        let holders = match self.rights_at(
+            start_hash,
+            candidate_headers,
+            confirmed_start_index,
+            chain_store_handle,
+        )? {
+            Some(rights) => rights.transferred_holders(),
+            None => return Ok(HashMap::new()),
         };
 
         let mut key_by_holder: HashMap<[u8; 20], usize> = HashMap::with_capacity(holders.len());

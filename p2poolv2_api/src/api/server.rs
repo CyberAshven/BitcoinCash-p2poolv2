@@ -218,6 +218,11 @@ pub(crate) fn build_router_with_history(
         .route("/shares", get(endpoints::shares::shares))
         .route("/candidates", get(endpoints::candidates::candidates))
         .route("/share", get(endpoints::share::share))
+        .route(
+            "/share_address",
+            get(endpoints::share_address::share_address),
+        )
+        .route("/share_utxos", get(endpoints::share_utxos::share_utxos))
         .route("/dag", get(endpoints::dag::dag))
         .route("/miner", get(endpoints::miner::miner))
         .route("/transaction", get(endpoints::transaction::transaction))

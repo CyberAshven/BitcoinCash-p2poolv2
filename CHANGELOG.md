@@ -23,6 +23,35 @@ genesis re-pin.
 
 ### Added
 
+- Fork identity fields on `GET /chain_info` (part of #175): adds optional
+  `base_chain`, `network`, `genesis_tag`, `rule_tag`, and `protocol_string`
+  fields so wallets and explorers can distinguish P2Poolv2 forks and share
+  chains. No share-chain rule, P2P message, or store format change.
+- Explicit `p2p=self` Stratum shorthand on Bitcoin Cash (part of #175):
+  case-insensitive opt-in that reuses a self-custodied P2PKH payout key hash
+  for ASIC firmware with short password fields. Rejects P2SH20 and P2SH32
+  payouts, respects `[stratum] miner_address`, and keeps omitting `p2p=` an
+  error when no `miner_address` is configured.
+- Share-address onboarding helper (part of #175): adds `GET /share_address`
+  and a zero-script server-rendered builder form on `/dashboard/help` that
+  derives the share CashAddr, full `p2p=` string, `p2p=self` shorthand, and
+  key-separation warnings from a P2PKH receiving address.
+- Read-only share UTXO and payout-rights API (part of #175): adds
+  `GET /share_utxos` (query by `address` or `outpoint`, with `limit` and fork
+  identity) exposing spendable share outpoints, units, root/expiry/maturity
+  heights, spend and HTLC lock flags, owner/holder, exact work, and active
+  PPLNS window membership. By address it lists the payout rights held there;
+  units without a right are found by outpoint. No share-chain rule, P2P
+  message, or store format change.
+- The line a miner signs for an out-of-band transaction names the share
+  chain (part of #175): `P2Pool BCH <network> (<genesis tag>): ...`, so a
+  signature for one pool is worth nothing on another with the same share key.
+  P2P message version 3: nodes on it trade out-of-band messages only with each
+  other. Nodes on version 2 keep peering and pass on shares as before, but
+  need the update to see out-of-band transactions again. A line signed before
+  the update has to be signed again. `p2poolv2_cli out-of-band sign-note` takes
+  `--genesis` for another share chain. No share-chain rule or store format
+  change.
 - Per-job credit target simulation tables in `p2poolv2_payout_sim` (part of
   #374): adds `credit-target`, `credit-target-budget`,
   `credit-target-refusing`, and `credit-target-weak-depth`, a

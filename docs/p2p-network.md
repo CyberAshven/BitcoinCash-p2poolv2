@@ -56,7 +56,7 @@ on only with a coinbase whose txid matches the header's coinbase proof. A
 share it cannot rebuild yet (parent or window missing) is fetched whole,
 never refused. Sync and block requests send shares whole.
 
-Nodes on message version 2 also pass on out-of-band payloads: Bitcoin Cash
+Nodes on message version 3 also pass on out-of-band payloads: Bitcoin Cash
 transactions that consensus allows and default relay refuses, each announced
 by a note signed with a share key or by an envelope's commit in the newest
 block ([out-of-band](out-of-band/README.md),

@@ -80,6 +80,8 @@ pub(crate) struct TransactionView {
     pub(crate) max_inputs: usize,
     /// The Bitcoin Cash network the wallet signs its line for.
     pub(crate) network: Option<BitcoinCashNetwork>,
+    /// The genesis share hash the wallet signs its line for.
+    pub(crate) genesis: Option<bitcoin::BlockHash>,
     pub(crate) reader: Reader,
     pub(crate) filled: Filled,
     /// What came of the last button pressed.
@@ -373,15 +375,21 @@ fn ways(notes: &NotesStatus, checked: &Checked, view: &TransactionView) -> Html 
     let swaps = notes.relayers.iter().any(|relayer| relayer.swaps);
     let claim = ticket_claim(checked);
     let network = view.network;
-    let can_sign = claim.is_some() && network.is_some();
+    let genesis = view.genesis;
+    let can_sign = claim.is_some() && network.is_some() && genesis.is_some();
     let fast_line = claim
         .as_ref()
-        .zip(network)
-        .map(|(claim, network)| voucher::ticket_text(network, Purpose::Note, claim));
-    let private_line = claim
-        .as_ref()
-        .zip(network)
-        .map(|(claim, network)| voucher::ticket_text(network, Purpose::Swap, claim));
+        .zip(network.zip(genesis))
+        .map(|(claim, (network, genesis))| {
+            voucher::ticket_text(network, genesis, Purpose::Note, claim)
+        });
+    let private_line =
+        claim
+            .as_ref()
+            .zip(network.zip(genesis))
+            .map(|(claim, (network, genesis))| {
+                voucher::ticket_text(network, genesis, Purpose::Swap, claim)
+            });
     html! {
         (way(Way::Private, "Send it privately", can_sign && swaps, html! {
             "Free. Sign this line in your wallet with the address that owns your shares; this node asks "

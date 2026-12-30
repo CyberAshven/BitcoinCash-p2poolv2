@@ -97,19 +97,23 @@ mod message_discriminants {
 /// (`headers-resume`). Before it the same set was named by a message tag in
 /// the protocol string, so changing a message was a flag day.
 ///
-/// Version 2 adds `OutOfBand` ([`OUT_OF_BAND_MESSAGE_VERSION`]): notes and
-/// the payloads they and envelopes name.
+/// Version 2 added `OutOfBand`: notes and the payloads they and envelopes
+/// name. Version 3 ([`OUT_OF_BAND_MESSAGE_VERSION`]) signs its claims with
+/// the base chain and the genesis tag in the line, which a version 2 node
+/// takes for a bad signature.
 ///
 /// A later message change raises this version instead, and nodes on both
 /// keep peering: the new node sends the new message only to a peer whose
 /// handshake gave a version at least as high, and treats a peer as
 /// [`BCH_MIN_MESSAGE_VERSION`] until its handshake arrives. Every node keeps
-/// reading the messages of every version from the minimum up.
-pub const BCH_MESSAGE_VERSION: u32 = 2;
+/// reading the messages of every version from the minimum up, but for the
+/// out-of-band messages of version 2, which only version 2 nodes trade.
+pub const BCH_MESSAGE_VERSION: u32 = 3;
 
-/// The first message version with `Message::OutOfBand`. It is sent only to
-/// a peer whose handshake gave this version or a later one.
-pub const OUT_OF_BAND_MESSAGE_VERSION: u32 = 2;
+/// The first message version with `Message::OutOfBand` as this node signs
+/// and checks it. It is sent only to a peer whose handshake gave this
+/// version or a later one.
+pub const OUT_OF_BAND_MESSAGE_VERSION: u32 = 3;
 
 /// The oldest message version this node still talks to. A peer whose
 /// handshake gives an older one is disconnected. Raising it retires the old

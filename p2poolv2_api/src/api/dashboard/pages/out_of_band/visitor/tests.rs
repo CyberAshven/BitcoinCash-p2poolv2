@@ -21,6 +21,7 @@ const UNTIL: u32 = 960_995;
 fn terms() -> Terms {
     Terms {
         network: BitcoinCashNetwork::Chipnet,
+        genesis: bitcoin::BlockHash::all_zeros(),
         next_height: NEXT,
         bar: PoolBar {
             bar: BarSettings::default(),
@@ -115,6 +116,7 @@ fn view(terms: Option<Terms>, outcome: Option<Outcome>) -> TransactionView {
         }),
         max_inputs: 500,
         network: Some(BitcoinCashNetwork::Chipnet),
+        genesis: Some(bitcoin::BlockHash::all_zeros()),
         reader: Reader::Visitor(terms),
         filled: Filled {
             transactions: "0200".to_string(),
@@ -190,7 +192,12 @@ fn a_node_without_a_login_has_nothing_to_sign_in_to() {
 #[test]
 fn what_nothing_answers_for_gets_a_line_to_sign() {
     let page = page(terms(), Some(unpaid(false)));
-    let line = voucher::text(BitcoinCashNetwork::Chipnet, &payload().id(), UNTIL);
+    let line = voucher::text(
+        BitcoinCashNetwork::Chipnet,
+        bitcoin::BlockHash::all_zeros(),
+        &payload().id(),
+        UNTIL,
+    );
     assert!(page.contains("It is not sent yet."));
     assert!(page.contains(&line));
     assert!(page.contains(r#"name="signature""#));

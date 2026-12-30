@@ -1253,6 +1253,31 @@ async fn test_peers_route_without_auth_returns_401_on_private_node() {
 }
 
 #[tokio::test]
+async fn test_share_address_and_share_utxos_follow_auth_rules() {
+    let (state, _temp_dir, _base64_credentials) = build_auth_test_state().await;
+    for path in [
+        "/share_address?payout=bchtest:qq3333333333333333333333333333333333k0p23u",
+        "/share_utxos?address=tp2pool:qq3333333333333333333333333333333333k0p23u",
+    ] {
+        let private_app = build_router(state.clone(), state.app_config.clone());
+        let (status, _) = get_json(private_app, path).await;
+        assert_eq!(status, http::StatusCode::UNAUTHORIZED, "{path}");
+
+        let public_app = build_router_with_history(
+            state.clone(),
+            state.app_config.clone(),
+            Arc::new(dashboard::history::HashrateHistory::default()),
+            WebOptions {
+                public: true,
+                web_root: None,
+            },
+        );
+        let (status, _) = get_json(public_app, path).await;
+        assert_ne!(status, http::StatusCode::UNAUTHORIZED, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn test_hashrate_route_serves_history() {
     let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
     let history = Arc::new(dashboard::history::HashrateHistory::default());
