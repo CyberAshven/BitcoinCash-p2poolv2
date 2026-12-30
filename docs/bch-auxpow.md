@@ -9,7 +9,7 @@ leaves, the tree and `AuxProof` v2, and `shares::bch_asert` the ASERT
 header check. Earlier formats: [Rule history](sharechain/rule-history.md).
 
 Pickaxe's specification is
-[`docs/merge-mining.md`](https://github.com/CyberAshven/pickaxe-miner/blob/feat/merge-mining-v2/docs/merge-mining.md)
+[`docs/merge-mining.md`](https://github.com/CyberAshven/pickaxe-miner/blob/dev/docs/merge-mining.md)
 in pickaxe-miner (PR #70). P2Pool's unit tests pin its vectors at commit
 [`a1c80a1ba6ad6b1542af54f4af28058d3241c3df`](https://github.com/CyberAshven/pickaxe-miner/commit/a1c80a1ba6ad6b1542af54f4af28058d3241c3df):
 the leaf, the two-token root
