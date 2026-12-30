@@ -1939,7 +1939,7 @@ fn claimer_follows_an_unconfirmed_move_across_a_reorg() {
     let top_up_txid: String = node.rpc("sendrawtransaction", vec![json!(top_up)]);
     let mut missed_it = journal.clone();
     let followed = follow_once(&node, &covenant, &category_hex, &mut journal).unwrap();
-    assert_eq!(followed.transactions, [top_up_txid.clone()]);
+    assert_eq!(followed.transactions, std::slice::from_ref(&top_up_txid));
     assert_eq!(followed.vault.unwrap().value, vaults[0].value + 10_000);
     assert_eq!(journal.vault.txid, top_up_txid);
     assert_eq!(journal.scan_hash, Some(replaced_by));

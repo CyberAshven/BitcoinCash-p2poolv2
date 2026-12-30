@@ -1506,7 +1506,7 @@ mod tests {
             } else {
                 assert_eq!(
                     followed.unwrap_err(),
-                    "getmempoolentry failed (RPC code -28)"
+                    "getmempoolentry failed with RPC code -28"
                 );
                 assert_eq!(journal.vault, point);
             }
@@ -1675,7 +1675,7 @@ mod tests {
                     .await
                     .unwrap();
             assert_eq!(followed.vault.unwrap().value, 3_000_000);
-            assert_eq!(followed.transactions, [spender_txid.clone()]);
+            assert_eq!(followed.transactions, std::slice::from_ref(&spender_txid));
             assert_eq!(journal.vault.txid, spender_txid);
             assert_eq!(journal.scan_height, Some(tip));
             assert_eq!(journal.scan_hash.as_deref(), Some("new-tip"));
