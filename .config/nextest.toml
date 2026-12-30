@@ -7,6 +7,14 @@ slow-timeout = { period = "30s", terminate-after = 1 }
 filter = 'package(p2poolv2_safa) and test(header_band_agrees_across_time_offsets_and_targets)'
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+# The SAFA tests against real nodes in Docker, ignored by default: the largest
+# fills the mempool and a block with 2,100 transactions, about 17 seconds on a
+# desktop beside the other four and more on a loaded one. A test that is cut
+# off leaves its container running. Allow them two minutes.
+[[profile.default.overrides]]
+filter = 'package(p2poolv2_safa) and binary(bchn_regtest)'
+slow-timeout = { period = "30s", terminate-after = 4 }
+
 # Starts headless Chrome once a kind of dashboard page: about 8 seconds on a
 # desktop alone and 18 beside the rest of the suite. Allow it two minutes on
 # a loaded CI runner.
