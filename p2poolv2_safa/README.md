@@ -573,6 +573,40 @@ What follows from compiling the pin in:
   another covenant for the same parameters (another address), so it no
   longer serves those vaults; chipnet needs a new deployment.
 
+**The covenant does not learn the switch from the chain**, although a
+mainnet vault could then start before May 2027. The branch
+`proposal/safa-onchain-switch-proof` has it built and tested: a 16-byte state
+that ends in the switch block, set once for each vault by a proof of 12
+headers around the switch, for 285 bytes more script. It was given up because
+anyone who mines can prove a wrong block, and a wrong block stays in the vault
+for good:
+
+| Proved block less the true one | Real blocks afterwards | Work for the 12 forged headers, in Bitcoin Cash blocks |
+|---|---|---|
+| +22 | accepted: 1.0488 times the expected target, limit 1.05 | 10.14 |
+| +23 | refused: 1.0511 times | 10.16 |
+| +100 | refused | 12.23 |
+| -321 | refused: 2.0043 times harder, limit 2 | 4.44 |
+| -1,440, a vault not claimed for 10 days | refused | 0.30 |
+| -2,880, a vault not claimed for 20 days | refused | 0.0094 |
+| -5,534, down to the lowest block that branch takes (998,000) if the switch comes at 1,003,534 | refused | 0.000016 |
+
+A block above the true one can be proved to every vault that has not switched,
+even one claimed a block earlier. A block below it needs a vault whose last
+claim is older than that block. The forged headers need no link to the real
+chain, so they can be mined weeks ahead, and the same 960 bytes serve for every
+vault. The true proof becomes valid at the same moment as the forged one. After
+that the miners of Bitcoin Cash are shut out and the forger mines the vault
+alone, because the covenant holds a header's hash against the token's target
+and checks only the range of its `nBits`.
+
+A proof of 100 headers would make this about eight times as dear for a vault in
+use and leave it almost free for one that sleeps. A waiting time in which a
+better proof wins needs someone who watches, and a larger state. So a mainnet
+covenant gets the block compiled in once it is known, which is after
+2027-05-15. The tests are in `p2poolv2_safa/tests/switch_proof.rs` on that
+branch.
+
 **The lock time** counts ticks too. CHIP-2025-03 makes a transaction with
 lock height `L` final in the first block whose ticks pass `600 × L`. The
 claim used to run `<H> OP_CHECKLOCKTIMEVERIFY` with the coinbase's block
@@ -797,10 +831,10 @@ binds the time, and the vault pays its own fee.
 
 ## Open
 
-- Mainnet 2027-05-15 faster-blocks activation is still governed by median time past (`upgrade2027ActivationTime = 1810382400`) in BCHN `master` and Knuth, not a pinned block height. A covenant compiled without that switch block height stops accepting post-switch blocks at that block.
+- Mainnet 2027-05-15 faster-blocks activation is still governed by median time past (`upgrade2027ActivationTime = 1810382400`) in BCHN `master` and Knuth, not a pinned block height. A covenant compiled without that switch block height stops accepting post-switch blocks at that block, and one that learns the height from the chain [can be given a wrong one](#one-minute-blocks-chip-2025-03). The mainnet genesis therefore comes after the switch, with the height compiled in.
 - An independent outside security audit of the covenant has not been performed. A line-by-line review by an AI agent is recorded in [`REVIEW.md`](REVIEW.md).
 - Who funds the vaults. Claims pay their fees from the vault, about 3.0 to 3.9 BCH a year across the threads at the DAA pace, so a token lives on its seed and on top-ups; a vault without satoshis for a claim fee waits for a top-up. The seed and the emission constants are a proposal for a test token.
-- The residual risks in `docs/merge-mining.md`: any SHA-256 work with a header that passes these format checks can mine a token, and eCash headers share the BCH ASERT anchor, so only the height bound stops them.
+- The residual risks in Pickaxe's `docs/merge-mining.md`: any SHA-256 work with a header that passes these format checks can mine a token, and eCash headers share the BCH ASERT anchor, so only the height bound stops them.
 
 ## Regtest evidence and reproduction
 
@@ -810,13 +844,14 @@ Run the v2 real-node suite against local Docker images `bchn-test:29.2.0` and `b
 cargo nextest run --locked -p p2poolv2_safa --test bchn_regtest --run-ignored only --no-capture
 ```
 
-All four ignored tests passed on 2026-12-26:
+The first four ignored tests passed on 2026-12-26 with the times below, and all five passed on 2026-12-31:
 
 - `chipnet_exact_covenant_on_bchn_29_2_0` (1.73 s on `bchn-test:29.2.0`) and `chipnet_exact_covenant_on_bchn_mr2184` (1.87 s on `bchn-mr2184-test:local`): compiled the exact 1,394-byte chipnet `safa.cash` (`fee_k` 1,975, `lock_hash` `7ed57cc7...8bc1e7`), deployed and mined genesis, mined real P2Pool-format `CTMM v2` coinbase blocks via `submitblock`, rejected lock height `L - 1`, rejected final sequence with CLTV, rejected wrong-thread spends and altered thread bytes, accepted and mined split claims, rejected top-ups of `+0` sat, `-1` sat, and `-1` token, accepted and mined a `+1` sat top-up followed by a claim using the pre-top-up proof, rejected a dry 1,000-satoshi vault claim (`64: dust`) until a `+20,000` satoshi top-up and then mined the claim, and exercised a halving boundary (`1,000 -> 750 -> 500`, rejecting era-0 reward `250`, accepting era-1 reward `125`).
 - `asert_band_and_600_to_60_switch_on_bchn_mr2184` (18.01 s on `bchn-mr2184-test:local` with `-upgrade2027activationtime=1700000000`, `S_reg = 121`, `ticks = 72,600`): verified pre-switch and post-switch ASERT band edges on both sides of the hard and easy limits, refused `powLimit` when `allow_pow_limit = false`, refused the 10x harder pre-switch formula after the switch, rejected a post-switch claim at `h_post + 8` (`64: bad-txns-nonfinal`) and mined it at `h_post + 9` into `h_post + 10` (`h_post = 142`, `ticks = 73,860`, `lock_height = 124`), and rejected a SplitCap-ASERT block-counted target while mining the tick-counted target.
 - `claimer_mainnet_scale_large_mempool_and_full_blocks` (20.31 s on `bchn-test:29.2.0` with `-blockmaxsize=8000000 -maxmempool=300`, 2,100 standard 70-output background transactions in the mempool and mined into a 4,818,929-byte block with 2,103 transactions): baseline sequential verbose `getrawtransaction(txid, true)` scanned 2,100 mempool transactions in 7,344.0 ms (48,731,490 bytes JSON); the new cold raw-hex bounded-batch scan finished in 1,169.2 ms (4,815,300 bytes raw, 2,100 RPCs); a warm poll with 0 new transactions finished in 8.0 ms (0 `getrawtransaction` calls, 0 `getblock` calls); a chained unconfirmed spend resolved via `getmempoolentry.spentby` in 2.84 ms (1 `getmempoolentry`, 1 `getrawtransaction`, 0 list or block calls); verbose `getblock(hash, 2)` on the 4.82 MB block took 5,833.7 ms (48,785,920 bytes JSON); raw binary `getblock(hash, 0)` followed both vault hops in that block in 769.8 ms (1 `getblock` call, 0 mempool list calls).
+- `claimer_follows_an_unconfirmed_move_across_a_reorg` (on `bchn-test:29.2.0`, added 2026-12-31): the last block the claimer scanned is replaced while a top-up of its vault waits in the mempool, and the claimer follows the top-up; a claimer that sees the same move only after it was mined stops with `anchor changed` and keeps its journal.
 
-Live end-to-end rehearsal on private BCHN MR 2184 regtest (2026-12-26, unmodified `safa`, `p2poolv2`, `p2poolv2_cli`, and `sv2_cpu_miner` binaries built at `4152cb7d`, spare `127.0.0.1` ports only, container and data deleted after the run):
+Live end-to-end rehearsal on private BCHN MR 2184 regtest (2026-12-26, unmodified `safa`, `p2poolv2`, `p2poolv2_cli`, and `sv2_cpu_miner` binaries built at `4152cb7d`, spare `127.0.0.1` ports only, container and data deleted after the run). Its scripts are in `p2poolv2_safa/rehearsal` on the branch `wip/20261226-safa-rehearsal-scripts` and stay there, because they are Python and this repository takes Rust only:
 
 - Setup and negative checks: funding transaction `0d17d15469cf7e99f8157c5b68a0d525a10c6512e2d9984ac81b6c48ac00e78e` (`0.081` at `vout: 0`, tip height `111`); `safa genesis` compiled the 1,394-byte chipnet covenant (`fee_k` 1,975, `lock_hash` `7ed57cc76673c556222810f4d5794d4a835443810aa79e5901f958904b8bc1e7`, `category` wire `8ee700ac486c1bc84a98d9e212650ca125d5a0685b7c15f8997ecf6954d1170d`, `target_bits` `203fffff` for CPU mining); BCHN signed the printed `sign_with` call verbatim (`complete: true`) and mined genesis `150be712ee5f75f8ab774648c30fc307f8eeb5f115041ad450545ca2a041d034` (585 bytes, 4 vaults of `2,000,000` satoshis and `525,000,000,000,000` tokens each). Pasting `safa leaf`'s `token` object verbatim into `merge-tokens.json` caused `p2poolv2` to shut down with `unknown field payout_hash, expected one of category, lock_hash, state_hash, target_bits, max_height`. Pointing `safa claimer --once` with `p2pool_config` directly at raw BCHN regtest parsed `[bitcoinrpc]` cleanly and refused with `RPC network does not match the deployment`.
 - Five live scenarios on fresh genesis vaults 2 and 3 (every claim 2,293 bytes, fee 2,384 satoshis, dust 3 x 800 satoshis, recipient outputs `4,900,500,000` miner, `50,000,000` donation, `49,500,000` fee verified by `gettxout`):
