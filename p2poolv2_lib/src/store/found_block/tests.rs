@@ -776,6 +776,7 @@ fn test_get_accepted_found_block_share_hashes_excludes_candidates_orphans_and_un
     let accepted_hashes = store
         .get_accepted_found_block_share_hashes(&[
             unknown.block_hash(),
+            candidate.block_hash(),
             accepted.block_hash(),
             BlockHash::from_byte_array([0x77; 32]),
             orphaned.block_hash(),
