@@ -14,7 +14,10 @@
 //! miner of a known size.
 //!
 //! The ASIC starts anew at every turn, which costs it some hashrate. That
-//! slows all miners alike.
+//! slows all miners alike. How much depends on the ASIC: an Avalon Nano 3S
+//! needs a little over a second until it finds anything on a new job, with
+//! `clean_jobs` or without, so it finds nothing in turns of half a second and
+//! about 1.2 TH/s in turns of three seconds.
 
 mod channel;
 mod device;
