@@ -1260,8 +1260,7 @@ pub struct MinerCredits {
     /// slice is drawn at on Bitcoin Cash (`payout_levels`); `None` on
     /// Bitcoin, which has no levels, and on a donation or fee recipient,
     /// which is never drawn. A share owner has the level of the payee its own
-    /// newest credited entry pays, so both addresses of a miner give the same
-    /// one.
+    /// newest credited entry pays.
     pub payout_level: Option<u8>,
 }
 
