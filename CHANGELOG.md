@@ -45,6 +45,15 @@ genesis re-pin.
     `AllocateMiningJobToken` identity.
   - Until version 3 is active the option has no effect, and the node warns once
     when a miner gets a coinbase longer than it can read.
+- The node says when a miner works on an old job (#428). A device that cannot
+  read a job goes on with the last one it could, and nothing showed it: its
+  work was accepted for a while, soon counted for nothing and was then
+  refused, and the figure for refused shares stayed at 0. Two minutes after
+  the chain moved on the node logs a warning, and the Miners page and
+  `/miners` (`on_old_jobs`) show it with the worker until it takes up a new
+  job. Where `max-coinbase=` can help, they name the size of the newest
+  coinbase. `shares_rejected_total` now counts every refused submission, not only
+  one below the miner's difficulty.
 - What wallets need to show and own shares, stage 1 of #175. No share-chain
   rule or store format change:
   - `GET /chain_info` says which share chain the node is on: `base_chain`,
@@ -824,6 +833,19 @@ genesis re-pin.
 
 ### Changed
 
+- A template that only brings new transactions waits for the job on the next
+  share, for at most a minute, and no longer makes a job of its own every ten
+  seconds. An Avalon Nano 3 hands in nothing for a second after each new job;
+  on the live chipnet pool these jobs took about 9% of its time. A new block,
+  new nBits or a template worth 1% more still goes out at once.
+- The node hears the `hashblock` and `rawtx` feeds of its Bitcoin Cash node
+  with its own code instead of libzmq 4.3.4, a C++ library that every build
+  compiled. The config stays as it is: `tcp://HOST:PORT`, or `ipc://PATH` on
+  Unix. Any other address ends the start; libzmq also took some that cannot
+  work, such as one with port 0, and `ipc://@NAME`, a socket without a file.
+  The log now says when a feed stands and warns once for each outage; before,
+  a wrong address or a node without ZeroMQ went unnoticed. 16 packages are gone
+  from `Cargo.lock`.
 - Release builds check the integer arithmetic of the workspace crates for
   overflow (`overflow-checks = true`); dependencies keep the release default.
   With `panic = "abort"` an overflow stops the node instead of going on with a
@@ -1247,11 +1269,22 @@ genesis re-pin.
   tickets only while it is of use. It goes when the wallet ends it, does not
   answer or owns no shares here; before, every further ticket waited five
   minutes for such a wallet until the node was restarted. It stays when the
-  user declines one signature, for which WalletConnect had to pair again. A
+  wallet refuses one request, for which WalletConnect had to pair again. A
   WalletConnect session on another network, or without the methods the node
   needs, is refused at the wallet too, not on the page alone.
 - A WalletConnect wallet that sends faster than the node reads no longer fills
   the node's memory: at most 16 of its messages wait, and the rest are dropped.
+- An operator's WalletConnect pairing works for later tickets as well. The
+  relay takes messages for a session only from the two that made it, and the
+  node logged in as somebody new for every ticket, so the relay refused the
+  second one (`Topic(NotParticipant)`). A pairing that the relay refuses is
+  dropped, and the next ticket pairs again. Two tickets at once go to the
+  wallet one after the other, because the relay hands an answer to the newest
+  connection alone; the page of the second says so.
+- The node confirms a message of the WalletConnect relay with the id as the
+  relay sent it. It gave the relay's number back as text.
+- A wallet whose first shares are only minutes old is told when they count:
+  about 17 minutes after they were found.
 - A node that syncs no longer drops honest peers over an uncle at the height of
   a trusted share. The node refuses that uncle, and every honest peer serves it.
   When a page of headers ended with it, or held it and brought nothing new, the
@@ -1263,8 +1296,12 @@ genesis re-pin.
   for it for up to 70 seconds, and no longer ends right after its start with
   `Address already in use`. It still ends when the port is taken after that, and
   at once when a server answers on it. The Electrum server waits in the same
-  way. The default ports of both, 46884 and 50001, lie in the range from which
-  Linux takes the ports of outgoing connections.
+  way and goes on trying after that. The default ports of both, 46884 and 50001,
+  lie in the range from which Linux takes the ports of outgoing connections.
+- `nix build` can build the node again. The flake handed the crates Rust and
+  Cargo files and the genesis blocks only, so the build stopped at the first
+  other file that a crate includes. It hands over all committed files now, and a
+  workflow builds the package every week and when the flake changes.
 - `/miner` and `/payouts` count payout addresses that lock with one script as
   one payee, as the coinbase does. A hand-made share can name a script under
   another network class; `/payouts` then listed the same address twice, each

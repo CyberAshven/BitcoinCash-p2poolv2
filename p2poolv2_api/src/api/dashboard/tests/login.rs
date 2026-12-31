@@ -80,9 +80,11 @@ async fn a_login_waits_until_the_shares_are_counted() {
     let (status, page, _) = press(&state, "wizard", &[]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(page.contains("counting the shares"), "{page}");
+    assert!(page.contains("type the two addresses in"), "{page}");
     let (status, page, _) = press(&state, "walletconnect", &[]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(page.contains("counting the shares"), "{page}");
+    assert!(page.contains("type the two addresses in"), "{page}");
 }
 
 #[tokio::test]

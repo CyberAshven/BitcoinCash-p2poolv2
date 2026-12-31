@@ -1,0 +1,57 @@
+name: Nix package
+
+# Builds the node as flake.nix packages it and opens its development shell.
+# Nothing else does, so a file or a library that the crates need and the flake
+# does not hand over shows only here.
+
+on:
+  pull_request:
+    branches: ["main", "alpha"]
+    paths:
+      - "flake.nix"
+      - "flake.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/nix.yml"
+  schedule:
+    - cron: "17 4 * * 3" # Wednesdays 04:17 UTC: the crates change under the flake
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As in rust.yml: a newer push to a pull request cancels the older run, and
+# every other run has a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Nix package
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      NIX_CONFIG: experimental-features = nix-command flakes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Scheduled workflows start on the default branch; develop on alpha.
+          ref: ${{ github.event_name == 'schedule' && 'alpha' || github.ref }}
+          persist-credentials: false
+
+      # Ubuntu's own package, so no installer script and no further action.
+      - name: Install Nix
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q nix-bin nix-setup-systemd
+          sudo git config --system --add safe.directory "$PWD"
+
+      # Without the option Nix updates a lock file that does not fit the flake
+      # and builds from versions that nobody pinned.
+      - name: Build the node
+        run: |
+          sudo --preserve-env=NIX_CONFIG nix build --no-update-lock-file --print-build-logs .#p2poolv2_node
+          ./result/bin/p2poolv2 --version
+
+      - name: Open the development shell
+        run: sudo --preserve-env=NIX_CONFIG nix develop --no-update-lock-file --command cargo --version

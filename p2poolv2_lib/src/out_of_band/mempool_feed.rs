@@ -9,8 +9,9 @@
 //! double-spend proof of the two.
 
 use crate::out_of_band::service::OutOfBandHandle;
+use crate::utils::zmq_feed::follow;
 use bitcoin::Transaction;
-use tracing::{debug, error, info};
+use tracing::debug;
 
 /// The feed's ZMQ topic.
 const ZMQ_RAWTX: &str = "rawtx";
@@ -26,53 +27,29 @@ pub fn spending_transaction(
 
 /// Subscribe to the raw transaction feed at `address` and pass every
 /// transaction that spends coins to `service`, on a thread of its own. Returns an
-/// error only when the socket cannot be set up; a feed that goes quiet
+/// error only when the subscription cannot be set up; a feed that goes quiet
 /// leaves the service's lookup on every template.
 pub fn start_mempool_feed(address: &str, service: OutOfBandHandle) -> Result<(), String> {
-    let context = zmq::Context::new();
-    let socket = context
-        .socket(zmq::SUB)
-        .map_err(|error| format!("Failed to create the raw transaction ZMQ socket: {error}"))?;
-    socket
-        .set_subscribe(ZMQ_RAWTX.as_bytes())
-        .map_err(|error| format!("Failed to subscribe to {ZMQ_RAWTX}: {error}"))?;
-    socket
-        .connect(address)
-        .map_err(|error| format!("Failed to connect to {address}: {error}"))?;
-    info!("Following the node's transactions at {address} for the out-of-band service");
-    std::thread::spawn(move || {
-        loop {
-            match socket.recv_multipart(0) {
-                Ok(parts) => {
-                    let [topic, body, _sequence] = parts.as_slice() else {
-                        continue;
-                    };
-                    if topic.as_slice() != ZMQ_RAWTX.as_bytes() {
-                        continue;
-                    }
-                    match spending_transaction(body) {
-                        Ok(Some(transaction)) => service.public_spend(transaction),
-                        Ok(None) => {}
-                        Err(error) => {
-                            debug!("The raw transaction feed sent bytes that are not one: {error}")
-                        }
-                    }
-                }
-                Err(error) => {
-                    error!("The raw transaction feed failed: {error}");
-                    return;
-                }
+    follow(address, ZMQ_RAWTX, move |body| {
+        match spending_transaction(&body) {
+            Ok(Some(transaction)) => service.public_spend(transaction),
+            Ok(None) => {}
+            Err(error) => {
+                debug!("The raw transaction feed sent bytes that are not one: {error}")
             }
         }
-    });
-    Ok(())
+        true
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::out_of_band::service::OutOfBandCmd;
     use crate::out_of_band::test_support::{coin, tx};
+    use crate::utils::zmq_feed::test_node::{COINBASE, TestNode, bytes, message};
     use bitcoin::consensus::serialize;
+    use std::io::Write;
 
     #[test]
     fn a_transaction_passes_whole() {
@@ -93,32 +70,25 @@ mod tests {
 
     #[tokio::test]
     async fn a_published_transaction_reaches_the_service() {
-        let address = "tcp://127.0.0.1:28398";
-        let context = zmq::Context::new();
-        let publisher = context.socket(zmq::PUB).unwrap();
-        publisher.bind(address).unwrap();
+        let node = TestNode::start();
         let (handle, mut commands) = OutOfBandHandle::new();
-        start_mempool_feed(address, handle).unwrap();
+        start_mempool_feed(&node.address(), handle).unwrap();
+        let mut subscriber = node.subscriber(ZMQ_RAWTX);
         let transaction = tx(&[coin(7, 1)], &[1_000]);
-        let bytes = serialize(&transaction);
-        let received = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                publisher
-                    .send_multipart([ZMQ_RAWTX.as_bytes(), &bytes[..], &[0, 0, 0, 0][..]], 0)
-                    .unwrap();
-                if let Ok(Some(command)) =
-                    tokio::time::timeout(std::time::Duration::from_millis(100), commands.recv())
-                        .await
-                {
-                    return command;
-                }
-            }
-        })
-        .await
-        .expect("the feed must pass the transaction on");
+        // Neither a coinbase nor junk stops the feed.
+        subscriber.write_all(&bytes(COINBASE)).unwrap();
+        subscriber
+            .write_all(&message(ZMQ_RAWTX, &[1, 2, 3]))
+            .unwrap();
+        subscriber
+            .write_all(&message(ZMQ_RAWTX, &serialize(&transaction)))
+            .unwrap();
+        let received = tokio::time::timeout(std::time::Duration::from_secs(5), commands.recv())
+            .await
+            .expect("the feed must pass the transaction on");
         assert!(matches!(
             received,
-            crate::out_of_band::service::OutOfBandCmd::PublicSpend(public) if public == transaction
+            Some(OutOfBandCmd::PublicSpend(public)) if public == transaction
         ));
     }
 }

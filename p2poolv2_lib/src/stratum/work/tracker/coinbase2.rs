@@ -43,6 +43,11 @@ impl Coinbase2 {
         }
     }
 
+    /// How many bytes it has.
+    pub(crate) fn size(&self) -> usize {
+        self.head.len() / 2 + (self.shared.len() - self.shared_start) + self.tail.len() / 2
+    }
+
     /// The bytes in order: the miner's own, the shared ones, the miner's own.
     pub(crate) fn parts(&self) -> Result<[Cow<'_, [u8]>; 3], FromHexError> {
         Ok([
@@ -125,6 +130,14 @@ mod tests {
         let coinbase2 = Coinbase2::new("08aa".into(), shared, 2, "bb".into());
 
         assert_eq!(coinbase2.to_bytes(), Ok(vec![0x08, 0xaa, 0x00, 0xbb]));
+    }
+
+    #[test]
+    fn the_size_is_the_number_of_bytes() {
+        let shared = Arc::from([0xff, 0xee, 0x00]);
+        let coinbase2 = Coinbase2::new("08aa".into(), shared, 2, "bb".into());
+
+        assert_eq!(coinbase2.size(), 4);
     }
 
     #[test]

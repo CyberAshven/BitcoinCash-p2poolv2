@@ -75,7 +75,7 @@ const USER_DISCONNECT: &str = "user_disconnect";
 const ADDRESSES_PER_PATH: u32 = 100;
 
 /// Why a wallet that connected cannot sign a ticket.
-pub(super) const NO_SHARE_WORK: &str = "No address with share work in the last week was found in this wallet. Check that the wallet is the one that owns your p2pool: share address, or go back and sign the line by copy and paste.";
+pub(super) const NO_SHARE_WORK: &str = "No address with share work in the last week was found in this wallet. A share counts from about 17 minutes after it was found. Check that the wallet is the one that owns your p2pool: share address, or go back and sign the line by copy and paste.";
 
 /// How long a pairing or signing request may wait for the wallet.
 const PAIRING_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -344,7 +344,7 @@ async fn counted_status(out_of_band: &OutOfBand) -> Result<NotesStatus, String> 
         .ok_or_else(|| "The out-of-band service has stopped.".to_string())?;
     if !status.work_counted {
         return Err(
-            "This node is still counting the shares of the last week. Try again in a few minutes."
+            "This node is still counting the shares of the last week. That takes a few minutes after its start, and longer in a pool that finds few shares."
                 .to_string(),
         );
     }
@@ -433,7 +433,9 @@ pub(super) async fn prepare_login(
     out_of_band: &OutOfBand,
     network: BitcoinCashNetwork,
 ) -> Result<Errand, String> {
-    counted_status(out_of_band).await?;
+    counted_status(out_of_band)
+        .await
+        .map_err(|reason| format!("{reason} You can type the two addresses in instead."))?;
     Ok(Errand::Login(network))
 }
 
@@ -2393,7 +2395,9 @@ mod tests {
             },
         )
         .await;
-        assert!(failure(status).contains("No address with share work"));
+        let reason = failure(status);
+        assert!(reason.contains("No address with share work"), "{reason}");
+        assert!(reason.contains("about 17 minutes after"), "{reason}");
         assert!(sessions.saved().await.is_none());
     }
 
