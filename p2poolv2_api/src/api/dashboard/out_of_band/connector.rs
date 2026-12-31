@@ -145,8 +145,9 @@ pub(crate) enum JobStatus {
     Connecting { wallet: String },
     /// The wallet is being asked to sign the line with `address`.
     Signing { wallet: String, address: String },
-    /// The wallet is being asked for a signature the connector can check but
-    /// not use for a ticket, with a note about why.
+    /// The wallet is connected and the signature is not there yet, with a note
+    /// about why: it can be checked but not used for a ticket, or an earlier
+    /// request has to be answered first.
     Waiting { wallet: String, note: String },
     /// The wallet signed, and this is what came of the transaction.
     Told(Outcome),
