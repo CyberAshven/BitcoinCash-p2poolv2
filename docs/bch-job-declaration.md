@@ -113,7 +113,8 @@ is fixed:
 
 The PPLNS outputs follow the [hybrid payout rule](architecture/bch-hybrid-payouts.md)
 at the coinbase limit of a token share or a no-token share, as output 0
-makes the share.
+makes the share, or at the limit the token carries (`max-coinbase=`) when
+that is lower.
 
 ## Rules a declared job must meet
 
@@ -147,7 +148,8 @@ node's log, unless a code is given.
 6. The coinbase is as above: version, sequence, lock time, a Bitcoin Cash
    P2PKH share owner, a valid output 0, a value within BCH's money range,
    and outputs equal to the node's rebuild byte for byte, within the
-   coinbase limit, the template's `max_coinbase_size`. Its parts around the
+   coinbase limit: the template's `max_coinbase_size`, or the limit the
+   token carries when that is lower. Its parts around the
    extranonce are at most 65,535 bytes each, unless the connection
    negotiated `0x4C54`, which carries longer outputs in
    `SetCustomMiningJob.CoinbaseOutputs` chunks.

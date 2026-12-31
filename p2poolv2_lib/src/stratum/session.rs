@@ -118,7 +118,7 @@ impl<D: DifficultyAdjusterTrait> Session<D> {
     /// theirs as it is.
     ///
     /// Before share version 3 no share can keep the limit. The first time a
-    /// job is then longer than the miner can read, a warning says so.
+    /// job is then longer than the limit, a warning says so.
     pub(crate) fn job_params(
         &mut self,
         prepared: &PreparedNotifyParams,
@@ -132,10 +132,10 @@ impl<D: DifficultyAdjusterTrait> Session<D> {
         if !self.coinbase_limit_warned && params.outgrows(self.coinbase_limit) {
             self.coinbase_limit_warned = true;
             warn!(
-                "{} cannot read the pool's coinbase: it has {} bytes, and max-coinbase= asked for \
-                 at most {}. The share chain keeps that limit from share version {} on, which its \
-                 miners have not voted in yet",
-                self.username.as_deref().unwrap_or("A miner"),
+                "The device of {} may not read the pool's coinbase: it has {} bytes, and its \
+                 max-coinbase= sets a limit of {}. The share chain keeps that limit from share \
+                 version {} on, which its miners have not voted in yet",
+                self.username.as_deref().unwrap_or("a miner"),
                 params.coinbase_size(),
                 self.coinbase_limit.bytes().unwrap_or_default(),
                 crate::shares::share_version::BCH_SHARE_VERSION_3,

@@ -196,23 +196,23 @@ use rand::{RngExt, rng};
 use std::collections::HashMap;
 #[cfg(test)]
 use std::collections::VecDeque;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use std::net::SocketAddr;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use std::time::Duration;
 #[cfg(test)]
 use template_distribution_sv2::{
     NewTemplateOwned, RequestTransactionDataSuccessOwned, SetNewPrevHashOwned,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use tokio::net::TcpListener;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use tokio::net::TcpStream;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use tokio::sync::mpsc;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use tokio::time::timeout;
 
 /// Reference-codec client for tests of the authenticated SV2 wire exchange.
@@ -511,9 +511,8 @@ impl TestSv2Server {
 }
 
 /// What a client asked a [`TestSocksProxy`] to connect to.
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SocksRequest {
+pub struct SocksRequest {
     /// The request's address type: 1 an IPv4 address, 3 a name, 4 an IPv6
     /// address.
     pub address_type: u8,
@@ -528,18 +527,16 @@ pub(crate) struct SocksRequest {
 /// router's. Whatever a `CONNECT` names, the proxy relays the connection to
 /// its `upstream`, as Tor carries an onion name to the service behind it;
 /// without an upstream it answers "connection refused".
-#[cfg(test)]
-pub(crate) struct TestSocksProxy {
+pub struct TestSocksProxy {
     /// `HOST:PORT` the proxy listens on.
     pub address: String,
     requests: mpsc::UnboundedReceiver<SocksRequest>,
 }
 
-#[cfg(test)]
 impl TestSocksProxy {
     /// Start the proxy. With `ask_username` it picks username/password
     /// authentication, as Tor does when a client offers it.
-    pub(crate) async fn start(upstream: Option<SocketAddr>, ask_username: bool) -> Self {
+    pub async fn start(upstream: Option<SocketAddr>, ask_username: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let (requests_tx, requests) = mpsc::unbounded_channel();
@@ -553,7 +550,7 @@ impl TestSocksProxy {
     }
 
     /// The next `CONNECT` a client sent.
-    pub(crate) async fn next_request(&mut self) -> SocksRequest {
+    pub async fn next_request(&mut self) -> SocksRequest {
         timeout(Duration::from_secs(5), self.requests.recv())
             .await
             .expect("no SOCKS5 request reached the test proxy")

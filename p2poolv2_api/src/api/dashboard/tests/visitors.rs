@@ -9,10 +9,13 @@ use super::out_of_band::{
     LOGIN, TRANSACTION, build_state_with_offer, credentials, post_to, routes, share_key, silence,
 };
 use super::*;
-use crate::api::dashboard::out_of_band::PAGE;
+use crate::api::dashboard::out_of_band::connector::JobStatus;
 use crate::api::dashboard::out_of_band::visit::{MAX_VISIT_BYTES, MAX_VISITS, VISIT_WAIT};
+use crate::api::dashboard::out_of_band::{Outcome, PAGE, cashconnect, walletconnect, wizard};
+use crate::api::endpoints::out_of_band::OutOfBand;
 use bitcoin::hashes::Hash;
 use p2poolv2_lib::config::BitcoinCashNetwork;
+use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::out_of_band::bar::Route;
 use p2poolv2_lib::out_of_band::envelope::{Commit, Note};
 use p2poolv2_lib::out_of_band::offer::Offer;
@@ -21,6 +24,7 @@ use p2poolv2_lib::out_of_band::service::{
     Accepted, Fate, News, OutOfBandCmd, Placed, Refused, Settled, Tip,
 };
 use p2poolv2_lib::out_of_band::voucher;
+use p2poolv2_lib::test_utils::{SocksRequest, TestSocksProxy};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::{JoinHandle, JoinSet};
@@ -188,67 +192,59 @@ async fn a_visitor_wallet_connection_waits_for_the_share_count() {
     }
 }
 
+/// A node that hides its IP address asks its Tor proxy for the relays, by
+/// name, and connects to none of them itself.
 #[tokio::test]
 async fn visitor_wallet_connector_sessions_are_created_and_fail_without_a_relay() {
+    let mut proxy = TestSocksProxy::start(None, false).await;
     let node = PublicNode::new(Vec::new()).await;
-    let out_of_band = node.state.out_of_band.as_ref().unwrap();
-    let wc_token = crate::api::dashboard::out_of_band::walletconnect::start_visitor_for_test(
-        out_of_band,
-        BitcoinCashNetwork::Chipnet,
-    )
-    .await
-    .unwrap();
-    let cc_token = crate::api::dashboard::out_of_band::cashconnect::start_visitor_for_test(
-        out_of_band,
-        BitcoinCashNetwork::Chipnet,
-    )
-    .await
-    .unwrap();
-    let wc = out_of_band
-        .walletconnect
-        .jobs()
-        .get(&wc_token)
+    let running = node.state.out_of_band.clone().unwrap();
+    let out_of_band = OutOfBand::from(OutOfBandHandles {
+        max_inputs: running.max_inputs,
+        service: running.service,
+        notes: running.notes,
+        wallet_relay_proxy: Some(proxy.address.clone()),
+    });
+    let network = BitcoinCashNetwork::Chipnet;
+    let asked_for = |relay: &str| SocksRequest {
+        address_type: 3,
+        host: relay.as_bytes().to_vec(),
+        port: 443,
+        username: None,
+    };
+
+    let token = wizard::start_visitor_for_test(&out_of_band, network)
         .await
         .unwrap();
-    let cc = out_of_band.cashconnect.jobs().get(&cc_token).await.unwrap();
-    match wc.status() {
-        crate::api::dashboard::out_of_band::connector::JobStatus::Pairing { uri, .. } => {
-            assert!(uri.starts_with("wc:"), "{uri}");
-        }
-        other => panic!("expected WalletConnect pairing, got {other:?}"),
-    }
-    match cc.status() {
-        crate::api::dashboard::out_of_band::connector::JobStatus::Pairing { uri, .. } => {
-            assert!(uri.starts_with("bch-cc-v1:"), "{uri}");
-        }
-        other => panic!("expected CashConnect pairing, got {other:?}"),
-    }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let wc = out_of_band
-            .walletconnect
-            .jobs()
-            .get(&wc_token)
-            .await
-            .unwrap();
-        let cc = out_of_band.cashconnect.jobs().get(&cc_token).await.unwrap();
-        let wc_failed = matches!(
-            wc.status(),
-            crate::api::dashboard::out_of_band::connector::JobStatus::Failed { .. }
-        );
-        let cc_failed = matches!(
-            cc.status(),
-            crate::api::dashboard::out_of_band::connector::JobStatus::Failed { .. }
-        );
-        if wc_failed && cc_failed {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "connector jobs did not fail against the local test relay"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let job = out_of_band.wizard.get(&token).await.unwrap();
+    assert!(matches!(job.status(), JobStatus::Pairing { uri, .. } if uri.starts_with("wiz:")));
+    assert_eq!(proxy.next_request().await, asked_for("relay.riften.net"));
+
+    let token = walletconnect::start_visitor_for_test(&out_of_band, network)
+        .await
+        .unwrap();
+    let jobs = out_of_band.walletconnect.jobs();
+    let job = jobs.get(&token).await.unwrap();
+    assert!(matches!(job.status(), JobStatus::Pairing { uri, .. } if uri.starts_with("wc:")));
+    assert_eq!(
+        proxy.next_request().await,
+        asked_for("relay.walletconnect.org")
+    );
+
+    let token = cashconnect::start_visitor_for_test(&out_of_band, network)
+        .await
+        .unwrap();
+    let jobs = out_of_band.cashconnect.jobs();
+    let job = jobs.get(&token).await.unwrap();
+    assert!(
+        matches!(job.status(), JobStatus::Pairing { uri, .. } if uri.starts_with("bch-cc-v1:"))
+    );
+    assert_eq!(proxy.next_request().await, asked_for("nostr.infra.cash"));
+    let failed = jobs.end_of(&token).await;
+    assert!(
+        matches!(&failed, JobStatus::Failed { reason } if reason.ends_with("this node's Tor proxy did not connect to it")),
+        "{failed:?}"
+    );
 }
 
 #[tokio::test]
@@ -349,6 +345,33 @@ async fn a_wallet_connection_shows_its_state_without_script() {
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert!(page.contains("no shares"));
     assert!(!page.contains("<script"));
+}
+
+/// As after a pasted signature, not as a connection that failed.
+#[tokio::test]
+async fn a_transaction_signed_in_a_wallet_waits_for_its_verdict() {
+    let node = PublicNode::new(Vec::new()).await;
+    let id = payload().id();
+    let waits = JobStatus::Told(Outcome::Waits {
+        id,
+        reason: Some("the tip moved".to_string()),
+    });
+    let sessions = &node.state.out_of_band.as_ref().unwrap().wizard;
+    sessions
+        .insert_for_test("deadbeef".to_string(), waits, PAGE)
+        .await;
+    let (status, page, headers) = get_with(
+        &node.state,
+        "/dashboard/transaction/wizard/deadbeef",
+        public(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(page.contains("It waits for its turn."), "{page}");
+    assert!(page.contains(&format!("/dashboard/transaction?id={id}")));
+    assert!(!page.contains("did not complete"));
+    assert!(!page.contains("http-equiv=\"refresh\""));
 }
 
 /// Nobody's shares count before that, on a node that has just started.
