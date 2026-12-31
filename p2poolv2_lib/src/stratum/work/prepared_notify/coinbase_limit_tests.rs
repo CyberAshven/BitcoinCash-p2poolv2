@@ -382,8 +382,10 @@ fn a_coinbase_paying_the_share_alone_fits_the_smallest_limit() {
     .unwrap();
 
     assert_eq!(payouts.outputs.len(), 3);
-    assert!(
-        crate::accounting::payout::coinbase_budget::BCH_COINBASE_BYTES_BESIDE_PAYOUTS + 3 * 44
-            <= CoinbaseLimit::SMALLEST_BYTES
-    );
+    const {
+        assert!(
+            crate::accounting::payout::coinbase_budget::BCH_COINBASE_BYTES_BESIDE_PAYOUTS + 3 * 44
+                <= CoinbaseLimit::SMALLEST_BYTES
+        );
+    }
 }
