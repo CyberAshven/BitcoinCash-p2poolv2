@@ -512,7 +512,7 @@ entries and the group counts add up to `weak_count`
 | Rule | Value | Source |
 |---|---|---|
 | Uncles a header names | at most 3; checked at decode, on arrival and in full validation | `MAX_UNCLES`, `lib/shares/validation/mod.rs:217`; `lib/shares/share_block/mod.rs:477` |
-| Repeats | none in one header | `validate_uncles`, `lib/shares/validation/mod.rs:2419` |
+| Repeats | none in one header | `validate_uncles`, `lib/shares/validation/mod.rs:2443` |
 | Height | below the nephew, and at most 3 below it (`nephew_height - uncle_height <= 3`, nephew height = parent height + 1) | `MAX_UNCLES_DEPTH`, `lib/store/dag_store.rs:19`; `validate_uncle_positions`, `lib/shares/validation/mod.rs:1277` |
 | Ancestry | not one of the nephew's 3 nearest ancestors | same |
 | One nephew (`uncle-once`) | not already named by one of those 3 ancestors | same; `BCH_UNCLE_ONCE_RULE_TAG`, line 202 |

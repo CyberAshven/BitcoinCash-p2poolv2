@@ -53,7 +53,7 @@ the same output layout.
 |---|---|---|
 | version | 2 (`02000000`) | `Version::TWO` at `lib/shares/validation/mod.rs:2020` and `lib/stratum/work/coinbase.rs:449` |
 | input count | 1 | `build_coinbase`, `lib/stratum/work/coinbase.rs:413` |
-| prevout | txid 32 zero bytes, index `0xffffffff` | `lib/stratum/work/coinbase.rs:397-405` |
+| prevout | txid 32 zero bytes, index `0xffffffff` | `lib/stratum/work/coinbase.rs:413-421` |
 | sequence | `0xfffffffe` (`feffffff`) | `BIP54_COINBASE_SEQUENCE`, `lib/stratum/work/coinbase.rs:40` |
 | lock time | Bitcoin Cash height − 1, as a 4-byte little-endian block height | `lib/stratum/work/coinbase.rs:382` |
 | witness | none; Bitcoin Cash has no SegWit | `validate_no_bch_witness_commitment`, `lib/shares/validation/mod.rs:1062` |
@@ -73,7 +73,7 @@ A Bitcoin Cash coinbase MUST NOT carry a BIP141 witness commitment output
 
 A coinbase built by a node for its own Stratum miners has a scriptSig of
 exactly five data pushes, in this order (`build_coinbase`,
-`lib/stratum/work/coinbase.rs:378-384`):
+`lib/stratum/work/coinbase.rs:397-403`):
 
 | # | Item | Encoding | Size |
 |---|---|---|---|
@@ -125,7 +125,7 @@ lock time the coinbase carries (`lib/shares/bch_coinbase.rs:27-31`).
 
 The scriptSig of a declared coinbase is exactly `prefix || extranonce`,
 where the extranonce is 12 bytes (`build_declared_coinbase`,
-`lib/stratum/work/coinbase.rs:417-447`). 88 + 12 = 100, Bitcoin Cash's
+`lib/stratum/work/coinbase.rs:433-463`). 88 + 12 = 100, Bitcoin Cash's
 scriptSig limit. Everything else (version, sequence, lock time, outputs)
 is the same as for a pool-built job.
 
@@ -138,7 +138,7 @@ length above 88.
 
 The outputs MUST appear in this order. Bitcoin Cash sets no rule on output
 order inside a transaction, so this order is the share chain's
-(`lib/stratum/work/coinbase.rs:346-347`).
+(`lib/stratum/work/coinbase.rs:356-357`).
 
 | Position | Output | Value | Script | Serialized size |
 |---|---|---|---|---|
@@ -152,11 +152,11 @@ There is no separate donation or fee output on Bitcoin Cash. Donation and
 operator fee recipients are payees like any other: they are credited in
 the PPLNS weights ([07-pplns-accounting.md](07-pplns-accounting.md),
 section 8) and take their place in the canonical order
-(`append_hybrid_distribution` doc, `lib/accounting/payout/coinbase_budget.rs:216-218`;
+(`append_hybrid_distribution` doc, `lib/accounting/payout/coinbase_budget.rs:235-237`;
 `build_pplns_outputs`, `lib/accounting/payout/payout_distribution.rs:177`).
 
 The builder MUST fail when there are no direct payout outputs
-(`lib/stratum/work/coinbase.rs:362-366`): the check is on the direct
+(`lib/stratum/work/coinbase.rs:372-376`): the check is on the direct
 payees only, so a tree output alone does not satisfy it. A real payee list
 always leaves at least one direct payee (the budget is at least 2,705 bytes
 and one output at most 44), so this fails only when the payee list itself
@@ -256,7 +256,7 @@ its last payee above dust), there is
 no tree output. Instead, the whole tail is paid as one direct output, to
 the last (largest) tail payee, for the sum of the tail amounts, placed
 where the tree output would have been (`append_hybrid_distribution`,
-`lib/accounting/payout/coinbase_budget.rs:248-255`).
+`lib/accounting/payout/coinbase_budget.rs:267-274`).
 
 ### 4.4 Padding and commitment outputs
 
@@ -468,13 +468,13 @@ items. Field meanings are in [03-share-format.md](03-share-format.md).
 | 11 | band | `24`, `wanted_bits` u32, `band_cap` u32, `asert_bits` u32 | `append_band`, `lib/shares/share_commitment.rs:179` |
 | 12 | payout level | `25`, one u8: the level, and from share version 3 on the coinbase limit above it, the header's byte ([03](03-share-format.md) section 2.3) | `append_payout_level`, `lib/shares/share_commitment.rs:203` |
 | 13 | weak shares | `26`, `weak_ratio` u32, `weak_count` u16, `weak_asking` u16, `weak_root` 32 bytes | `append_weak_shares`, `lib/shares/share_commitment.rs:220` |
-| 14 | declared coinbase, only if present | `21`, then the `BchCoinbase` encoding (section 3.2) | `lib/shares/share_commitment.rs:534-537` |
+| 14 | declared coinbase, only if present | `21`, then the `BchCoinbase` encoding (section 3.2) | `lib/shares/share_commitment.rs:547-550` |
 | 15 | pool-built token root, only if present | `23`, then root (32), `h` (u8), salt (u32) | `append_pool_merge_mining`, `lib/shares/share_commitment.rs:148` |
 | 16 | `miner_bitcoin_address` | network class u8 (0 main, 1 test, 2 regtest), then the script as a CompactSize byte vector | `encode_address`, `lib/shares/share_block/mod.rs:221` |
 | 17 | `miner_address` (share owner) | `20 14` then the 20-byte key hash | `consensus_encode`, `p2poolv2_wallet/src/share_owner.rs:70` |
 
 Fields 10 to 13 are present when the share owner is a Bitcoin Cash P2PKH
-owner, which is every Bitcoin Cash share (`lib/shares/share_commitment.rs:514-532`).
+owner, which is every Bitcoin Cash share (`lib/shares/share_commitment.rs:527-545`).
 
 Optional addresses (fields 5 and 7) are encoded by
 `encode_optional_address` (`lib/shares/share_commitment.rs:622`): one byte
@@ -625,7 +625,7 @@ them (`relay_message`,
   (the share with its weak shares listed by hash, `lib/node/messages.rs:581`)
   whose Bitcoin Cash coinbase has an empty output list, then the coinbase
   value as a u64, the saturating sum of the omitted outputs
-  (`lib/node/messages.rs:740-746`). A decoder MUST reject a header
+  (`lib/node/messages.rs:762-768`). A decoder MUST reject a header
   without a band or a coinbase that still has outputs
   (`lib/node/messages.rs:770`). The wire format is in
   [08-sync-and-relay.md](08-sync-and-relay.md).
@@ -682,7 +682,7 @@ vector of [coinbase.json](../vectors/coinbase.json), which
 as the job producer calls it, and rebuilds from the fields the validator
 reads back. It is a pool-built job at height 506 with no template flags,
 tag `P2Poolv2` (the tag the scriptSig test uses,
-`lib/stratum/work/coinbase.rs:894-906`), extranonce1 `f0e1d2c3`,
+`lib/stratum/work/coinbase.rs:953-965`), extranonce1 `f0e1d2c3`,
 extranonce2 `0011223344556677`, nanoseconds 1,700,000,000,123,456,789, the
 exact empty CTMM record, one P2PKH payee (the key hash of `PUBKEY_2G`,
 312,500,000 satoshis) and the commitment hash of the `bch_share_commitment`
@@ -768,7 +768,7 @@ From the other unit tests:
 | Test | Input | Expected | Citation |
 |---|---|---|---|
 | padding | L = 0, 1, 63, 64, 65 | n = 0, 63, 1, 0, 63 | `test_padding_to_block_boundary`, `lib/stratum/work/coinbase.rs:1485` |
-| scriptSig layout | height 506, flags `[0x00]`, tag `P2Poolv2` | 36 bytes; `02 fa01 01 00 0c ... 08 ... 08 P2Poolv2` | `lib/stratum/work/coinbase.rs:894-906` |
+| scriptSig layout | height 506, flags `[0x00]`, tag `P2Poolv2` | 36 bytes; `02 fa01 01 00 0c ... 08 ... 08 P2Poolv2` | `lib/stratum/work/coinbase.rs:953-965` |
 | budgets | | 367; 3,072 − 367 = 2,705; 1,000,000 − 367 = 999,633 | `the_payout_budgets_follow_from_the_limits`, `lib/accounting/payout/coinbase_budget/tests.rs:88` |
 | rule tag | | `payout-hybrid-t3072-f500-r1to3-z8-cov1` | `lib/accounting/payout/coinbase_budget/tests.rs:98` |
 | straddle | sizes [2705, 100], limit 3,072 | 1 direct | `lib/accounting/payout/coinbase_budget/tests.rs:350` |

@@ -196,8 +196,10 @@ function of the weights, the amount and the payees' scripts.
 - **Tree leaves below dust.** A tree payee whose net amount (section 5.3) at
   3 sat/byte, the highest permitted rate, is below its dust threshold is
   removed from the tree and its `a_i` is added to the last payee. Repeat
-  until no leaf is below dust; the count only falls, so this ends. Since tree
-  payees are the largest, this needs every payee below about 700 satoshis.
+  until no leaf is below dust; the count only falls, so this ends. That takes a
+  payee below about 700 satoshis in a large tree, or below about 2,000 in a
+  tree of two, whose payees share the fixed part of the fee; and since tree
+  payees are the largest, every payee paid directly is smaller still.
   If the final merged payee still cannot fund its fee at 3 sat/byte and its
   dust threshold, the whole merged tail is paid directly to that payee in
   the tree output's place: the same value, and never a zero-value or
