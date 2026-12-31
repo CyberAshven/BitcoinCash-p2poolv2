@@ -5,6 +5,7 @@
 #[cfg(unix)]
 use tokio::signal::unix::{self, SignalKind};
 
+use std::process::ExitCode;
 use tokio::{sync::watch, task::JoinHandle};
 use tracing::info;
 
@@ -18,6 +19,18 @@ pub enum ShutdownReason {
     Signal,
     /// Shutdown due to component error
     Error,
+}
+
+impl ShutdownReason {
+    /// The exit code of a node that stops for this reason: success only when
+    /// a signal asked for it.
+    pub fn exit_code(self) -> ExitCode {
+        if self == Self::Signal {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -62,6 +75,16 @@ pub fn setup_signal_handler(exit_sender: watch::Sender<ShutdownReason>) -> JoinH
 mod tests {
     use super::*;
     use tokio::sync::watch;
+
+    #[test]
+    fn a_stop_by_signal_is_a_success() {
+        assert_eq!(ShutdownReason::Signal.exit_code(), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn a_stop_because_of_an_error_is_a_failure() {
+        assert_eq!(ShutdownReason::Error.exit_code(), ExitCode::FAILURE);
+    }
 
     #[tokio::test]
     async fn test_signal_handler_exits_on_shutdown_signal() {

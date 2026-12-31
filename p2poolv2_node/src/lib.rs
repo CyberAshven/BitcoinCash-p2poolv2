@@ -174,11 +174,7 @@ impl NodeRunner {
             stop_all(early_reason).await;
             trace!("Waiting signal handlers");
             self.sig_handle.await.unwrap();
-            return if early_reason == ShutdownReason::Signal {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            };
+            return early_reason.exit_code();
         }
 
         let shutdown_reason = tokio::select! {
@@ -194,11 +190,7 @@ impl NodeRunner {
         trace!("Waiting signal handlers");
         self.sig_handle.await.unwrap();
 
-        if shutdown_reason == ShutdownReason::Signal {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        }
+        shutdown_reason.exit_code()
     }
 }
 
@@ -337,38 +329,28 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
     // A Bitcoin Cash node mines only for a Bitcoin Cash node on the
     // configured network: the chain name is checked before waiting for the
     // node to sync, and a block only Bitcoin Cash has once it has synced.
-    if let Some(network) = bitcoin_cash_network
-        && let Err(error) =
-            preflight::verify_bitcoin_cash_chain_name(&config.bitcoinrpc, network).await
-    {
-        error!("Refusing to start: {error}");
-        return Err(ExitCode::FAILURE);
-    }
-
-    if let Err(error) = preflight::wait_for_bitcoin_node_synced(
+    if let Err(error) = preflight::verify_bitcoin_node(
         &config.bitcoinrpc,
+        bitcoin_cash_network,
         preflight::SYNC_POLL,
         exit_sender.subscribe(),
     )
     .await
     {
         match error {
-            preflight::PreflightError::ShutdownRequested => {
-                info!("Shutdown requested while waiting for Bitcoin node to sync, exiting.");
-                return Err(ExitCode::SUCCESS);
+            preflight::PreflightError::ShutdownRequested(reason) => {
+                info!("Shutdown requested before the Bitcoin node was ready, exiting.");
+                return Err(reason.exit_code());
+            }
+            preflight::PreflightError::NotBitcoinCash(_) => {
+                error!("Refusing to start: {error}");
+                return Err(ExitCode::FAILURE);
             }
             _ => {
                 error!("Failed to verify Bitcoin node is ready: {error}");
                 return Err(ExitCode::FAILURE);
             }
         }
-    }
-
-    if let Some(network) = bitcoin_cash_network
-        && let Err(error) = preflight::verify_bitcoin_cash_block(&config.bitcoinrpc, network).await
-    {
-        error!("Refusing to start: {error}");
-        return Err(ExitCode::FAILURE);
     }
 
     background_tasks::start_background_tasks(
