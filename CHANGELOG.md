@@ -1234,6 +1234,11 @@ genesis re-pin.
   template `bits` when it cannot be resolved. Dashboard, `/hashrate` and
   `/metrics` all read the corrected value. No share-chain rule or wire
   change.
+- The pool effort is restored after a restart even when an old found block has
+  lost its share. One such block made every start begin at zero. It is now
+  passed over when a block found at a greater Bitcoin Cash height still has its
+  share; when the newest found block has none, the effort still starts at zero
+  with a warning. No share-chain rule, message or store change.
 - A miner on a job at the minimum is paid for all of its work. Such a job
   credits a full share with no more than a weak share, and a device keeps to
   itself every hash below its own difficulty. The node allowed that
