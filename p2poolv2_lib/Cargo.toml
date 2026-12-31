@@ -57,7 +57,6 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] 
 # nodes never share one identity. Wraps rustix and windows-sys, both already
 # in the tree.
 fs4 = "1.1"
-zmq = { workspace = true }
 bitcoin = { workspace = true }
 p2poolv2_wallet = { workspace = true }
 bitcoinconsensus = { workspace = true }

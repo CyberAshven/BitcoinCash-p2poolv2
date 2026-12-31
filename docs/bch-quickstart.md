@@ -70,7 +70,8 @@ url = "http://127.0.0.1:8334"
 - BCHD needs no `miningaddr` (on regtest, its `generate` does), gives regtest
   templates without peers, and does not report `initialblockdownload`:
   P2Poolv2 waits until it gives a template.
-- `zmqpubhashblock` can stay in the config; it never fires.
+- `zmqpubhashblock` can stay in the config; it never fires, and the log warns
+  once that there is no such feed.
 
 ## 2. Get your share address
 

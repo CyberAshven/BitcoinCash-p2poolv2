@@ -50,7 +50,6 @@
           zlib
           snappy
           zstd
-          zeromq
         ];
 
         craneLib = (crane.mkLib pkgs).overrideToolchain rust;

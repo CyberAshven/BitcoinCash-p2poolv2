@@ -824,6 +824,14 @@ genesis re-pin.
   seconds. An Avalon Nano 3 hands in nothing for a second after each new job;
   on the live chipnet pool these jobs took about 9% of its time. A new block,
   new nBits or a template worth 1% more still goes out at once.
+- The node hears the `hashblock` and `rawtx` feeds of its Bitcoin Cash node
+  with its own code instead of libzmq 4.3.4, a C++ library that every build
+  compiled. The config stays as it is: `tcp://HOST:PORT`, or `ipc://PATH` on
+  Unix. Any other address ends the start; libzmq also took some that cannot
+  work, such as one with port 0, and `ipc://@NAME`, a socket without a file.
+  The log now says when a feed stands and warns once for each outage; before,
+  a wrong address or a node without ZeroMQ went unnoticed. 16 packages are gone
+  from `Cargo.lock`.
 - Release builds check the integer arithmetic of the workspace crates for
   overflow (`overflow-checks = true`); dependencies keep the release default.
   With `panic = "abort"` an overflow stops the node instead of going on with a

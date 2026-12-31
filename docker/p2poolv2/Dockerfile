@@ -15,7 +15,6 @@ RUN apt-get update && \
     liblz4-dev \
     libsnappy-dev \
     libssl-dev \
-    libzmq3-dev \
     libzstd-dev \
     pkg-config \
     zlib1g-dev

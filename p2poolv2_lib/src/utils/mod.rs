@@ -11,3 +11,4 @@ pub mod snowflake_simplified;
 pub mod tcp_listener;
 pub mod time_provider;
 pub mod token_bucket;
+pub mod zmq_feed;
