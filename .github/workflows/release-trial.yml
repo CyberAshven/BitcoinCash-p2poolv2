@@ -1,0 +1,49 @@
+name: Release trial
+
+# The three platforms a release is built for and no other workflow compiles
+# the node on. For a temporary branch: it builds and publishes nothing.
+
+permissions: {}
+
+on:
+  push:
+    branches:
+      - 'wip/20261231-release-trial'
+
+jobs:
+  build:
+    name: Build on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cargo build --release --locked --bins
+          ./target/release/p2poolv2 --version
+
+      # As in release-windows.yml.
+      - name: Build on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvm = 'C:\Program Files\LLVM'
+          $resource = (Get-ChildItem "$llvm\lib\clang" -Directory | Sort-Object { [int]($_.Name -replace '\D.*$', '') } -Descending | Select-Object -First 1).FullName
+          $env:LIBCLANG_PATH = "$llvm\bin"
+          $env:BINDGEN_EXTRA_CLANG_ARGS = "-resource-dir=`"$resource`""
+          $env:CFLAGS = '-DSECP256K1_STATIC -DENABLE_MODULE_ELLSWIFT'
+          $env:CXXFLAGS = '-DSECP256K1_STATIC'
+          cargo build --release --locked --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\target\release\p2poolv2.exe --version
