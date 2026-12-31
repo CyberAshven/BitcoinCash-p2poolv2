@@ -233,26 +233,26 @@ often gives no error: it goes on with an old job, and none of its work counts.
 
 `max-coinbase=` names the longest coinbase the device can read, in bytes:
 
-- As long as the coinbase is shorter, your jobs are everybody's.
+- Your limit is the largest of 500, 750, 2,000, 6,000, 16,000 and 64,000
+  bytes that is not above your number: 6,000 for 6144. From 1,000,000 on, no
+  coinbase is longer, and you get no limit.
+- As long as the coinbase is within your limit, your jobs are everybody's.
 - Once it is longer, your jobs carry a coinbase within your limit. It pays the
   smallest miners directly and the others through one more transaction, the
   payout tree ([Coinbase payouts](payouts/coinbase.md)). Everybody is paid
-  what they earned, and so are you.
-- The node serves the largest of 500, 750, 2,000, 6,000, 16,000 and 64,000
-  bytes that is not above your number. From 1,000,000 on, no coinbase is
-  longer, and you get no limit.
+  what they earned, less a small network fee in the tree, and so are you.
 - A number below 500, an empty or unreadable one refuses the channel with
   `invalid-max-coinbase`.
 - It works from share version 3 on, which the share chain's miners vote in
   ([Share versions](sharechain/validation.md#share-versions-follow-a-vote)).
   Until then you get the whole coinbase, and the node logs one warning when it
-  is longer than you can read.
+  is longer than your limit.
 - A Bitcoin node refuses an identity that carries it.
 
 | Device | `max-coinbase=` | Known from |
 |---|---|---|
 | Avalon Nano 3 | 6144 | Measured on 2026-12-31: 6,144 bytes are mined, 6,145 are not |
-| Antminer on Braiins OS, Antminer S21 | 2250 | The limits in OCEAN's gateway, not measured here |
+| Antminer S21; Braiins OS, where it is a guess | 2250 | What OCEAN's gateway sends them, not measured here |
 | Whatsminer, Bitaxe | 6500 | The same |
 | Antminer S19 on stock firmware, or a device you do not know | 750 | The same |
 | Stratum V2 standard channels | leave it out | The device never sees the coinbase |

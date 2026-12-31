@@ -735,7 +735,7 @@ hash, and the proof is taken from the coinbase.
 | `bch_share_commitment` | a Bitcoin Cash P2PKH owner with one uncle, a P2PKH donation (100), a P2SH32 fee (50), a band, payout level 3 and two carried weak shares | the 334-byte preimage and its SHA256 `93e397a2...81e802b5` | `bch_share_commitment_preimage_and_hash_match_the_porting_vector`, `lib/shares/share_commitment.rs:1287` |
 | `bch_worked_layout_coinbase` | section 12 | the 239-byte coinbase, scriptSig, CTMM output, padding 11, prefix 192, txid | `test_bch_worked_layout_coinbase_matches_the_porting_vector`, `lib/stratum/work/coinbase.rs:1748` |
 | `bch_worked_layout_coinbase_proof` | that coinbase, share witness root 0, a made-up 2-entry branch | midstate, the 72-byte proof encoding, the txid the proof resumes to, merkle root `3841ac70...c8f881e6` | `bch_coinbase_proof_of_the_worked_layout_matches_the_porting_vector`, `lib/shares/coinbase_proof.rs:579` |
-| `bch_coinbase_limits` | every code of the header's coinbase limit; level bytes of share versions 2 and 3; payee counts | the limit in bytes, the header byte, the bytes a decoder must refuse, and how many payees are paid directly | `coinbase_limit_vector_*`, `lib/shares/coinbase_limit/tests.rs` |
+| `bch_coinbase_limits` | every code of the header's coinbase limit; level bytes of share versions 1, 2 and 3; payee counts | the limit in bytes, the header byte, the bytes a decoder must refuse, and how many payees are paid directly | `coinbase_limit_vector_*`, `lib/shares/coinbase_limit/tests.rs` |
 
 The commitment preimage of `bch_share_commitment`, by field of the table
 in section 7 (fields 14 and 15 are absent):

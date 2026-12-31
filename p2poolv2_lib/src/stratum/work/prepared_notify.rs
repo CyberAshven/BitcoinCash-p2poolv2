@@ -206,10 +206,12 @@ struct RebuildInputs {
 /// What a job needs to be rebuilt for miners that cannot read its whole
 /// coinbase (`shares::coinbase_limit`), and the params rebuilt so far.
 ///
-/// Every miner with one limit on one template shares one rebuild. A miner
-/// gets one of the few limits the node serves (`parse_password`), so a
-/// template is rebuilt a few times at most, however many miners connect.
-/// Rebuilt params carry no `CoinbaseLimits` of their own.
+/// Every miner with one limit and one donation on one template shares one
+/// rebuild, however many miners connect. A miner gets one of the six limits
+/// the node serves (`parse_password`) and chooses one of
+/// [`MINER_DONATION_CHOICES`] donations, so a template is rebuilt at most
+/// once for each pair in use. Rebuilt params carry no `CoinbaseLimits` of
+/// their own.
 struct CoinbaseLimits {
     inputs: RebuildInputs,
     /// Rebuilt params, by [`CoinbaseLimit::code`].

@@ -42,6 +42,17 @@ fn a_miner_one_byte_short_of_a_served_limit_gets_the_one_below() {
 }
 
 #[test]
+fn each_served_limit_starts_at_its_own_number() {
+    for (index, bytes) in SERVED_COINBASE_LIMITS.into_iter().enumerate().skip(1) {
+        assert_eq!(served(&format!("max-coinbase={bytes}")), Ok(Some(bytes)));
+        assert_eq!(
+            served(&format!("max-coinbase={}", bytes - 1)),
+            Ok(Some(SERVED_COINBASE_LIMITS[index - 1]))
+        );
+    }
+}
+
+#[test]
 fn an_avalon_nano_3_gets_six_thousand_bytes() {
     assert_eq!(served("max-coinbase=6144"), Ok(Some(6_000)));
 }
