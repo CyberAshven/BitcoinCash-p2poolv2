@@ -145,9 +145,10 @@ waits. A signal ends it with exit code 0, a worker that has failed with 1.
 
 A step of the start therefore must not need a later one to leave the store
 whole. The genesis share is one command to the store writer, which writes what
-it was sent before it ends, and the header walk stores chunks from which the
-next start goes on. Once the node has started, `NodeRunner::run` listens to the
-same channel and shuts the workers down in order.
+it was sent before it ends. The header walk stores chunks from which the next
+start goes on, and the first round of that start indexes the headers a stopped
+walk left out. Once the node has started, `NodeRunner::run` listens to the same
+channel and shuts the workers down in order.
 
 ## Electrum Server Supervision
 

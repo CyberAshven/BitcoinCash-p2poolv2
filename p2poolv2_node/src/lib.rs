@@ -217,10 +217,11 @@ async fn stop_electrum_server(electrum_task: JoinHandle<()>) {
 /// `NodeHandles::emissions_tx` and `NodeHandles::template_rx` before
 /// calling `NodeRunner::run()`.
 ///
-/// A node that is asked to stop before it has started ends at once, with the
-/// exit code for that stop. A start can take long: hours until the Bitcoin
-/// node has synced, half a minute for a question which that node leaves open,
-/// minutes for the headers a new store learns from it.
+/// A node that is asked to stop before it has started ends at the next wait of
+/// its start, with the exit code for that stop. Such a wait can be long: hours
+/// until the Bitcoin node has synced, half a minute for a question which that
+/// node leaves open, minutes for the headers a new store learns from it. Work
+/// without a wait, such as opening the store, is done first.
 pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), ExitCode> {
     let exit_sender = watch::Sender::new(ShutdownReason::None);
     let exit_receiver = exit_sender.subscribe();

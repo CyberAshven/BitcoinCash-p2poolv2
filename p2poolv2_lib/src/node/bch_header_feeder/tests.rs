@@ -1345,6 +1345,81 @@ async fn a_walk_that_stopped_part_way_goes_on_in_the_next_round() {
     assert_eq!(held.tip, Some(59));
 }
 
+/// A walk that stops twice, here on BCHN errors at heights 40 and 20, stores
+/// headers of the second stretch below a tip the index already has. The round
+/// that ends the walk indexes those too.
+#[tokio::test]
+async fn a_walk_that_stopped_twice_leaves_no_gap_in_the_index() {
+    let chain = chain_from_first_block(60, 0);
+    let served: Vec<(u32, Header)> = at_heights(&chain)
+        .into_iter()
+        .filter(|(height, _)| *height != 40 && *height != 20)
+        .collect();
+    let server = bchn(&chain[59], &served).await;
+    let held = Arc::new(Mutex::new(Held::default()));
+    let mut feeder = feeder(&server, &held);
+    feeder.store_chunk = 5;
+
+    let stopped = feeder.sync_once().await;
+    assert!(stopped.is_err(), "{stopped:?}");
+    let first_stretch = held.lock().unwrap().headers.len();
+    answer(
+        &server,
+        serde_json::json!({
+            "method": "getblockheader",
+            "params": [chain[40].block_hash().to_string(), false]
+        }),
+        serde_json::json!(hex::encode(serialize(&chain[40]))),
+    )
+    .await;
+    // The walk goes on and stops again, which is logged and tried again.
+    assert_eq!(feeder.sync_once().await, Ok(0));
+    let both_stretches = held.lock().unwrap().headers.len();
+    assert!(both_stretches > first_stretch, "{both_stretches}");
+    answer(
+        &server,
+        serde_json::json!({
+            "method": "getblockheader",
+            "params": [chain[20].block_hash().to_string(), false]
+        }),
+        serde_json::json!(hex::encode(serialize(&chain[20]))),
+    )
+    .await;
+    assert_eq!(feeder.sync_once().await, Ok(60 - both_stretches));
+
+    let held = held.lock().unwrap();
+    let not_indexed: Vec<u32> = at_heights(&chain)
+        .into_iter()
+        .filter(|(height, header)| held.index.get(height) != Some(&header.block_hash()))
+        .map(|(height, _)| height)
+        .collect();
+    assert!(not_indexed.is_empty(), "{not_indexed:?}");
+}
+
+/// A gap in the index of a store from before, such as a node leaves that was
+/// stopped twice during its first walk, is closed by the first round.
+#[tokio::test]
+async fn the_first_round_closes_a_gap_in_the_index() {
+    let chain = chain_from_first_block(6, 0);
+    let server = bchn(&chain[5], &[]).await;
+    let best_chain: BTreeMap<u32, BlockHash> =
+        (0..).zip(chain.iter().map(Header::block_hash)).collect();
+    let held = Arc::new(Mutex::new(Held {
+        headers: at_heights(&chain)
+            .into_iter()
+            .map(|(height, header)| (header.block_hash(), known(height, header)))
+            .collect(),
+        index: best_chain.clone(),
+        tip: Some(5),
+        ..Held::default()
+    }));
+    held.lock().unwrap().index.remove(&2);
+
+    assert_eq!(feeder(&server, &held).sync_once().await, Ok(0));
+
+    assert_eq!(held.lock().unwrap().index, best_chain);
+}
+
 /// The block after which these tests pin mainnet's switch to one-minute
 /// blocks, as a release would.
 const TEST_SWITCH: u32 = 1_003_000;
