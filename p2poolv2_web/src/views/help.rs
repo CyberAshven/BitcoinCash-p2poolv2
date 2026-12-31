@@ -5,19 +5,19 @@
 //! Help, as `/dashboard/help` shows it, with this app's settings and the
 //! settings builder added.
 
-use crate::app::ctx;
+use crate::app::{ctx, pause};
 use crate::connect::{self, Choices, Device, JdMode, Network, Node, Route, Templates};
 use crate::layout::{Crumb, dashboard_crumb};
 use crate::route::Tab;
-use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use std::time::Duration;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::HtmlDocument;
 
 /// How long a Copy button says what it did.
-const COPIED_SHOWN_MS: u32 = 3_000;
+const COPIED_SHOWN: Duration = Duration::from_secs(3);
 
 /// The share address prefix and the payout address prefix this badge's
 /// network uses, each with its trailing colon, or `None` when the badge
@@ -613,7 +613,7 @@ async fn show_copied(copied: RwSignal<Copied>, done: Copied) {
     if copied.try_set(done).is_some() {
         return;
     }
-    TimeoutFuture::new(COPIED_SHOWN_MS).await;
+    pause(COPIED_SHOWN).await;
     copied.try_set(Copied::Not);
 }
 
