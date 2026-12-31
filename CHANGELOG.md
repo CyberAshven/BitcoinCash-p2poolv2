@@ -1183,9 +1183,15 @@ genesis re-pin.
   refused as stale too. Mainnet `bits` depend on the parent alone, so nothing
   changes there. No share-chain rule, message or store change.
 - `/pplns_shares` refuses a `start_time` or `end_time` before 1970 with a 400
-  that says so. Such a time became a number near 2^64 whose microseconds
+  that says so. Such an `end_time` became a number near 2^64 whose microseconds
   overflowed: the query read the wrong range, and with the overflow checks now
   on in release builds it would have stopped the node.
+- The number of removed jobs is counted while they are removed. It was the
+  difference of the job count before and after, and jobs that arrived in
+  between made it too small or took it below zero.
+- The difficulty of a paying block whose `bits` decode to a target of zero is
+  defined: 2^128 - 1, as for a target of one. No accepted share changes, and no
+  message or store.
 - `start_gbt` no longer waits up to the full 10 second poll interval after the
   node briefly refuses `getblocktemplate` on a new block (for example Knuth
   answering `-32603` while its connected chain catches up with its headers).
