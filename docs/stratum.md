@@ -73,6 +73,14 @@ ten seconds after the announcement.
   Provider, checked as BCHN's are; BCHN still gives the height each builds
   on (`stratum/sv2/template_distribution.rs`).
 
+A template that only brings new transactions does not make a job of its own at
+once. Some devices lose time to every new job: an Avalon Nano 3 hands in
+nothing for a second after each. The next share, some ten seconds later,
+gives the miners a job with the newest template anyway, so the transactions
+wait for it, for at most a minute (`stratum/work/notify/refresh.rs`). A new
+block, new nBits, or a template worth 1% more than the miners' job goes out at
+once.
+
 Setup: [Running P2Poolv2 on Bitcoin Cash](bch-quickstart.md).
 
 **Minimum-difficulty mark (test networks).** On chipnet a block dated more

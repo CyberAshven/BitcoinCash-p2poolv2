@@ -819,6 +819,11 @@ genesis re-pin.
 
 ### Changed
 
+- A template that only brings new transactions waits for the job on the next
+  share, for at most a minute, and no longer makes a job of its own every ten
+  seconds. An Avalon Nano 3 hands in nothing for a second after each new job;
+  on the live chipnet pool these jobs took about 9% of its time. A new block,
+  new nBits or a template worth 1% more still goes out at once.
 - The node hears the `hashblock` and `rawtx` feeds of its Bitcoin Cash node
   with its own code instead of libzmq 4.3.4, a C++ library that every build
   compiled. The config stays as it is: `tcp://HOST:PORT`, or `ipc://PATH` on
