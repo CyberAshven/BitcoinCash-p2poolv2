@@ -235,7 +235,9 @@ OP_EQUALVERIFY OP_CHECKSIG
 
 Bytes, with the refund height as a minimal script number of `n` bytes
 (1 to 4); the script is 93 + `n` bytes, 96 for any height from 32,768 to
-8,388,607, locked behind a P2SH32 output:
+8,388,607, locked behind a P2SH32 output. A refund height is 17 to 499,999,999:
+script has an opcode of its own for 1 to 16, and from 500,000,000 on a lock time
+is a time and not a height.
 
 ```text
 63 82 01 20 88 a8 20 <32-byte secret hash> 88 76 a9 14 <20-byte claim key hash>

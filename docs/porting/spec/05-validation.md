@@ -333,9 +333,10 @@ in order:
 | V16 | Share transactions, spends | For each non-coinbase transaction: every prevout is stored (missing: `Consensus`); the Bitcoin Cash script and output rules hold ([transactions.md](../../sharechain/transactions.md)); inputs do not overflow, are `<= MAX_MONEY`, and `inputs >= outputs`. Then SigChecks: each transaction `<= 3000`, all together `<= 1452`; the coinbase counts none. | `mod.rs:1419` `validate_scripts_values_and_sigops`, `:1485`, `:1547`, `:1583` (`:1609`), `:311` `check_bch_sig_checks` (`:316`, `:324`) | `Consensus` |
 
 Share version 4 will add one more form of spend to V16, a line of text signed
-in a wallet ([signed-lines.md](../../sharechain/signed-lines.md)). No node asks
-for version 4 yet and a share of it is refused (A10), so a port has nothing to
-do for it.
+in a wallet, whose outputs take their root height (section 7.4.1) from the
+input of their own place
+([signed-lines.md](../../sharechain/signed-lines.md)). No node asks for version
+4 yet and a share of it is refused (A10), so a port has nothing to do for it.
 
 Below the zone (`mod.rs:2424`, `validate_below_pplns_depth`) only V0, V3,
 V4, V5, V6, V7, V10, V12 and V13 run. Bodies below the zone were accepted

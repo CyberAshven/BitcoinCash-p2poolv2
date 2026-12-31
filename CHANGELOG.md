@@ -82,8 +82,9 @@ genesis re-pin.
   change.
 - Shares moved by a line of text that the owner signs in their wallet, stage 2
   of #175. Built and not in force: no node asks for share version 4, and below
-  it such a transaction stays invalid. `p2poolv2_cli bch-trade line` prints the
-  line to sign and, with the wallet's signature, the transaction
+  it such a transaction stays invalid. The line names every share by its height,
+  and each keeps that height when it moves. `p2poolv2_cli bch-trade line` prints
+  the line to sign and, with the wallet's signature, the transaction
   (`docs/sharechain/signed-lines.md`).
 - The WASM dashboard polls its overview panels on the 30-second timer and
   its visible chart tab on a 60-second timer, so hidden chart resources are
