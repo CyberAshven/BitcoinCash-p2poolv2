@@ -23,6 +23,17 @@ const FEE_SCRIPT: &str = "76a914f3534dc3d8ddb774576045cb2e8d2568abb15ad788ac";
 const GENESIS_TXID: &str = "134a4d7f189d841f1104a9ff6838400e301c20638d7251eb75ca3bff98c9b7b9";
 const FIRST_CLAIM_TXID: &str = "a85e6e7ab92b834ec3a48ab377714410b134da94a21cdc6fdd1c43ca4d31e5a8";
 
+// The retired deployment of 2026-10-29 and a win mined for its thread 3.
+const RETIRED_WIN: &[u8] = include_bytes!("../test_data/tsafa-live-win.jsonl");
+const RETIRED_CATEGORY_WIRE: &str =
+    "fe00873edd1d64852faa9dcea2c9b16e9041a8fdf1a353314ba4a0d94e2d641e";
+const RETIRED_CATEGORY_DISPLAY: &str =
+    "1e642d4ed9a0a44b3153a3f1fda841906eb1c9a2ce9daa2f85641ddd3e8700fe";
+const RETIRED_PAYOUT_SCRIPT: &str = "76a914c40a24bf5b3cfe561cf36afea1b59fe61383e80688ac";
+const RETIRED_DONATION_SCRIPT: &str = "76a914b25a2f0a68073fad864f684bf26e350b4526354b88ac";
+const RETIRED_GENESIS_TXID: &str =
+    "8c5ecd6d4ce039490c233c9399cc1e591720218fd9712dc8c00edc172a06c471";
+
 #[test]
 fn parses_live_win_height_from_bip34_coinbase() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
@@ -283,19 +294,15 @@ fn real_pool_win_builds_the_claim_that_is_on_chipnet() {
 /// `safa.cash` compiles to now.
 #[test]
 fn a_win_of_the_retired_deployment_cannot_claim_a_vault_of_this_covenant() {
-    let win = parse_win(
-        include_bytes!("../test_data/tsafa-live-win.jsonl"),
-        "fe00873edd1d64852faa9dcea2c9b16e9041a8fdf1a353314ba4a0d94e2d641e",
-    )
-    .unwrap()
-    .unwrap();
-    let category = "1e642d4ed9a0a44b3153a3f1fda841906eb1c9a2ce9daa2f85641ddd3e8700fe";
+    let win = parse_win(RETIRED_WIN, RETIRED_CATEGORY_WIRE)
+        .unwrap()
+        .unwrap();
     let deployment = json!({
         "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
-        "category": category,
+        "category": RETIRED_CATEGORY_DISPLAY,
     });
     let vault = Vault {
-        category: hex::decode(category).unwrap(),
+        category: hex::decode(RETIRED_CATEGORY_DISPLAY).unwrap(),
         value: 2_000_000,
         token_amount: 525_000_000_000_000,
         commitment: hex::decode("0300000011090500ffff001d").unwrap(),
@@ -307,12 +314,12 @@ fn a_win_of_the_retired_deployment_cannot_claim_a_vault_of_this_covenant() {
             &deployment,
             &win,
             &VaultPoint {
-                txid: "8c5ecd6d4ce039490c233c9399cc1e591720218fd9712dc8c00edc172a06c471".into(),
+                txid: RETIRED_GENESIS_TXID.into(),
                 vout: 3,
             },
             &vault,
-            &["76a914c40a24bf5b3cfe561cf36afea1b59fe61383e80688ac".into()],
-            &["76a914b25a2f0a68073fad864f684bf26e350b4526354b88ac".into()],
+            &[RETIRED_PAYOUT_SCRIPT.into()],
+            &[RETIRED_DONATION_SCRIPT.into()],
             1,
         ),
         Err(ClaimError::Invalid(_))
@@ -451,8 +458,45 @@ fn underfunded_vault_still_drops_a_win_committed_to_another_state() {
     assert!(matches!(error, ClaimError::Invalid(reason) if reason.contains("proof commitment")));
 }
 
+/// A vault of the retired covenant could get tokens back in a trade, so a win
+/// waited for it, but only a win committed to the vault's state.
 #[test]
 fn depleted_token_reserve_still_drops_a_win_committed_to_another_state() {
+    let win = parse_win(RETIRED_WIN, RETIRED_CATEGORY_WIRE)
+        .unwrap()
+        .unwrap();
+    let deployment = json!({
+        "network":"chipnet", "threads":4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
+        "category":RETIRED_CATEGORY_DISPLAY,
+    });
+    let vault = Vault {
+        category: hex::decode(RETIRED_CATEGORY_DISPLAY).unwrap(),
+        value: 2_000_000,
+        token_amount: 0,
+        commitment: hex::decode("0300000012090500ffff001dba7d451a").unwrap(),
+    };
+    let error = build_win_claim(
+        &retired_covenant(),
+        &deployment,
+        &win,
+        &VaultPoint {
+            txid: RETIRED_GENESIS_TXID.into(),
+            vout: 3,
+        },
+        &vault,
+        &[RETIRED_PAYOUT_SCRIPT.into()],
+        &[RETIRED_DONATION_SCRIPT.into()],
+        1,
+    )
+    .unwrap_err();
+    assert!(matches!(error, ClaimError::Invalid(reason) if reason.contains("proof commitment")));
+}
+
+/// Nothing puts tokens back into a vault of the covenant on the chain. Its
+/// emission is over once they are gone, so the claimer drops the win instead
+/// of waiting.
+#[test]
+fn a_vault_without_tokens_drops_a_win_committed_to_its_state() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
     let deployment = json!({
         "network":"chipnet", "threads":4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
@@ -462,7 +506,7 @@ fn depleted_token_reserve_still_drops_a_win_committed_to_another_state() {
         category: hex::decode(CATEGORY_DISPLAY).unwrap(),
         value: 2_000_000,
         token_amount: 0,
-        commitment: hex::decode("000000002f130600ffff001d").unwrap(),
+        commitment: hex::decode("000000002e130600ffff001d").unwrap(),
     };
     let error = build_win_claim(
         &deployed_covenant(),
@@ -478,5 +522,5 @@ fn depleted_token_reserve_still_drops_a_win_committed_to_another_state() {
         1,
     )
     .unwrap_err();
-    assert!(matches!(error, ClaimError::Invalid(reason) if reason.contains("proof commitment")));
+    assert!(matches!(error, ClaimError::Invalid(reason) if reason.contains("emission is over")));
 }
