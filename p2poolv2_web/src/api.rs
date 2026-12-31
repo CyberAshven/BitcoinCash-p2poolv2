@@ -83,8 +83,8 @@ impl Connection {
     }
 
     /// Base64 `user:password`, or `None` when either half is missing. A
-    /// leftover user with no password (the password is session-only) must
-    /// not become a half-empty token the node would refuse.
+    /// user entered under Settings without a password must not become a
+    /// half-empty token the node would refuse.
     pub fn credentials(&self) -> Option<String> {
         if self.user.is_empty() || self.password.is_empty() {
             return None;
