@@ -46,6 +46,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tracing::debug;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 
 /// The WalletConnect relay.
@@ -66,7 +67,7 @@ const PAIRING_WAIT: Duration = Duration::from_secs(10 * 60);
 const SIGNING_WAIT: Duration = Duration::from_secs(10 * 60);
 /// A saved WalletConnect session expires after this many seconds.
 const SESSION_TTL: u64 = 7 * 24 * 60 * 60;
-/// A session delete response stays in the relay for a day.
+/// A session delete and its response stay in the relay for a day.
 const SESSION_DELETE_TTL: u64 = 24 * 60 * 60;
 
 /// The connected WalletConnect session kept between tickets.
@@ -727,8 +728,13 @@ async fn establish_session(
             let Some(request_id) = value.get("id").and_then(Value::as_u64) else {
                 continue;
             };
-            let params = &value["params"];
-            let settled = parse_settle(params, chain, network)?;
+            let settled = match parse_settle(&value["params"], chain, network) {
+                Ok(settled) => settled,
+                Err(reason) => {
+                    refuse_settle(relay, topic, key, request_id, &reason).await;
+                    return Err(reason);
+                }
+            };
             let reply = seal(
                 key,
                 response(request_id, Value::Bool(true))
@@ -758,6 +764,44 @@ async fn establish_session(
                 return Err("The wallet closed the session.".to_string());
             }
         }
+    }
+}
+
+/// Answer the wallet's settlement with `reason`. The wallet drops a session
+/// that the other side did not accept.
+async fn refuse_settle(
+    relay: &RelayClient,
+    topic: &str,
+    key: &[u8; 32],
+    request_id: u64,
+    reason: &str,
+) {
+    let refusal = json!({
+        "id": request_id,
+        "jsonrpc": "2.0",
+        "error": {"code": 7000, "message": reason},
+    });
+    let sealed = seal(key, refusal.to_string().as_bytes());
+    if let Err(error) = relay.publish(topic, sealed, PAIRING_TTL, 1103, false).await {
+        debug!("The WalletConnect wallet was not told of the refusal: {error}");
+    }
+}
+
+/// Delete `session` at the wallet, which would show it as connected for
+/// another week.
+async fn delete_session(relay: &RelayClient, session: &SavedSession) {
+    let request = json!({
+        "id": next_id(),
+        "jsonrpc": "2.0",
+        "method": "wc_sessionDelete",
+        "params": {"code": 6000, "message": "User disconnected."},
+    });
+    let sealed = seal(&session.sym_key, request.to_string().as_bytes());
+    if let Err(error) = relay
+        .publish(&session.topic, sealed, SESSION_DELETE_TTL, 1112, false)
+        .await
+    {
+        debug!("The WalletConnect wallet was not told of the end: {error}");
     }
 }
 
@@ -1050,6 +1094,9 @@ fn saved_session_broken(reason: &str) -> bool {
     !reason.contains("WalletConnect relay") && !reason.contains("out-of-band service has stopped")
 }
 
+/// Run a session and return what its page shows at the end. The session is
+/// saved for the operator's next ticket (`reuse`) while it is of use, and
+/// deleted at the wallet otherwise.
 #[allow(clippy::too_many_arguments)]
 async fn run_session_on<P: wizard::Pool>(
     job: &Arc<Mutex<Job>>,
@@ -1087,12 +1134,16 @@ async fn run_session_on<P: wizard::Pool>(
     });
     let result =
         run_connected_session(&mut relay, &mut session, chain, line, finish, notes, job).await;
-    if reuse {
-        match &result {
-            Err(reason) if saved_session_broken(reason) => sessions.clear().await,
-            _ => sessions.save(session.clone()).await,
-        }
+    let is_broken = matches!(&result, Err(reason) if saved_session_broken(reason));
+    if reuse && !is_broken {
+        sessions.save(session).await;
+        return result;
     }
+    if reuse {
+        sessions.clear().await;
+    }
+    //* The page shows the result meanwhile.
+    tokio::spawn(async move { delete_session(&relay, &session).await });
     result
 }
 
@@ -1187,6 +1238,7 @@ mod tests {
     use bitcoin::sign_message::{MessageSignature, signed_msg_hash};
     use bitcoin::{NetworkKind, PrivateKey, Txid};
     use p2poolv2_lib::address::bch_share::{CashAddrType, encode_cashaddr};
+    use p2poolv2_lib::node::relay_socket::RelaySocket;
     use p2poolv2_lib::out_of_band::note::KeyHash;
     use p2poolv2_lib::out_of_band::notes::{Announce, Submitted};
     use p2poolv2_lib::out_of_band::service::Refused;
@@ -1529,6 +1581,78 @@ mod tests {
         }
     }
 
+    /// Answer the node's proposal as a wallet that shares `account`, with a
+    /// ping on each topic. Returns the topic and the key of the session.
+    async fn approve(
+        ws: &mut RelaySocket,
+        pairing_topic: &str,
+        pairing_key: &[u8; 32],
+        account: &str,
+    ) -> (String, [u8; 32]) {
+        let proposal = read_wallet_message(ws, pairing_key).await;
+        assert_eq!(proposal["method"], "wc_sessionPropose");
+        let ping = json!({"id": 55, "jsonrpc": "2.0", "method": "wc_pairingPing", "params": {}});
+        wallet_publish(ws, pairing_topic, pairing_key, ping).await;
+        let proposer = proposal["params"]["proposer"]["publicKey"]
+            .as_str()
+            .unwrap();
+        let proposer: [u8; 32] = hex::decode(proposer).unwrap().try_into().unwrap();
+        let session_secret = StaticSecret::from(random_bytes::<32>());
+        let session_public = X25519PublicKey::from(&session_secret).to_bytes();
+        let shared = session_secret.diffie_hellman(&X25519PublicKey::from(proposer));
+        let hk = Hkdf::<Sha256>::new(None, shared.as_bytes());
+        let mut session_key = [0u8; 32];
+        hk.expand(&[], &mut session_key).unwrap();
+        let session_topic = hex::encode(sha256::Hash::hash(&session_key).to_byte_array());
+        let approval = json!({
+            "id": proposal["id"],
+            "jsonrpc": "2.0",
+            "result": {
+                "relay": {"protocol": "irn"},
+                "responderPublicKey": hex::encode(session_public),
+            },
+        });
+        wallet_publish(ws, pairing_topic, pairing_key, approval).await;
+        let ping = json!({"id": 56, "jsonrpc": "2.0", "method": "wc_sessionPing", "params": {}});
+        wallet_publish(ws, &session_topic, &session_key, ping).await;
+        let settle = json!({
+            "id": 77,
+            "jsonrpc": "2.0",
+            "method": "wc_sessionSettle",
+            "params": {
+                "relay": {"protocol": "irn"},
+                "namespaces": {
+                    "bch": {
+                        "accounts": [account],
+                        "methods": ["bch_getAddresses", "bch_signMessage"],
+                        "events": ["addressesChanged"],
+                    }
+                },
+                "controller": {
+                    "publicKey": hex::encode(session_public),
+                    "metadata": {"name": "Test Wallet", "description": "", "url": "http://test", "icons": []},
+                },
+                "expiry": unix_now() + 3600,
+            },
+        });
+        wallet_publish(ws, &session_topic, &session_key, settle).await;
+        (session_topic, session_key)
+    }
+
+    /// Read on until this node sends the wallet a message that `matches`.
+    async fn wait_for(
+        ws: &mut RelaySocket,
+        key: &[u8; 32],
+        matches: impl Fn(&Value) -> bool,
+    ) -> Value {
+        loop {
+            let message = read_wallet_message(ws, key).await;
+            if matches(&message) {
+                return message;
+            }
+        }
+    }
+
     fn finish(ticket: &Ticket) -> wizard::Finish {
         wizard::Finish::Voucher {
             id: ticket.txid,
@@ -1576,84 +1700,9 @@ mod tests {
         let wallet = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
-            let proposal = read_wallet_message(&mut ws, &pairing_key).await;
-            let proposal_id = proposal["id"].as_u64().unwrap();
-            assert_eq!(proposal["method"].as_str(), Some("wc_sessionPropose"));
-            wallet_publish(
-                &mut ws,
-                &pairing_topic,
-                &pairing_key,
-                json!({
-                    "id": 55,
-                    "jsonrpc": "2.0",
-                    "method": "wc_pairingPing",
-                    "params": {},
-                }),
-            )
-            .await;
-            let proposer = proposal["params"]["proposer"]["publicKey"]
-                .as_str()
-                .unwrap();
-            let proposer: [u8; 32] = hex::decode(proposer).unwrap().try_into().unwrap();
-            let session_secret = StaticSecret::from(random_bytes::<32>());
-            let session_public = X25519PublicKey::from(&session_secret).to_bytes();
-            let shared = session_secret.diffie_hellman(&X25519PublicKey::from(proposer));
-            let hk = Hkdf::<Sha256>::new(None, shared.as_bytes());
-            let mut session_key = [0u8; 32];
-            hk.expand(&[], &mut session_key).unwrap();
-            let session_topic = hex::encode(sha256::Hash::hash(&session_key).to_byte_array());
-            wallet_publish(
-                &mut ws,
-                &pairing_topic,
-                &pairing_key,
-                json!({
-                    "id": proposal_id,
-                    "jsonrpc": "2.0",
-                    "result": {
-                        "relay": {"protocol": "irn"},
-                        "responderPublicKey": hex::encode(session_public),
-                    },
-                }),
-            )
-            .await;
-            wallet_publish(
-                &mut ws,
-                &session_topic,
-                &session_key,
-                json!({
-                    "id": 56,
-                    "jsonrpc": "2.0",
-                    "method": "wc_sessionPing",
-                    "params": {},
-                }),
-            )
-            .await;
-            wallet_publish(
-                &mut ws,
-                &session_topic,
-                &session_key,
-                json!({
-                    "id": 77,
-                    "jsonrpc": "2.0",
-                    "method": "wc_sessionSettle",
-                    "params": {
-                        "relay": {"protocol": "irn"},
-                        "namespaces": {
-                            "bch": {
-                                "accounts": [format!("bch:bchtest:{}", ticket_for_wallet.address)],
-                                "methods": ["bch_getAddresses", "bch_signMessage"],
-                                "events": ["addressesChanged"],
-                            }
-                        },
-                        "controller": {
-                            "publicKey": hex::encode(session_public),
-                            "metadata": {"name": "Test Wallet", "description": "", "url": "http://test", "icons": []},
-                        },
-                        "expiry": unix_now() + 3600,
-                    },
-                }),
-            )
-            .await;
+            let account = format!("bch:bchtest:{}", ticket_for_wallet.address);
+            let (session_topic, session_key) =
+                approve(&mut ws, &pairing_topic, &pairing_key, &account).await;
             saw_proposal_wallet.store(false, Ordering::Relaxed);
             wallet_serve(
                 &mut ws,
@@ -1818,6 +1867,10 @@ mod tests {
                 }),
             )
             .await;
+            wait_for(&mut ws, &session_key, |message| {
+                message["method"] == "wc_sessionDelete"
+            })
+            .await;
         });
         let sessions = Sessions::default();
         let error = run_session_on(
@@ -1894,6 +1947,94 @@ mod tests {
         relay.abort();
         assert!(error.contains("disconnected the session"), "{error}");
         assert!(sessions.saved().await.is_none());
+    }
+
+    /// This node keeps no visitor's session, so the wallet need not either.
+    #[tokio::test]
+    async fn a_visitors_session_is_deleted_at_the_wallet() {
+        let ticket = ticket();
+        let line = ticket.line.clone();
+        let finish = finish(&ticket);
+        let pool = FakePool {
+            key: ticket.hash,
+            txid: ticket.txid,
+            submitted: Mutex::new(None),
+        };
+        let session_key = [0x47u8; 32];
+        let topic = hex::encode(sha256::Hash::hash(&session_key).to_byte_array());
+        let session = saved_session(&topic, session_key);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(test_relay(listener));
+        let wallet = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
+            wallet_serve(&mut ws, &topic, &session_key, &ticket, None).await;
+            wait_for(&mut ws, &session_key, |message| {
+                message["method"] == "wc_sessionDelete"
+            })
+            .await
+        });
+        let sessions = Sessions::default();
+        let result = run_session_on(
+            &job(),
+            Some(session),
+            None,
+            &line,
+            finish,
+            &pool,
+            &sessions,
+            false,
+            &relay_config(addr),
+        )
+        .await;
+        assert!(matches!(result, Ok(JobStatus::Told(Outcome::Sent { .. }))));
+        let deletion = wallet.await.unwrap();
+        relay.abort();
+        assert_eq!(deletion["params"]["code"], 6000);
+        assert!(sessions.saved().await.is_none());
+    }
+
+    /// The wallet counts the session as settled until it hears otherwise.
+    #[tokio::test]
+    async fn a_session_refused_here_is_refused_to_the_wallet() {
+        let ticket = ticket();
+        let pool = FakePool {
+            key: ticket.hash,
+            txid: ticket.txid,
+            submitted: Mutex::new(None),
+        };
+        let material = pairing_material();
+        let pairing_key = material.sym_key;
+        let pairing_topic = material.topic.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(test_relay(listener));
+        let wallet = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
+            let mainnet = "bch:bitcoincash:qtest";
+            let (_, session_key) = approve(&mut ws, &pairing_topic, &pairing_key, mainnet).await;
+            wait_for(&mut ws, &session_key, |message| message["id"] == 77).await
+        });
+        let error = run_session_on(
+            &job(),
+            None,
+            Some(material),
+            &ticket.line,
+            finish(&ticket),
+            &pool,
+            &Sessions::default(),
+            true,
+            &relay_config(addr),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("another network"), "{error}");
+        let answer = wallet.await.unwrap();
+        relay.abort();
+        assert_eq!(answer["error"]["code"], 7000);
+        assert_eq!(answer["error"]["message"], error);
     }
 
     #[tokio::test]

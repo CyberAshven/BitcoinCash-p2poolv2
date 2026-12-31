@@ -74,7 +74,8 @@ pub(super) struct WalletRelay {
 }
 
 impl WalletRelay {
-    /// A connection to it, or why there is none, for the page.
+    /// A connection to it, or why there is none, for the page. The page does
+    /// not get the error of the proxy, which names the proxy's address.
     pub(super) async fn connect(&self) -> Result<RelaySocket, String> {
         let connection = relay_socket::connect(&self.url, self.proxy.as_deref());
         let reached = timeout(RELAY_WAIT, connection)
@@ -83,7 +84,6 @@ impl WalletRelay {
         if self.proxy.is_none() {
             return reached;
         }
-        // The error names the proxy's address, which is no visitor's business.
         reached.map_err(|error| {
             warn!("No wallet can connect while its relay is out of reach through Tor: {error}");
             "this node's Tor proxy did not connect to it".to_string()

@@ -1767,8 +1767,8 @@ mod tests {
             send_gift(&mut ws, &wallet_keys, dapp_public, &response)
                 .await
                 .unwrap();
-            // A visitor's connection has done its work, and the page does not
-            // wait for the goodbye.
+            //* The visitor's page shows the result before the wallet hears that
+            //* the connection is over.
             wait_for(&mut ws, &wallet_keys, "disconnect").await;
             assert_eq!(sent(page.lock().await.status()), txid);
         });
