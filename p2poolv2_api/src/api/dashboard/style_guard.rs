@@ -514,6 +514,7 @@ fn miner_report(shares: Vec<MinerShare>) -> MinerResponse {
             oldest_height: Some(0),
             share_count: 30,
             weight: "300".to_string(),
+            weight_scale: 1,
         },
         share_count: shares.len(),
         uncle_count: 1,
@@ -872,6 +873,24 @@ fn the_chart_empty_note_holds_the_svg_figure_height() {
         ),
         "pages.css must give an empty chart note the SVG figure's 3:1 height, \
          so collecting and hidden-series states keep the card size"
+    );
+}
+
+/// On a phone the chart's time range buttons go to a line of their own
+/// instead of running off the card.
+#[test]
+fn the_chart_heading_wraps_on_a_narrow_screen() {
+    let css = without_comments(&read(&assets_dir().join("pages.css")));
+    assert!(
+        css.contains(
+            ".panel h2.hashrate-head {\n  display: flex;\n  align-items: center;\n  \
+             flex-wrap: wrap;"
+        ),
+        "pages.css must let the chart heading wrap where its buttons do not fit"
+    );
+    assert!(
+        css.contains(".panel h2.hashrate-head .range-group {\n  margin-left: auto;\n}"),
+        "pages.css must not hold the range buttons at a width a phone does not have"
     );
 }
 

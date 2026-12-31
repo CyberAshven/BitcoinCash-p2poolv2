@@ -258,13 +258,17 @@ An address with nothing in the window gets zero counts and an empty
 | `address_type`    | `string` | `payout` or `share`                                               |
 | `anchor`          | `string` | Share the window is anchored on (the share this node mines on)    |
 | `anchor_height`   | `number` | Height of the anchor                                              |
-| `window`          | `object` | `newest_height`, `oldest_height`, `share_count` and `weight` of the whole window |
+| `window`          | `object` | `newest_height`, `oldest_height`, `share_count` and `weight` of the whole window, and `weight_scale`, the unit of every weight in the response |
 | `share_count`     | `number` | Window shares this address mined                                  |
 | `uncle_count`     | `number` | Uncles this address mined that window shares include              |
 | `weak_share_count` | `number` | Weak shares this address mined that window shares carry (Bitcoin Cash) |
 | `weight`          | `string` | This address's summed weight, after each share's own donation and fee on Bitcoin Cash |
 | `share_fraction`  | `number` | `share_count` / `window.share_count`: its share of the window     |
 | `payout_fraction` | `number` | `weight` / `window.weight`: its fraction of the next block's PPLNS payout |
+| `payout_level`, `payout_level_satoshis` | `number` | Bitcoin Cash: the level its slice of a block is drawn at, and the smallest payment at that level. A share chain address has the level of the payout address its newest entry pays. `null` on Bitcoin, with nothing in the window, and when that payout address receives a donation or fee, which is never drawn |
+| `expected_income_a_month` | `number` | Estimated satoshis a month from its own weight, at the pool's recent block rate. `null` without a template or a pool hashrate |
+| `expected_payments_a_month` | `number` | Estimated payments a month at `payout_level`, at most one a block. The coinbase draws the whole slice of a payout address, so a share chain address has the payments of the payout address that gives its level, also when others mine to it. `null` without a level, a template or a pool hashrate |
+| `monthly_swing`   | `number` | Estimated distance of a month's income from its mean, as a fraction of it; the same slice decides whether the draw adds to it |
 | `shares`          | `array`  | Shares and uncles it earns weight from, newest first, at most `limit` |
 
 Each `shares` entry has `blockhash`, `height` (an uncle is credited at the
@@ -284,8 +288,12 @@ On Bitcoin Cash each share pays its own donation and fee out of its own
 weight. As soon as one share in the window sets a donation or fee, every
 weight in the response, the window's included, is in units of `1 / 10^8` of
 the units above, as in the payout calculation; `difficulty` is never scaled.
-Compare weights only within one response, or use `payout_fraction`, which
-does not depend on the unit.
+`window.weight_scale` says which applies: `100000000` then, `1` otherwise.
+Divide a weight by it before comparing it with one from another response, or
+use `payout_fraction`, which does not depend on the unit.
+
+Payout addresses that lock with the same script are one payee, as in the
+coinbase, whichever network class a share names the script under.
 
 `payout_fraction` is a fraction of the PPLNS payout. On Bitcoin that is the
 coinbase less the donation and fee set in the header of the share that finds
@@ -309,7 +317,8 @@ curl -u user:password 'http://127.0.0.1:46884/miner?address=qze95tc2dqrnltvxfa5y
     "newest_height": 1250,
     "oldest_height": 0,
     "share_count": 1251,
-    "weight": "62750000"
+    "weight": "62750000",
+    "weight_scale": 1
   },
   "share_count": 312,
   "uncle_count": 4,
@@ -378,8 +387,7 @@ past the end returns the last one.
 | `payees`         | `array`  | This page's payees, highest weight first, then by address        |
 
 Each `payees` entry has `address`, `weight` and `payout_fraction` (as in
-`/miner`), `payout_level` and `payout_level_satoshis` (`null` on Bitcoin and
-for a donation or fee recipient, which is never drawn),
+`/miner`), `payout_level` and `payout_level_satoshis` (as there),
 `expected_payout_satoshis` (`payout_fraction` of `coinbase_value`) and
 `expected_income_a_month` (from the pool's recent block rate). The expected
 amounts are `null` without a template, the monthly one also without a pool
