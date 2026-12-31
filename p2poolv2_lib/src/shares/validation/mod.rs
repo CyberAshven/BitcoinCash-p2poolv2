@@ -37,6 +37,7 @@ use crate::pool_difficulty::PoolDifficulty;
 use crate::shares::band::{ParentBand, check_share_band};
 use crate::shares::bch_asert::{BchAsert, TickInfo};
 use crate::shares::bch_headers::BchHeaderRules;
+use crate::shares::bch_message_spend::{self, LineChain};
 use crate::shares::bch_script;
 #[cfg(test)]
 #[mockall_double::double]
@@ -915,6 +916,8 @@ pub struct DefaultShareValidator {
     bch_asert: Option<BchAsert>,
     /// Header rules of the Bitcoin Cash network, for carried headers.
     bch_header_rules: Option<BchHeaderRules>,
+    /// The Bitcoin Cash network that a signed line names. `None` on Bitcoin.
+    bitcoin_cash_network: Option<BitcoinCashNetwork>,
     /// Where the payout tree of each validated share that is a BCH block
     /// goes, to be kept and executed (`node::payout_tree_executor`). `None`
     /// keeps no trees, as in tests and on Bitcoin.
@@ -951,6 +954,7 @@ impl DefaultShareValidator {
             target_ceiling: CompactTarget::from_consensus(MAX_POOL_TARGET),
             bch_asert: None,
             bch_header_rules: None,
+            bitcoin_cash_network: None,
             payout_tree_sink: None,
             passed_weak_shares: PassedWeakShares::with_capacity(MAX_POOL_WEAK_SHARES),
         }
@@ -1004,12 +1008,34 @@ impl DefaultShareValidator {
     }
 
     /// Select the Bitcoin Cash network whose ASERT parameters check a token
-    /// share's bitcoin header ([`BchAsert::for_network`]). Without one, or
-    /// on regtest, the check is skipped.
+    /// share's bitcoin header ([`BchAsert::for_network`]), and whose name is
+    /// in a signed line. Without one, or on regtest, the first check is
+    /// skipped.
     pub fn with_bitcoin_cash_network(mut self, network: Option<BitcoinCashNetwork>) -> Self {
         self.bch_asert = network.and_then(BchAsert::for_network);
         self.bch_header_rules = network.map(BchHeaderRules::for_network);
+        self.bitcoin_cash_network = network;
         self
+    }
+
+    /// The share chain that the signed lines in a Bitcoin Cash `share` are
+    /// for, or `None` when its version carries none.
+    fn line_chain(
+        &self,
+        share: &ShareBlock,
+        chain_store_handle: &ChainStoreHandle,
+    ) -> Result<Option<LineChain>, ValidationError> {
+        if !share.header.share_version.carries_signed_lines() {
+            return Ok(None);
+        }
+        let genesis = chain_store_handle.get_genesis_blockhash();
+        let (network, genesis) = self.bitcoin_cash_network.zip(genesis).ok_or_else(|| {
+            ValidationError::store_access(format!(
+                "This node knows no network or no genesis share, which a signed line in share {} names",
+                share.block_hash()
+            ))
+        })?;
+        Ok(Some(LineChain { network, genesis }))
     }
 
     /// Mining on the current chain: a Bitcoin Cash share in the payout zone
@@ -1411,8 +1437,8 @@ impl DefaultShareValidator {
     ///
     /// Bitcoin scripts are checked by libbitcoinconsensus and budgeted by
     /// BIP141 sigop cost, the coinbase included. Bitcoin Cash scripts are
-    /// checked by [`bch_script::verify_transaction`], because Bitcoin rules
-    /// would reject a `SIGHASH_FORKID` or Schnorr signature and accept a
+    /// checked by [`bch_message_spend::verify_transaction`], because Bitcoin
+    /// rules would reject a `SIGHASH_FORKID` or Schnorr signature and accept a
     /// Bitcoin one, and budgeted by BCH's SigChecks
     /// ([`check_bch_sig_checks`]), in which the coinbase and every output
     /// count nothing.
@@ -1423,6 +1449,10 @@ impl DefaultShareValidator {
     ) -> Result<(), ValidationError> {
         let mut total_sigop_cost: usize = 0;
         let mut sig_checks = Vec::with_capacity(share.transactions.len().saturating_sub(1));
+        let line_chain = match self.chain {
+            Chain::BitcoinCash => self.line_chain(share, chain_store_handle)?,
+            Chain::Bitcoin => None,
+        };
 
         for (index, transaction) in share.transactions.iter().enumerate() {
             if index == 0 {
@@ -1439,6 +1469,7 @@ impl DefaultShareValidator {
                         Self::validate_bitcoin_cash_scripts_for_tx(
                             transaction,
                             &spent_outputs,
+                            line_chain.as_ref(),
                             &txid,
                         )?;
                         sig_checks.push((txid, bch_script::sig_checks(&transaction.0)));
@@ -1541,15 +1572,17 @@ impl DefaultShareValidator {
     /// Verify the inputs and outputs of a Bitcoin Cash share transaction.
     ///
     /// Inputs: P2PKH spends and claims or refunds of the share-trading
-    /// contract, with `SIGHASH_FORKID` ECDSA or Schnorr signatures. Outputs:
+    /// contract, with `SIGHASH_FORKID` ECDSA or Schnorr signatures, and with
+    /// a `line_chain` those signed as a line of text for it. Outputs:
     /// P2PKH or P2SH32, each at or above BCHN's dust threshold. See
-    /// [`bch_script`] for the rules.
+    /// [`bch_script`] and [`bch_message_spend`] for the rules.
     fn validate_bitcoin_cash_scripts_for_tx(
         transaction: &ShareTransaction,
         spent_outputs: &[(usize, bitcoin::TxOut)],
+        line_chain: Option<&LineChain>,
         txid: &bitcoin::Txid,
     ) -> Result<(), ValidationError> {
-        bch_script::verify_transaction(&transaction.0, spent_outputs)
+        bch_message_spend::verify_transaction(&transaction.0, spent_outputs, line_chain)
             .and_then(|()| bch_script::verify_outputs(&transaction.0))
             .map_err(|error| {
                 ValidationError::consensus(format!(
@@ -2760,7 +2793,7 @@ mod tests {
     use crate::shares::share_block::ShareTransaction;
     use crate::shares::share_commitment::ShareCommitment;
     use crate::shares::share_version::{
-        MAX_SUPPORTED_SHARE_VERSION, SHARE_VERSION_VOTE_DEPTH, ShareVersion,
+        BCH_SHARE_VERSION_4, MAX_SUPPORTED_SHARE_VERSION, SHARE_VERSION_VOTE_DEPTH, ShareVersion,
     };
     use crate::shares::weak::PrunedWeakShares;
     use crate::shares::witness_commitment::WitnessCommitment;
@@ -2775,9 +2808,9 @@ mod tests {
         BCH_TRANSFER_SCRIPT_PUBKEY, PUBKEY_2G, PUBKEY_3G, PUBKEY_4G, PUBKEY_5G, PUBKEY_G,
         TEST_COINBASE_NSECS, TRADE_BUYER_SECRET_KEY, TRADE_SECRET, TRADE_SELLER_SECRET_KEY,
         TestShareBlockBuilder, build_block_from_work_components, build_test_share_paying,
-        genesis_for_tests, load_share_headers_test_data, make_test_address,
-        parse_address_from_string, setup_pool_difficulty_mocks, test_coinbase_transaction,
-        test_weak_share_on, token_share_header_after_mainnet_switch,
+        genesis_for_tests, give_with_a_signed_line, load_share_headers_test_data,
+        make_test_address, parse_address_from_string, setup_pool_difficulty_mocks,
+        test_coinbase_transaction, test_weak_share_on, token_share_header_after_mainnet_switch,
     };
     use crate::utils::time_provider::TestTimeProvider;
     use bitcoin::Address;
@@ -2786,7 +2819,8 @@ mod tests {
     use bitcoin::script::{Builder, PushBytesBuf};
     use bitcoin::transaction::Version;
     use bitcoin::{
-        BlockHash, Network, PubkeyHash, ScriptBuf, TxOut, WitnessMerkleNode, hashes::Hash,
+        BlockHash, Network, NetworkKind, OutPoint, PrivateKey, PubkeyHash, ScriptBuf, TxOut, Txid,
+        WitnessMerkleNode, hashes::Hash,
     };
     use mockall::predicate::*;
     use p2poolv2_wallet::bch_share::BchShareNetwork;
@@ -4094,6 +4128,103 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind(), FailureKind::Consensus);
         assert!(error.to_string().contains("SIGHASH_FORKID"), "{error}");
+    }
+
+    /// What a chipnet node whose genesis share is `genesis` says to a share of
+    /// `version` in which the seller gives a share of `owner`, a private key,
+    /// with a line signed for the genesis share `[7; 32]`.
+    fn check_a_signed_line(
+        version: u32,
+        owner: &[u8; 32],
+        genesis: Option<BlockHash>,
+    ) -> Result<(), ValidationError> {
+        let coin = Coin {
+            outpoint: OutPoint::new(Txid::from_byte_array([0x57; 32]), 0),
+            value: Amount::from_sat(100_000_000),
+        };
+        let chain = LineChain {
+            network: BitcoinCashNetwork::Chipnet,
+            genesis: BlockHash::from_byte_array([7; 32]),
+        };
+        let owner = PrivateKey::from_slice(owner, NetworkKind::Test).unwrap();
+        let spent = TxOut {
+            value: coin.value,
+            script_pubkey: TradeKey::new(owner).p2pkh_script(),
+        };
+        let mut chain_store_handle = ChainStoreHandle::default();
+        chain_store_handle
+            .expect_get_all_prevouts()
+            .returning(move |_transaction| Ok(vec![(0, spent.clone())]));
+        chain_store_handle
+            .expect_get_genesis_blockhash()
+            .return_const(genesis);
+        let share = TestShareBlockBuilder::new()
+            .share_version(ShareVersion {
+                version,
+                desired_version: version,
+            })
+            .add_transaction(give_with_a_signed_line(coin, &chain))
+            .build();
+        validator()
+            .for_chain(Chain::BitcoinCash)
+            .with_bitcoin_cash_network(Some(chain.network))
+            .validate_scripts_values_and_sigops(&share, &chain_store_handle)
+    }
+
+    #[test]
+    fn a_share_of_version_4_carries_a_signed_line() {
+        let genesis = Some(BlockHash::from_byte_array([7; 32]));
+        let verdict = check_a_signed_line(BCH_SHARE_VERSION_4, &TRADE_SELLER_SECRET_KEY, genesis);
+        assert!(verdict.is_ok(), "{verdict:?}");
+    }
+
+    /// The same bytes in a share of the version before are as invalid as they
+    /// always were.
+    #[test]
+    fn a_share_below_version_4_refuses_a_signed_line() {
+        let genesis = Some(BlockHash::from_byte_array([7; 32]));
+        let error = check_a_signed_line(BCH_SHARE_VERSION_4 - 1, &TRADE_SELLER_SECRET_KEY, genesis)
+            .unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(
+            error
+                .to_string()
+                .contains("input 0 is not a <signature> <public key> spend"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_share_of_version_4_refuses_a_line_the_owner_did_not_sign() {
+        let genesis = Some(BlockHash::from_byte_array([7; 32]));
+        let error =
+            check_a_signed_line(BCH_SHARE_VERSION_4, &TRADE_BUYER_SECRET_KEY, genesis).unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(
+            error.to_string().contains(
+                "the owner of the shares did not sign this line: \
+                 P2Pool BCH chipnet (07070707): give 1 of my shares to tp2pool:q"
+            ),
+            "{error}"
+        );
+    }
+
+    /// The node names its own genesis share in the line, not the one the
+    /// signer had in mind.
+    #[test]
+    fn a_share_of_version_4_refuses_a_line_for_another_genesis_share() {
+        let genesis = Some(BlockHash::from_byte_array([8; 32]));
+        let error = check_a_signed_line(BCH_SHARE_VERSION_4, &TRADE_SELLER_SECRET_KEY, genesis)
+            .unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(error.to_string().contains("chipnet (08080808)"), "{error}");
+    }
+
+    #[test]
+    fn a_node_that_does_not_know_its_genesis_share_gives_no_verdict_on_a_signed_line() {
+        let error =
+            check_a_signed_line(BCH_SHARE_VERSION_4, &TRADE_SELLER_SECRET_KEY, None).unwrap_err();
+        assert_eq!(error.kind(), FailureKind::StoreAccess);
     }
 
     #[test]

@@ -358,7 +358,7 @@ fn p2pkh_unlocking_script(signature: &[u8], public_key: &[u8]) -> ScriptBuf {
     ScriptBuf::from_bytes(script)
 }
 
-fn unsigned_input(outpoint: OutPoint, sequence: Sequence) -> TxIn {
+pub(crate) fn unsigned_input(outpoint: OutPoint, sequence: Sequence) -> TxIn {
     TxIn {
         previous_output: outpoint,
         script_sig: ScriptBuf::new(),
@@ -410,7 +410,7 @@ fn fee_for(transaction: &Transaction, fee_per_byte: u64) -> Result<u64, TradeErr
         .ok_or(TradeError::Overflow)
 }
 
-fn check_dust(output: &TxOut) -> Result<(), TradeError> {
+pub(crate) fn check_dust(output: &TxOut) -> Result<(), TradeError> {
     let threshold = dust_threshold(output);
     let value = output.value.to_sat();
     if value < threshold {

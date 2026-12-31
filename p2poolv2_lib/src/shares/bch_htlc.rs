@@ -50,9 +50,9 @@ pub const MIN_REFUND_HEIGHT: u32 = 17;
 /// Length of a P2SH32 locking script: `OP_HASH256`, a 32-byte push, `OP_EQUAL`.
 pub const P2SH32_SCRIPT_LENGTH: usize = 35;
 
-const OP_0: u8 = 0x00;
+pub(crate) const OP_0: u8 = 0x00;
 const OP_PUSHDATA1: u8 = 0x4c;
-const OP_1: u8 = 0x51;
+pub(crate) const OP_1: u8 = 0x51;
 const OP_16: u8 = 0x60;
 const OP_IF: u8 = 0x63;
 const OP_ELSE: u8 = 0x67;
@@ -227,13 +227,14 @@ impl HtlcContract {
     ///
     /// Looks at every input and returns the first pushed secret whose SHA256
     /// is this contract's secret hash. The counterparty reads it from the
-    /// claim on one chain to claim on the other.
+    /// claim on one chain to claim on the other. A claim signed as a line
+    /// (`bch_message_spend`) carries no public key.
     pub fn find_secret(&self, transaction: &Transaction) -> Option<[u8; SECRET_LENGTH]> {
         let redeem_script = self.redeem_script();
         transaction.input.iter().find_map(|input| {
             let pushes = minimal_pushes(input.script_sig.as_bytes())?;
             match pushes.as_slice() {
-                [_signature, _public_key, secret, [1], redeem]
+                [_, _, secret, [1], redeem] | [_, secret, [1], redeem]
                     if *redeem == redeem_script.as_slice() =>
                 {
                     let secret: [u8; SECRET_LENGTH] = (*secret).try_into().ok()?;
@@ -326,7 +327,7 @@ pub(crate) fn minimal_pushes(script: &[u8]) -> Option<Vec<&[u8]>> {
 }
 
 /// Append a minimal push of `data`, which must be 1 to 255 bytes.
-fn push_data(script: &mut Vec<u8>, data: &[u8]) {
+pub(crate) fn push_data(script: &mut Vec<u8>, data: &[u8]) {
     debug_assert!(!data.is_empty() && data.len() <= usize::from(u8::MAX));
     if data.len() > MAX_DIRECT_PUSH {
         script.push(OP_PUSHDATA1);
