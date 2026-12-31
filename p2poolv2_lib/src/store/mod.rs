@@ -80,12 +80,12 @@ pub mod writer;
 /// or a deep share-chain split stop during `organise_header`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderSyncRefusal {
-    /// None of the batch's headers were refused by trusted shares, the reorg
-    /// floor, or a deep-split stop.
+    /// Nothing in the batch speaks against the peer that sent it.
     None,
     /// At least one header in the batch was refused for conflicting with a
     /// trusted share or forking below the reorg floor, and the batch did not
-    /// move past it onto an accepted tip.
+    /// move past it onto an accepted tip. A second share at a trusted height
+    /// does not count by itself, because honest peers serve it as an uncle.
     BranchRefused,
     /// The node is behind and stopped choosing after seeing a deep split.
     DeepSplitStopped,
@@ -720,7 +720,7 @@ impl Store {
     /// a reorg-floor refusal, or a deep-split stop.
     ///
     /// Leaf locks are acquired separately so no two locks are ever held at the
-    /// same time.
+    /// same time, and none is held while the store is read.
     pub fn header_sync_refusal(
         &self,
         blockhashes: &[BlockHash],
@@ -730,18 +730,22 @@ impl Store {
             return HeaderSyncRefusal::DeepSplitStopped;
         }
         let last = blockhashes.last();
-        let (trusted_any, trusted_last) = {
+        let trusted_refused: Vec<&BlockHash> = {
             let refused = self
                 .refused_trusted_share_blocks
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let on_refused_branch = |hash: &BlockHash| {
-                refused.contains(hash) && !self.is_uncle_beside_trusted_share(hash, &refused)
-            };
-            let any = blockhashes.iter().any(on_refused_branch);
-            let is_last = last.is_some_and(on_refused_branch);
-            (any, is_last)
+            blockhashes
+                .iter()
+                .filter(|hash| refused.contains(*hash))
+                .collect()
         };
+        let on_refused_branch: Vec<&BlockHash> = trusted_refused
+            .into_iter()
+            .filter(|hash| !self.is_uncle_beside_trusted_share(hash))
+            .collect();
+        let trusted_any = !on_refused_branch.is_empty();
+        let trusted_last = last.is_some_and(|hash| on_refused_branch.contains(&hash));
         let (reorg_any, reorg_last) = {
             let refused = self
                 .refused_reorgs
@@ -760,27 +764,30 @@ impl Store {
         }
     }
 
-    /// Whether `blockhash`, one of the `refused` blocks, is a second share at a
-    /// trusted height with a parent that is not refused. An honest peer serves
-    /// such a share too, as an uncle of the trusted chain, so it says nothing
-    /// about the peer. A peer on the other branch sends the shares on top of it
-    /// next, and those have a refused parent.
-    fn is_uncle_beside_trusted_share(
-        &self,
-        blockhash: &BlockHash,
-        refused: &HashSet<BlockHash>,
-    ) -> bool {
+    /// Whether `blockhash`, a block refused for a trusted share, is a second
+    /// share at a trusted height with a parent that is not refused.
+    ///
+    /// Honest peers serve such a share as an uncle of the trusted chain, so it
+    /// says nothing about the peer. A share on top of it has a refused parent
+    /// and counts. An honest peer holds one only if the chain lost two shares
+    /// in a row from exactly that height.
+    fn is_uncle_beside_trusted_share(&self, blockhash: &BlockHash) -> bool {
         let is_at_trusted_height = self
             .get_block_metadata(blockhash)
             .ok()
             .and_then(|metadata| metadata.expected_height)
             .is_some_and(|height| self.conflicts_with_trusted_share_at_height(height, blockhash));
-        is_at_trusted_height
-            && self
-                .get_share_header(blockhash)
-                .ok()
-                .flatten()
-                .is_some_and(|header| !refused.contains(&header.prev_share_blockhash))
+        if !is_at_trusted_height {
+            return false;
+        }
+        let Ok(Some(header)) = self.get_share_header(blockhash) else {
+            return false;
+        };
+        !self
+            .refused_trusted_share_blocks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&header.prev_share_blockhash)
     }
 
     /// Publish `status` to the store's deep-split state and, when enabled, the
