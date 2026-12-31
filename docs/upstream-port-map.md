@@ -62,7 +62,9 @@ in that page's header and at the top of this page.
 
 Upstream's code comes in by `git merge` of `upstream/main` (first merged at
 upstream `c0c70cdb`). Changes copied by hand before that (the four uncle
-commits, the decoder fuzz harness, the libzmq fix) keep this fork's version.
+commits, the decoder fuzz harness) keep this fork's version. The node hears
+ZeroMQ feeds without libzmq here (`p2poolv2_lib/src/utils/zmq_feed.rs`), so
+upstream's `zmq` crate and its compiler flags in `.cargo/config.toml` stay out.
 Upstream's Electrum server crate (off unless `[electrum] enabled`), ansible
 source install, node preflight check, per-host vaults, nix devShell and CI
 runner updates came in; its `grafana_p2poolv2` ansible role stays unused

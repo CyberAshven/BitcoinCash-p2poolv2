@@ -789,6 +789,12 @@ genesis re-pin.
 
 ### Changed
 
+- The node hears the `hashblock` and `rawtx` feeds of its Bitcoin Cash node
+  with its own code instead of libzmq 4.3.4, a C++ library that every build
+  compiled. The config stays as it is: `tcp://HOST:PORT`, or `ipc://PATH` on
+  Unix. The log now says when a feed stands and warns once for each outage;
+  before, a wrong address or a node without ZeroMQ went unnoticed. A build
+  needs no `libzmq3-dev` any more, and 16 packages are gone from `Cargo.lock`.
 - Release builds check the integer arithmetic of the workspace crates for
   overflow (`overflow-checks = true`); dependencies keep the release default.
   With `panic = "abort"` an overflow stops the node instead of going on with a
