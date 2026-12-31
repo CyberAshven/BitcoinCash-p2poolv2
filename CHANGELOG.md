@@ -1252,6 +1252,10 @@ genesis re-pin.
 
 ### Fixed
 
+- `cargo safa claimer` works beside a BCHD node, as the pool does. It refused
+  one at the start, because BCHD calls the networks `mainnet` and `chipnet`
+  where BCHN and Knuth say `main` and `chip`, and it would have stopped at the
+  first move of the vault, because BCHD 0.22.4 has no `getmempoolentry`.
 - "Sign with WizardConnect" and "Sign with WalletConnect" say what became of
   the transaction, as a pasted signature does. One whose check takes longer,
   which the node keeps and checks again, was called a signing that did not

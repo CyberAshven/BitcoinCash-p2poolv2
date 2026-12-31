@@ -438,9 +438,9 @@ replace it with:
 
 The password file contains one line; a trailing newline is allowed.
 Passwords are never printed or stored in the journal. RPC URLs cannot
-contain embedded credentials. The RPC node's network must match the
-deployment. Use a node with historical block data and `txindex` when
-starting from an already-spent vault: BCHN's
+contain embedded credentials. The RPC node, a BCHN, Knuth or BCHD, must be
+on the deployment's network. Use a node with historical block data and
+`txindex` when starting from an already-spent vault: BCHN's
 [`getrawtransaction`](https://docs.bitcoincashnode.org/doc/json-rpc/getrawtransaction/)
 needs that index for a historical transaction without its block hash.
 
@@ -869,6 +869,7 @@ The first four ignored tests passed on 2026-12-26 with the times below, and all 
 - `asert_band_and_600_to_60_switch_on_bchn_mr2184` (18.01 s on `bchn-mr2184-test:local` with `-upgrade2027activationtime=1700000000`, `S_reg = 121`, `ticks = 72,600`): verified pre-switch and post-switch ASERT band edges on both sides of the hard and easy limits, refused `powLimit` when `allow_pow_limit = false`, refused the 10x harder pre-switch formula after the switch, rejected a post-switch claim at `h_post + 8` (`64: bad-txns-nonfinal`) and mined it at `h_post + 9` into `h_post + 10` (`h_post = 142`, `ticks = 73,860`, `lock_height = 124`), and rejected a SplitCap-ASERT block-counted target while mining the tick-counted target.
 - `claimer_mainnet_scale_large_mempool_and_full_blocks` (20.31 s on `bchn-test:29.2.0` with `-blockmaxsize=8000000 -maxmempool=300`, 2,100 standard 70-output background transactions in the mempool and mined into a 4,818,929-byte block with 2,103 transactions): baseline sequential verbose `getrawtransaction(txid, true)` scanned 2,100 mempool transactions in 7,344.0 ms (48,731,490 bytes JSON); the new cold raw-hex bounded-batch scan finished in 1,169.2 ms (4,815,300 bytes raw, 2,100 RPCs); a warm poll with 0 new transactions finished in 8.0 ms (0 `getrawtransaction` calls, 0 `getblock` calls); a chained unconfirmed spend resolved via `getmempoolentry.spentby` in 2.84 ms (1 `getmempoolentry`, 1 `getrawtransaction`, 0 list or block calls); verbose `getblock(hash, 2)` on the 4.82 MB block took 5,833.7 ms (48,785,920 bytes JSON); raw binary `getblock(hash, 0)` followed both vault hops in that block in 769.8 ms (1 `getblock` call, 0 mempool list calls).
 - `claimer_follows_an_unconfirmed_move_across_a_reorg` (on `bchn-test:29.2.0`, added 2026-12-31): the last block the claimer scanned is replaced while a top-up of its vault waits in the mempool, and the claimer follows the top-up; a claimer that sees the same move only after it was mined stops with `anchor changed` and keeps its journal.
+- BCHD beside BCHN (2027-01-01): a relay between these tests and their BCHN handed every block and every transaction to a BCHD on its own regtest chain too, with `rejectnonstd` on. BCHD 0.22.4 took the 241 blocks of `chipnet_exact_covenant_on_bchn_29_2_0` and `claimer_follows_an_unconfirmed_move_across_a_reorg`, accepted the same transactions and refused the same nine, with BCHN's codes and reasons. BCHD `master` at `b1e5dae0`, which has the one-minute blocks that no BCHD release knows yet, did the same in both `chipnet_exact_covenant` tests and in `asert_band_and_600_to_60_switch_on_bchn_mr2184` (422 blocks, 26 refusals). The claimer followed the top-up across the reorg with each of the two as its only node; 0.22.4 has no `getmempoolentry`, so with it the claimer searches the blocks and the whole mempool. The relay is a Python script and stays outside this repository, which takes Rust only.
 
 Live end-to-end rehearsal on private BCHN MR 2184 regtest (2026-12-26, unmodified `safa`, `p2poolv2`, `p2poolv2_cli`, and `sv2_cpu_miner` binaries built at `4152cb7d`, spare `127.0.0.1` ports only, container and data deleted after the run). Its scripts are in `p2poolv2_safa/rehearsal` on the branch `wip/20261226-safa-rehearsal-scripts` and stay there, because they are Python and this repository takes Rust only:
 

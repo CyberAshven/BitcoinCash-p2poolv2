@@ -539,10 +539,11 @@ async fn mempool_entry_spender(
         .await
     {
         Ok(entry) => entry,
-        // Not in mempool (-5, and -32602 on Knuth) or RPC unavailable (-32601). This lookup is
-        // a shortcut: the block search and the whole mempool come after it.
+        // Not in mempool (-5, and -32602 on Knuth) or RPC unavailable (-32601, and -1 on BCHD
+        // 0.22.4: "Command unimplemented"). This lookup is a shortcut: the block search and the
+        // whole mempool come after it.
         Err(BitcoindRpcError::RpcError {
-            code: -5 | -32601 | -32602,
+            code: -1 | -5 | -32601 | -32602,
             ..
         }) => return Ok(None),
         Err(error) => return Err(rpc_error("getmempoolentry", &error)),
@@ -1498,32 +1499,34 @@ mod tests {
         assert!(rpc.responses.lock().unwrap().is_empty());
     }
 
-    /// A node without this method (-32601) is no error: the block search and the whole mempool
-    /// come after the lookup.
+    /// A node without this method (-32601, on BCHD 0.22.4 -1) is no error: the block search and
+    /// the whole mempool come after the lookup.
     #[tokio::test]
     async fn a_node_without_the_mempool_lookup_is_searched_the_long_way() {
         let point = VaultPoint {
             txid: "11".repeat(32),
             vout: 3,
         };
-        let rpc = QueuedRpc {
-            responses: Mutex::new(VecDeque::from([(
-                "getmempoolentry",
-                vec![json!(point.txid)],
-                Err(BitcoindRpcError::RpcError {
-                    code: -32601,
-                    message: "method not found".into(),
-                }),
-            )])),
-        };
-        let found = mempool_entry_spender(
-            &rpc,
-            &point,
-            &point_wire_txid(&point).unwrap(),
-            &mut ChainScanCache::default(),
-        )
-        .await;
-        assert!(found.unwrap().is_none());
+        for (code, message) in [(-32601, "method not found"), (-1, "Command unimplemented")] {
+            let rpc = QueuedRpc {
+                responses: Mutex::new(VecDeque::from([(
+                    "getmempoolentry",
+                    vec![json!(point.txid)],
+                    Err(BitcoindRpcError::RpcError {
+                        code,
+                        message: message.into(),
+                    }),
+                )])),
+            };
+            let found = mempool_entry_spender(
+                &rpc,
+                &point,
+                &point_wire_txid(&point).unwrap(),
+                &mut ChainScanCache::default(),
+            )
+            .await;
+            assert_eq!(found.map(|spender| spender.is_none()), Ok(true), "{code}");
+        }
     }
 
     /// A node that is still starting (-28) knows nothing yet, so the pass ends there.
