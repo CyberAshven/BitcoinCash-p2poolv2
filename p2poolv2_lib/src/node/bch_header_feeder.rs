@@ -54,11 +54,13 @@
 //!
 //! The feeder also keeps an index of BCHN's best chain, height to hash. Each
 //! round points the tip's height and every height below it that disagrees at
-//! the best chain's blocks, and drops heights above a tip that moved down. A
-//! walk that stopped part way leaves headers stored that no round indexed, so
-//! rounds look at the whole span until one finds all of it known and indexed;
-//! later ones look down to the first height that is right. A sender uses the
-//! index to tell which headers its peers surely have.
+//! the best chain's blocks, and drops heights above a tip that moved down.
+//! Below a height that is right there can be headers no round has indexed: a
+//! walk that stopped part way leaves them, and the template relay's walk of a
+//! new store goes on while rounds come and go. So rounds look at the whole
+//! span until one finds all of it known and indexed, and only later ones stop
+//! at the first height that is right. A sender uses the index to tell which
+//! headers its peers surely have.
 //!
 //! Part of mining on the current chain (V16,
 //! `docs/sharechain/current-chain.md`).
@@ -740,7 +742,11 @@ impl BchHeaderFeeder {
         let mut updates = Vec::new();
         let mut current = *tip;
         let short_at = loop {
-            if self.indexed_hash(current.height)? != Some(current.block_hash()) {
+            let indexed = self
+                .store
+                .get_bch_best_hash(current.height)
+                .map_err(|error| format!("reading the best-chain index: {error}"))?;
+            if indexed != Some(current.block_hash()) {
                 updates.push((current.height, current.block_hash()));
             } else if span_indexed {
                 break None;
@@ -757,8 +763,13 @@ impl BchHeaderFeeder {
                 None => break Some(current),
             }
         };
-        let above_tip = self.indexed_hash(tip.height.saturating_add(1))?;
-        if !updates.is_empty() || above_tip.is_some() {
+        let indexed_tip = self
+            .store
+            .get_bch_best_tip()
+            .map_err(|error| format!("reading the best-chain index: {error}"))?;
+        if !updates.is_empty() || indexed_tip != Some(tip.height) {
+            // Dropped or failed here, the write may still have been made.
+            SPAN_INDEXED.store(false, Ordering::Release);
             self.store
                 .set_bch_best_chain(updates, tip.height)
                 .await
@@ -766,13 +777,6 @@ impl BchHeaderFeeder {
         }
         SPAN_INDEXED.store(short_at.is_none(), Ordering::Release);
         Ok(short_at)
-    }
-
-    /// The hash the best-chain index has at `height`.
-    fn indexed_hash(&self, height: u32) -> Result<Option<BlockHash>, String> {
-        self.store
-            .get_bch_best_hash(height)
-            .map_err(|error| format!("reading the best-chain index: {error}"))
     }
 
     fn known(&self, hash: &BlockHash) -> Result<Option<KnownBchHeader>, String> {
