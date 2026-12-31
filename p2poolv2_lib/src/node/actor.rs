@@ -1218,7 +1218,9 @@ impl NodeActor {
     /// caller never sees the node as stopped while a worker is still running.
     /// Workers are aborted at their current await point; their durable effects
     /// go through the store writer's atomic batches, so nothing is left half
-    /// written, and in-memory state is rebuilt on the next start.
+    /// written, and in-memory state is rebuilt on the next start. The check of
+    /// a share has no such point once it has begun and goes on for a moment. It
+    /// only reads, and nobody takes its result (`hand_to_organise_worker`).
     async fn shut_down(mut self, reason: StopReason) {
         // Keep the peers this node knows, and the ones it holds now as
         // anchors, for its next start.
