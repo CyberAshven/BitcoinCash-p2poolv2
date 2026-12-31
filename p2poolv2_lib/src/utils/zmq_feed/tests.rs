@@ -226,25 +226,43 @@ fn a_ping_is_answered() {
     assert_eq!(answer_to(b"0123456789abcdefg"), b"\x04PONG0123456789abcdef");
 }
 
-#[test]
-fn whoever_takes_no_answers_is_left() {
-    let patience = Duration::from_secs(1);
-    let node = TestNode::start();
-    let endpoint: Endpoint = node.address().parse().unwrap();
-    std::thread::spawn(move || {
-        let mut subscriber = node.subscriber("hashblock");
-        // Long answers, so that the buffers in between are full sooner.
-        let ping = frame(COMMAND, b"\x04PING\x00\x000123456789abcdef");
-        let pings = ping.repeat(1000);
-        while subscriber.write_all(&pings).is_ok() {}
-    });
+/// A publisher that asks and asks, and reads none of the answers.
+fn ask_without_reading(mut stream: impl Read + Write) {
+    welcome(&mut stream, "hashblock");
+    // Long answers, so that the buffers in between are full sooner.
+    let ping = frame(COMMAND, b"\x04PING\x00\x000123456789abcdef");
+    let pings = ping.repeat(1000);
+    while stream.write_all(&pings).is_ok() {}
+}
+
+/// Why a subscriber leaves the publisher at `endpoint`.
+fn why_it_leaves(endpoint: Endpoint) -> String {
     let (tx, left) = channel();
     std::thread::spawn(move || {
+        let patience = Duration::from_secs(1);
         let mut connection = Connection::open(&endpoint, "hashblock", patience).unwrap();
         tx.send(connection.next_body().unwrap_err())
     });
-    let error = left.recv_timeout(3 * SOON).unwrap();
-    assert_eq!(reason(&error), "it does not answer");
+    reason(&left.recv_timeout(3 * SOON).unwrap())
+}
+
+#[test]
+fn whoever_takes_no_answers_is_left() {
+    let node = TestNode::start();
+    let endpoint = node.address().parse().unwrap();
+    std::thread::spawn(move || ask_without_reading(node.connection()));
+    assert_eq!(why_it_leaves(endpoint), "it does not answer");
+}
+
+#[cfg(unix)]
+#[test]
+fn whoever_takes_no_answers_over_a_unix_socket_is_left() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("node");
+    let node = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let endpoint = format!("ipc://{}", path.display()).parse().unwrap();
+    std::thread::spawn(move || ask_without_reading(node.accept().unwrap().0));
+    assert_eq!(why_it_leaves(endpoint), "it does not answer");
 }
 
 /// A socket that takes all but one byte of what it is given.

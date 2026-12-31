@@ -34,6 +34,7 @@ use crate::stratum::work::tracker::JobTracker;
 use crate::utils::tcp_listener::TcpListenerSet;
 use crate::utils::time_provider::{SystemTimeProvider, TimeProvider};
 use bitcoindrpc::BitcoindRpcClient;
+use futures::StreamExt;
 use std::error;
 use std::future::pending;
 use std::io;
@@ -46,7 +47,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
-use tokio_stream::StreamExt;
 use tokio_util::codec::{FramedRead, LinesCodec};
 use tracing::{debug, error, info, warn};
 

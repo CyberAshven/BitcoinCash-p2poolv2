@@ -356,9 +356,9 @@ MSRV 1.89, Rust 2024 edition.
 
 1.  Install Rust from [rustup](https://rustup.rs/) and
     [just](https://github.com/casey/just?tab=readme-ov-file#installation),
-    and the C libraries RocksDB builds against. On Debian or
+    and what RocksDB and the TLS library are compiled with. On Debian or
     Ubuntu, as in `docker/p2poolv2/Dockerfile`:
-    `sudo apt-get install build-essential clang cmake git libbz2-dev liblz4-dev libsnappy-dev libssl-dev libzstd-dev pkg-config zlib1g-dev`
+    `sudo apt-get install build-essential clang cmake git`
 
 2.  `git clone https://github.com/CyberAshven/BitcoinCash-p2poolv2.git`
 

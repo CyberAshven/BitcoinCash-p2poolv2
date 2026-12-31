@@ -12,13 +12,6 @@
       - clang
       - cmake
       - git
-      - libbz2-dev
-      - liblz4-dev
-      - libsnappy-dev
-      - libssl-dev
-      - libzstd-dev
-      - pkg-config
-      - zlib1g-dev
     state: present
     update_cache: true
     cache_valid_time: 3600
@@ -29,16 +22,9 @@
     name:
       - acl
       - base-devel
-      - bzip2
       - clang
       - cmake
       - git
-      - lz4
-      - openssl
-      - pkgconf
-      - snappy
-      - zlib
-      - zstd
     state: present
   when: ansible_facts['os_family'] == "Archlinux"
 
