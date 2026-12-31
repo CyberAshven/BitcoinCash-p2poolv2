@@ -97,21 +97,31 @@ fn code_for(kind: &str, folder: &str) -> String {
     code
 }
 
+/// The first name of every path in `code`: `use NAME` or `NAME::`, not the
+/// `NAME::` in `crate::NAME::` or in `.NAME::<T>()`.
+fn first_names(code: &str) -> HashSet<&str> {
+    Regex::new(r"(?m)\buse\s+(?:::)?(\w+)|(?:^|[^\w:.]|\.\.)(?:::)?(\w+)::")
+        .expect("a pattern")
+        .captures_iter(code)
+        .filter_map(|found| found.get(1).or(found.get(2)))
+        .map(|name| name.as_str())
+        .collect()
+}
+
+#[test]
+fn test_first_names_are_those_of_whole_paths() {
+    let code = "use a::x;\nb::f(::c::D, &e::F { ..g::x() }, 0..h::X);\nx.y::<crate::z::T>();";
+    let expected = ["a", "b", "c", "e", "g", "h", "crate"];
+    assert_eq!(first_names(code), HashSet::from(expected));
+}
+
 #[test]
 fn test_code_uses_every_declared_package() {
-    // The first name of a path: `use NAME` or `NAME::`, not the `NAME::` in
-    // `crate::NAME::` or in `.NAME::<T>()`.
-    let first_name =
-        Regex::new(r"(?m)\buse\s+(?:::)?(\w+)|(?:^|[^\w:.])(?:::)?(\w+)::").expect("a pattern");
     let mut unused = Vec::new();
     for (folder, manifest) in crates() {
         for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
             let code = code_for(kind, &folder);
-            let used: HashSet<&str> = first_name
-                .captures_iter(&code)
-                .filter_map(|found| found.get(1).or(found.get(2)))
-                .map(|name| name.as_str())
-                .collect();
+            let used = first_names(&code);
             for (package, _) in declared(&manifest, kind) {
                 if !used.contains(package.replace('-', "_").as_str()) {
                     unused.push(format!("{folder}: {package} under [{kind}]"));
