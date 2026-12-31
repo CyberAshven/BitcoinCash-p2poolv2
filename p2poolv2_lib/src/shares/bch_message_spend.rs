@@ -12,12 +12,13 @@
 //! does:
 //!
 //! ```text
-//! P2Pool BCH mainnet (e51d6c0a): give 3 of my shares to p2pool:q..., fee 0 of 300000000 share units, digest <64 hex>
+//! P2Pool BCH mainnet (e51d6c0a): give 3 of my shares (height 4100, 4250, 4175) to p2pool:q..., fee 0 of 300000000 share units, digest <64 hex>
 //! ```
 //!
-//! Every node writes the line itself from the transaction and looks which key
-//! signed it. A page that shows a wallet another line than the true one gets
-//! a signature that is worth nothing.
+//! Every node writes the line itself, from the transaction and from what it
+//! has stored of the shares it spends, and looks which key signed it. A page
+//! that shows a wallet another line than the true one gets a signature that
+//! is worth nothing.
 //!
 //! The first input carries the signature, every other one an empty script:
 //!
@@ -32,11 +33,17 @@
 //! and a transaction in any other form is checked there as before.
 //!
 //! A payout right moves from input `i` to output `i`, whatever units the two
-//! hold, so a line that named only units could hide where a payout goes. As
-//! many outputs as inputs, all to one address, make "3 of my shares" the
-//! whole truth. What the words leave out is fixed (version, lock time and
-//! sequences) or in the digest, which commits to the share chain and to every
-//! output spent and made.
+//! hold, so a line that named only units could hide where a payout goes. So
+//! there are as many outputs as inputs, all to one address, and shares move
+//! one by one: output `i` keeps the root height of input `i`, by which it
+//! expires, and holds at most its units. The line names every share by that
+//! height, in the order of the inputs, because shares are worth more or less
+//! by their age. What the words leave out is fixed (version, lock time and
+//! sequences) or in the digest, which commits to the share chain, to every
+//! output made and to the id of every output spent.
+//!
+//! The words say neither how much work stands behind a share nor whether it
+//! still carries its payout right: see `docs/sharechain/signed-lines.md`.
 //!
 //! [`BCH_SHARE_VERSION_4`]: crate::shares::share_version::BCH_SHARE_VERSION_4
 
@@ -55,8 +62,9 @@ use bitcoin::hashes::{Hash, HashEngine, sha256d};
 use bitcoin::hex::DisplayHex;
 use bitcoin::sign_message::MessageSignature;
 use bitcoin::transaction::Version;
-use bitcoin::{Amount, BlockHash, PubkeyHash, ScriptBuf, Sequence, Transaction, TxOut};
+use bitcoin::{Amount, BlockHash, OutPoint, PubkeyHash, ScriptBuf, Sequence, Transaction, TxOut};
 use p2poolv2_wallet::bch_share::BchShareAddress;
+use std::collections::HashSet;
 use std::ops::RangeInclusive;
 
 /// Bytes of a wallet's signature: one that says how to recover the key, then
@@ -74,6 +82,39 @@ const MAX_UNLOCKING_LENGTH: usize = 199;
 pub struct LineChain {
     pub network: BitcoinCashNetwork,
     pub genesis: BlockHash,
+}
+
+/// What a node writes the line of a transaction from, beside the transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineSource {
+    pub chain: LineChain,
+    /// The root height of the output each input spends, in order: the height
+    /// of the share whose coinbase its units came from.
+    pub heights: Vec<u32>,
+}
+
+impl LineSource {
+    /// The line of `transaction` on `chain`, whose spent outputs have the root
+    /// heights that `height_of` finds.
+    pub fn read<E>(
+        chain: LineChain,
+        transaction: &Transaction,
+        height_of: impl Fn(&OutPoint) -> Result<u32, E>,
+    ) -> Result<Self, E> {
+        let heights = transaction
+            .input
+            .iter()
+            .map(|input| height_of(&input.previous_output))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { chain, heights })
+    }
+}
+
+/// A coin on the share chain with the root height by which a line names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShareCoin {
+    pub coin: Coin,
+    pub height: u32,
 }
 
 /// What a line says is done with shares.
@@ -136,21 +177,36 @@ impl MessageAction {
         ScriptBuf::from_bytes(script)
     }
 
-    /// What the line says happens to this many `shares`.
-    fn words(&self, network: BitcoinCashNetwork, shares: usize) -> String {
+    /// What the line says happens to the shares with these root `heights`.
+    fn words(&self, network: BitcoinCashNetwork, heights: &[u32]) -> String {
+        let shares = heights.len();
+        let named = heights
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
         let address =
             |hash: &[u8; 20]| BchShareAddress::new(network.share_network(), *hash).encode();
         match self {
-            Self::Give { to } => format!("give {shares} of my shares to {}", address(to)),
+            Self::Give { to } => {
+                format!(
+                    "give {shares} of my shares (height {named}) to {}",
+                    address(to)
+                )
+            }
             Self::Lock(contract) => format!(
-                "lock {shares} of my shares for {} to claim with the secret whose SHA256 is {}, \
-                 or for me to take back above share height {}",
+                "lock {shares} of my shares (height {named}) for {} to claim with the secret \
+                 whose SHA256 is {}, or for me to take back above share height {}",
                 address(&contract.claim_pubkey_hash),
                 contract.secret_hash.to_lower_hex_string(),
                 contract.refund_height
             ),
-            Self::Claim { .. } => format!("claim {shares} of the shares locked for me"),
-            Self::TakeBack(_) => format!("take back {shares} of the shares I locked"),
+            Self::Claim { .. } => {
+                format!("claim {shares} of the shares locked for me (height {named})")
+            }
+            Self::TakeBack(_) => {
+                format!("take back {shares} of the shares I locked (height {named})")
+            }
         }
     }
 }
@@ -182,8 +238,8 @@ pub enum MessageSpendError {
     WrongSecret,
     #[error("the inputs hold more share units than an amount can")]
     UnitsOverflow,
-    #[error("the outputs hold more share units than the inputs")]
-    PaysMoreThanItSpends,
+    #[error("output {output_index} holds more share units than the input of its place")]
+    MoreThanItsInput { output_index: usize },
     #[error("the signature begins with {0}, not with 31 to 34 as one by a key in short form")]
     FirstByte(u8),
     #[error("the signature's R or S is not below the order of the curve")]
@@ -196,19 +252,20 @@ pub enum MessageSpendError {
 
 /// Check every input of a non-coinbase share transaction, as
 /// [`bch_script::verify_transaction`] does, for a share whose version may
-/// carry lines signed for the share chain `lines`.
+/// carry signed lines, written from `source`.
 ///
 /// `None` is a version without them: such a transaction is then as invalid as
 /// it always was.
 pub fn verify_transaction(
     transaction: &Transaction,
     spent_outputs: &[(usize, TxOut)],
-    lines: Option<&LineChain>,
+    source: Option<&LineSource>,
 ) -> Result<(), BchScriptError> {
-    let Some((chain, spend)) = lines.zip(MessageSpend::read(transaction)) else {
+    let Some((source, spend)) = source.zip(MessageSpend::read(transaction)) else {
         return bch_script::verify_transaction(transaction, spent_outputs);
     };
-    let one_for_each_input = spent_outputs.len() == transaction.input.len()
+    let one_for_each_input = source.heights.len() == transaction.input.len()
+        && spent_outputs.len() == transaction.input.len()
         && spent_outputs
             .iter()
             .enumerate()
@@ -224,7 +281,7 @@ pub fn verify_transaction(
         return Err(BchScriptError::WitnessPresent { input_index });
     }
     spend
-        .verify(chain, transaction, spent_outputs)
+        .verify(source, transaction, spent_outputs)
         .map_err(BchScriptError::Message)
 }
 
@@ -265,18 +322,19 @@ impl MessageSpend {
         Some(Self { action, signature })
     }
 
-    /// Check a transaction with one spent output for each input. The
-    /// signature comes last, the only check that costs more than a look.
+    /// Check a transaction with one spent output and one height for each
+    /// input. The signature comes last, the only check that costs more than a
+    /// look.
     fn verify(
         &self,
-        chain: &LineChain,
+        source: &LineSource,
         transaction: &Transaction,
         spent_outputs: &[(usize, TxOut)],
     ) -> Result<(), MessageSpendError> {
         self.check_form(transaction)?;
         let owner = self.owner(spent_outputs)?;
         let units = Units::of(transaction, spent_outputs)?;
-        self.check_signature(&owner, line(chain, &self.action, transaction, &units))
+        self.check_signature(&owner, line(source, &self.action, transaction, &units))
     }
 
     /// Check everything the action fixes in the transaction itself.
@@ -382,34 +440,44 @@ impl MessageSpend {
 pub struct UnsignedMessageSpend {
     action: MessageAction,
     transaction: Transaction,
+    heights: Vec<u32>,
     units: Units,
 }
 
 impl UnsignedMessageSpend {
-    /// Do `action` with the shares in `coins`, one output for each, and burn
-    /// `fee` share units.
+    /// Do `action` with `shares`, one output for each, and burn `fee` share
+    /// units.
     ///
     /// The fee comes out of the first share that keeps its dust threshold.
-    /// Whether the coins belong to the one who signs shows when the share
-    /// chain checks the transaction.
-    pub fn new(action: MessageAction, coins: &[Coin], fee: Amount) -> Result<Self, TradeError> {
-        if coins.is_empty() {
+    /// Whether the shares belong to the one who signs, and have the heights
+    /// they are named by, shows when the share chain checks the transaction.
+    pub fn new(
+        action: MessageAction,
+        shares: &[ShareCoin],
+        fee: Amount,
+    ) -> Result<Self, TradeError> {
+        if shares.is_empty() {
             return Err(TradeError::NoCoins);
+        }
+        if let Some(outpoint) = named_twice(shares) {
+            return Err(TradeError::SameCoinTwice(outpoint));
         }
         if let MessageAction::Claim { contract, secret } = &action
             && secret_hash(secret) != contract.secret_hash
         {
             return Err(TradeError::WrongSecret);
         }
-        let spent = coins
+        let spent = shares
             .iter()
-            .try_fold(Amount::ZERO, |total, coin| total.checked_add(coin.value))
+            .try_fold(Amount::ZERO, |total, share| {
+                total.checked_add(share.coin.value)
+            })
             .ok_or(TradeError::Overflow)?;
         let destination = action.destination();
-        let mut outputs: Vec<TxOut> = coins
+        let mut outputs: Vec<TxOut> = shares
             .iter()
-            .map(|coin| TxOut {
-                value: coin.value,
+            .map(|share| TxOut {
+                value: share.coin.value,
                 script_pubkey: destination.clone(),
             })
             .collect();
@@ -421,12 +489,13 @@ impl UnsignedMessageSpend {
             transaction: Transaction {
                 version: Version::TWO,
                 lock_time,
-                input: coins
+                input: shares
                     .iter()
-                    .map(|coin| unsigned_input(coin.outpoint, sequence))
+                    .map(|share| unsigned_input(share.coin.outpoint, sequence))
                     .collect(),
                 output: outputs,
             },
+            heights: shares.iter().map(|share| share.height).collect(),
             units: Units { spent, fee },
         })
     }
@@ -438,7 +507,11 @@ impl UnsignedMessageSpend {
 
     /// The line the owner signs for the share chain `chain`.
     pub fn line(&self, chain: &LineChain) -> String {
-        line(chain, &self.action, &self.transaction, &self.units)
+        let source = LineSource {
+            chain: *chain,
+            heights: self.heights.clone(),
+        };
+        line(&source, &self.action, &self.transaction, &self.units)
     }
 
     /// The transaction with the wallet's `signature` of the line, whichever
@@ -448,6 +521,15 @@ impl UnsignedMessageSpend {
         transaction.input[0].script_sig = self.action.unlocking_script(&signature_bytes(signature));
         transaction
     }
+}
+
+/// The first coin that is in `shares` a second time.
+fn named_twice(shares: &[ShareCoin]) -> Option<OutPoint> {
+    let mut named = HashSet::with_capacity(shares.len());
+    shares
+        .iter()
+        .map(|share| share.coin.outpoint)
+        .find(|outpoint| !named.insert(*outpoint))
 }
 
 /// Take `fee` units out of the first of `outputs`, which all have the same
@@ -481,38 +563,49 @@ struct Units {
 }
 
 impl Units {
+    /// The units of `transaction`, which has one output for each input and
+    /// puts no unit of one share into the output of another.
     fn of(
         transaction: &Transaction,
         spent_outputs: &[(usize, TxOut)],
     ) -> Result<Self, MessageSpendError> {
-        let add = |total: Amount, output: &TxOut| total.checked_add(output.value);
+        let add = |total: Amount, units| {
+            total
+                .checked_add(units)
+                .ok_or(MessageSpendError::UnitsOverflow)
+        };
         let spent = spent_outputs
             .iter()
-            .try_fold(Amount::ZERO, |total, (_, output)| add(total, output))
-            .ok_or(MessageSpendError::UnitsOverflow)?;
-        let fee = transaction
-            .output
-            .iter()
-            .try_fold(Amount::ZERO, add)
-            .and_then(|paid| spent.checked_sub(paid))
-            .ok_or(MessageSpendError::PaysMoreThanItSpends)?;
+            .try_fold(Amount::ZERO, |total, (_, output)| add(total, output.value))?;
+        let fee = spent_outputs.iter().zip(&transaction.output).try_fold(
+            Amount::ZERO,
+            |total, ((output_index, spent), made)| {
+                let output_index = *output_index;
+                let burned = spent
+                    .value
+                    .checked_sub(made.value)
+                    .ok_or(MessageSpendError::MoreThanItsInput { output_index })?;
+                add(total, burned)
+            },
+        )?;
         Ok(Self { spent, fee })
     }
 }
 
-/// The line for a `transaction` that does `action` on `chain`: the one text
-/// whose signature moves the shares.
+/// The line for a `transaction` that does `action`, written from `source`: the
+/// one text whose signature moves the shares.
 fn line(
-    chain: &LineChain,
+    source: &LineSource,
     action: &MessageAction,
     transaction: &Transaction,
     units: &Units,
 ) -> String {
+    let LineSource { chain, heights } = source;
     format!(
         "P2Pool BCH {} ({}): {}, fee {} of {} share units, digest {}",
         chain.network.name(),
         genesis_tag(chain.genesis),
-        action.words(chain.network, transaction.input.len()),
+        action.words(chain.network, heights),
         units.fee.to_sat(),
         units.spent.to_sat(),
         digest(chain.genesis, transaction)
@@ -523,7 +616,7 @@ fn line(
 /// use and the transaction with empty unlocking scripts, as the hash has it.
 ///
 /// The words name the share chain by eight digits and the shares by their
-/// number. This names them exactly.
+/// height, which several can have. This names them exactly.
 fn digest(genesis: BlockHash, transaction: &Transaction) -> String {
     let mut unsigned = transaction.clone();
     unsigned

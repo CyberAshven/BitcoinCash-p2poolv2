@@ -83,7 +83,7 @@ pub fn signature_from_base64(signature: &str) -> Result<MessageSignature, String
 
 /// The hash of the key that signed `text` with this `signature`, if any key
 /// made it. A signature of another text gives a key that is nobody's.
-pub(crate) fn key_hash_of(signature: &MessageSignature, text: &str) -> Option<KeyHash> {
+pub fn key_hash_of(signature: &MessageSignature, text: &str) -> Option<KeyHash> {
     let digest = signed_msg_hash(text);
     let key = signature
         .recover_pubkey(&Secp256k1::verification_only(), digest)

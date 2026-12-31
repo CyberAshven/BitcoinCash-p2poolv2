@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
-use crate::out_of_band::voucher::signature_from_base64;
+use crate::out_of_band::note::{Claim, Purpose};
+use crate::out_of_band::voucher::{signature_from_base64, ticket_text};
 use crate::shares::bch_script::{sig_checks, verify_outputs};
 use crate::shares::bch_trade::{TradeKey, build_claim_transaction};
 use crate::test_utils::{
@@ -12,7 +13,7 @@ use crate::test_utils::{
 };
 use bitcoin::consensus::encode::deserialize_hex;
 use bitcoin::hex::FromHex;
-use bitcoin::{NetworkKind, OutPoint, PrivateKey, Txid};
+use bitcoin::{NetworkKind, PrivateKey, Txid};
 use serde_json::Value;
 
 /// The share transactions published for porters, described in
@@ -23,11 +24,11 @@ use serde_json::Value;
 const VECTORS: &str = include_str!("../../../../docs/porting/vectors/message_spends.json");
 const GENESIS_VECTORS: &str = include_str!("../../../../docs/porting/vectors/genesis.json");
 
-/// One published share transaction: the outputs it spends and the share chain
-/// it is for.
+/// One published share transaction: the outputs it spends, their heights and
+/// the share chain it is for.
 struct Vector {
     fields: Value,
-    chain: LineChain,
+    source: LineSource,
     transaction: Transaction,
     spent: Vec<(usize, TxOut)>,
 }
@@ -51,9 +52,12 @@ impl Vector {
             network: serde_json::from_value(fields["network"].clone()).unwrap(),
             genesis: share_hash.parse().unwrap(),
         };
-        let spent = fields["spent"]
-            .as_array()
-            .unwrap()
+        let published = fields["spent"].as_array().unwrap();
+        let heights = published
+            .iter()
+            .map(|output| output["height"].as_u64().unwrap() as u32)
+            .collect();
+        let spent = published
             .iter()
             .map(|output| TxOut {
                 value: Amount::from_sat(output["value"].as_u64().unwrap()),
@@ -63,7 +67,7 @@ impl Vector {
             .collect();
         Self {
             transaction: deserialize_hex(fields["transaction"].as_str().unwrap()).unwrap(),
-            chain,
+            source: LineSource { chain, heights },
             spent,
             fields,
         }
@@ -71,7 +75,7 @@ impl Vector {
 
     /// What a share of a version with signed lines says to the transaction.
     fn verdict(&self) -> Result<(), BchScriptError> {
-        verify_transaction(&self.transaction, &self.spent, Some(&self.chain))
+        verify_transaction(&self.transaction, &self.spent, Some(&self.source))
     }
 
     /// The rule of signed lines that refuses the transaction.
@@ -108,18 +112,38 @@ impl Vector {
             "take back" => MessageAction::TakeBack(contract()),
             other => panic!("action {other}"),
         };
-        let coins: Vec<Coin> = self
+        let shares: Vec<ShareCoin> = self
             .transaction
             .input
             .iter()
             .zip(&self.spent)
-            .map(|(input, (_, output))| Coin {
-                outpoint: input.previous_output,
-                value: output.value,
+            .zip(&self.source.heights)
+            .map(|((input, (_, output)), height)| ShareCoin {
+                coin: Coin {
+                    outpoint: input.previous_output,
+                    value: output.value,
+                },
+                height: *height,
             })
             .collect();
         let fee = Amount::from_sat(self.fields["fee"].as_u64().unwrap());
-        UnsignedMessageSpend::new(action, &coins, fee).unwrap()
+        UnsignedMessageSpend::new(action, &shares, fee).unwrap()
+    }
+
+    /// The line a page shows for it.
+    fn line(&self) -> String {
+        self.unsigned().line(&self.source.chain)
+    }
+}
+
+/// A share of `units` with an id of `byte`s, mined at height 1.
+fn share(byte: u8, units: u64) -> ShareCoin {
+    ShareCoin {
+        coin: Coin {
+            outpoint: OutPoint::new(Txid::from_byte_array([byte; 32]), 0),
+            value: Amount::from_sat(units),
+        },
+        height: 1,
     }
 }
 
@@ -129,8 +153,8 @@ fn a_wallet_gives_shares_by_signing_a_line() {
     assert_eq!(vector.verdict(), Ok(()));
     assert_eq!(verify_outputs(&vector.transaction), Ok(()));
     assert_eq!(
-        vector.unsigned().line(&vector.chain),
-        "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to \
+        vector.line(),
+        "P2Pool BCH chipnet (ebfe6801): give 3 of my shares (height 4100, 4250, 4175) to \
          tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, \
          digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe"
     );
@@ -146,8 +170,8 @@ fn a_wallet_gives_one_share_on_mainnet_and_burns_a_fee() {
     assert_eq!(vector.verdict(), Ok(()));
     assert_eq!(verify_outputs(&vector.transaction), Ok(()));
     assert_eq!(
-        vector.unsigned().line(&vector.chain),
-        "P2Pool BCH mainnet (e51d6c0a): give 1 of my shares to \
+        vector.line(),
+        "P2Pool BCH mainnet (e51d6c0a): give 1 of my shares (height 4100) to \
          p2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgv35yhuyvh, fee 546 of 100000000 share units, \
          digest 5631a5e9be914db9d09b0ed6286a220ce734ccdb34c75582dd3c498de8ba4dfc"
     );
@@ -163,8 +187,8 @@ fn a_wallet_locks_shares_by_signing_a_line() {
     assert_eq!(vector.verdict(), Ok(()));
     assert_eq!(verify_outputs(&vector.transaction), Ok(()));
     assert_eq!(
-        vector.unsigned().line(&vector.chain),
-        "P2Pool BCH chipnet (ebfe6801): lock 2 of my shares for \
+        vector.line(),
+        "P2Pool BCH chipnet (ebfe6801): lock 2 of my shares (height 4100, 4250) for \
          tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9 to claim with the secret whose \
          SHA256 is 425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c, or for me \
          to take back above share height 5000, fee 1000 of 170000000 share units, \
@@ -182,8 +206,8 @@ fn a_wallet_claims_shares_by_signing_a_line() {
     assert_eq!(vector.verdict(), Ok(()));
     assert_eq!(verify_outputs(&vector.transaction), Ok(()));
     assert_eq!(
-        vector.unsigned().line(&vector.chain),
-        "P2Pool BCH chipnet (ebfe6801): claim 2 of the shares locked for me, \
+        vector.line(),
+        "P2Pool BCH chipnet (ebfe6801): claim 2 of the shares locked for me (height 4100, 4250), \
          fee 0 of 169999000 share units, \
          digest 95b25bc66e198fd87f4288bf38b223ba53e21a1a33ce0375fc4ee2139b53963f"
     );
@@ -199,14 +223,46 @@ fn a_wallet_takes_shares_back_by_signing_a_line() {
     assert_eq!(vector.verdict(), Ok(()));
     assert_eq!(verify_outputs(&vector.transaction), Ok(()));
     assert_eq!(
-        vector.unsigned().line(&vector.chain),
-        "P2Pool BCH chipnet (ebfe6801): take back 2 of the shares I locked, \
+        vector.line(),
+        "P2Pool BCH chipnet (ebfe6801): take back 2 of the shares I locked (height 4100, 4250), \
          fee 0 of 169999000 share units, \
          digest 4e3dd107f103f2cfa5e2c6a894d13616e3d1131273b0d8b95b64fd9cf158d5b2"
     );
     assert_eq!(
         vector.unsigned().signed(&vector.signature()),
         vector.transaction
+    );
+}
+
+/// The heights a contract may open the way back at, first and last.
+#[test]
+fn a_lock_opens_the_way_back_from_height_17_to_499999999() {
+    let lowest = Vector::accepted("lock_with_the_lowest_refund_height");
+    let highest = Vector::accepted("lock_with_the_highest_refund_height");
+    assert_eq!(lowest.verdict(), Ok(()));
+    assert_eq!(highest.verdict(), Ok(()));
+    assert!(lowest.line().contains("take back above share height 17,"));
+    assert!(
+        highest
+            .line()
+            .contains("take back above share height 499999999,")
+    );
+}
+
+#[test]
+fn a_lock_that_opens_the_way_back_below_height_17_is_refused() {
+    assert_eq!(
+        Vector::refused("lock_with_a_refund_height_of_16").verdict(),
+        Err(BchScriptError::UnsupportedScript { input_index: 0 })
+    );
+}
+
+/// From there on the number would be a time.
+#[test]
+fn a_lock_that_opens_the_way_back_from_500000000_is_refused() {
+    assert_eq!(
+        Vector::refused("lock_with_a_refund_height_of_500000000").verdict(),
+        Err(BchScriptError::UnsupportedScript { input_index: 0 })
     );
 }
 
@@ -245,10 +301,10 @@ fn a_transfer_signed_as_today_stays_valid() {
         ),
     ];
     let transaction: Transaction = deserialize_hex(BCH_TRANSFER_SCHNORR_ALL).unwrap();
-    let chain = Vector::accepted("give").chain;
+    let source = Vector::accepted("give").source;
     assert_eq!(verify_transaction(&transaction, &spent, None), Ok(()));
     assert_eq!(
-        verify_transaction(&transaction, &spent, Some(&chain)),
+        verify_transaction(&transaction, &spent, Some(&source)),
         Ok(())
     );
 }
@@ -284,8 +340,8 @@ fn a_claim_signed_as_today_stays_valid() {
             script_pubkey: contract.locking_script(),
         },
     )];
-    let chain = Vector::accepted("give").chain;
-    assert_eq!(verify_transaction(&claim, &spent, Some(&chain)), Ok(()));
+    let source = Vector::accepted("give").source;
+    assert_eq!(verify_transaction(&claim, &spent, Some(&source)), Ok(()));
 }
 
 /// The line is hashed once, but a share still counts one check for each
@@ -299,7 +355,7 @@ fn a_signed_line_counts_a_sig_check_for_each_input() {
 fn a_key_in_long_form_is_refused() {
     assert_eq!(
         Vector::refused("key_in_long_form").refusal(),
-        MessageSpendError::FirstByte(28)
+        MessageSpendError::FirstByte(27)
     );
 }
 
@@ -307,7 +363,17 @@ fn a_key_in_long_form_is_refused() {
 fn a_first_byte_above_34_is_refused() {
     assert_eq!(
         Vector::refused("first_byte_too_high").refusal(),
-        MessageSpendError::FirstByte(36)
+        MessageSpendError::FirstByte(35)
+    );
+}
+
+/// The key is in short form, and only the first byte says otherwise. Both
+/// would recover the owner, so anybody could change the transaction's id.
+#[test]
+fn a_first_byte_below_31_is_refused_for_a_key_in_short_form() {
+    assert_eq!(
+        Vector::refused("first_byte_too_low").refusal(),
+        MessageSpendError::FirstByte(27)
     );
 }
 
@@ -355,20 +421,32 @@ fn the_line_of_another_network_is_refused() {
 #[test]
 fn the_line_of_another_share_chain_is_refused() {
     let mut vector = Vector::accepted("give");
-    vector.chain.genesis = BlockHash::from_byte_array([0x99; 32]);
-    let line = vector.unsigned().line(&vector.chain);
+    vector.source.chain.genesis = BlockHash::from_byte_array([0x99; 32]);
+    let line = vector.line();
     assert_eq!(
         vector.refusal(),
         MessageSpendError::NotSignedByOwner { line }
     );
 }
 
-/// Units are not in the line one by one, only their sum. The digest has them.
+/// A page that says "the old share of height 4251" and moves the one of 4250
+/// gets nothing.
 #[test]
-fn units_moved_from_one_output_to_another_are_refused() {
-    let mut vector = Vector::accepted("give");
-    vector.transaction.output[0].value += Amount::from_sat(1);
-    vector.transaction.output[1].value -= Amount::from_sat(1);
+fn a_line_that_names_another_height_is_refused() {
+    assert_eq!(
+        Vector::refused("line_with_another_height").refusal(),
+        MessageSpendError::NotSignedByOwner {
+            line: Vector::accepted("give").text("line").to_string()
+        }
+    );
+}
+
+/// The line has only the sum of what is burned. The digest has it one by one.
+#[test]
+fn a_fee_taken_from_another_share_is_refused() {
+    let mut vector = Vector::accepted("lock");
+    vector.transaction.output[0].value += Amount::from_sat(1_000);
+    vector.transaction.output[1].value -= Amount::from_sat(1_000);
     assert!(matches!(
         vector.refusal(),
         MessageSpendError::NotSignedByOwner { .. }
@@ -390,6 +468,10 @@ fn another_version_is_refused() {
     assert_eq!(
         Vector::refused("version_1").refusal(),
         MessageSpendError::Version(1)
+    );
+    assert_eq!(
+        Vector::refused("version_3").refusal(),
+        MessageSpendError::Version(3)
     );
 }
 
@@ -466,7 +548,17 @@ fn a_share_of_another_owner_among_them_is_refused() {
 fn a_gift_of_more_units_than_there_are_is_refused() {
     assert_eq!(
         Vector::refused("pays_more_than_it_spends").refusal(),
-        MessageSpendError::PaysMoreThanItSpends
+        MessageSpendError::MoreThanItsInput { output_index: 0 }
+    );
+}
+
+/// Each output takes over the height of its own input, so units that changed
+/// places would live as long as a younger share.
+#[test]
+fn units_of_one_share_in_the_output_of_another_are_refused() {
+    assert_eq!(
+        Vector::refused("an_output_above_its_input").refusal(),
+        MessageSpendError::MoreThanItsInput { output_index: 0 }
     );
 }
 
@@ -475,13 +567,6 @@ fn units_past_what_an_amount_holds_are_refused() {
     let mut vector = Vector::accepted("give");
     vector.spent[0].1.value = Amount::MAX;
     assert_eq!(vector.refusal(), MessageSpendError::UnitsOverflow);
-}
-
-#[test]
-fn outputs_past_what_an_amount_holds_are_refused() {
-    let mut vector = Vector::accepted("give");
-    vector.transaction.output[0].value = Amount::MAX;
-    assert_eq!(vector.refusal(), MessageSpendError::PaysMoreThanItSpends);
 }
 
 #[test]
@@ -534,12 +619,24 @@ fn a_claim_with_another_secret_is_refused() {
     );
 }
 
+/// The contract hashes these 31 bytes, but it asks for 32.
 #[test]
 fn a_claim_with_a_short_secret_is_refused() {
     assert_eq!(
         Vector::refused("claim_with_a_short_secret").verdict(),
         Err(BchScriptError::UnsupportedScript { input_index: 0 })
     );
+}
+
+/// The number says which way out of the contract is taken. With any other one
+/// accepted, anybody could change the transaction's id.
+#[test]
+fn a_claim_or_take_back_with_another_number_is_refused() {
+    let unsupported = Err(BchScriptError::UnsupportedScript { input_index: 0 });
+    let claim = Vector::refused("claim_with_another_selector");
+    let take_back = Vector::refused("take_back_with_another_selector");
+    assert_eq!(claim.verdict(), unsupported);
+    assert_eq!(take_back.verdict(), unsupported);
 }
 
 /// The line names no address, so the shares can only go to the signer's own.
@@ -654,8 +751,37 @@ fn a_signature_without_its_first_byte_is_refused() {
 #[test]
 fn no_published_refusal_is_left_out() {
     let vectors: Value = serde_json::from_str(VECTORS).unwrap();
-    assert_eq!(vectors["refused"].as_object().unwrap().len(), 32);
-    assert_eq!(vectors["accepted"].as_object().unwrap().len(), 5);
+    assert_eq!(vectors["refused"].as_object().unwrap().len(), 40);
+    assert_eq!(vectors["accepted"].as_object().unwrap().len(), 7);
+}
+
+/// A miner signs a ticket for an out-of-band transaction with the same key
+/// and in the same format. Only the words keep it from moving shares.
+#[test]
+fn no_ticket_says_what_a_line_that_moves_shares_says() {
+    let gift = Vector::accepted("give");
+    let chain = gift.source.chain;
+    let claim = Claim {
+        id: Txid::from_byte_array([1; 32]),
+        fee: 1_000,
+        size: 250,
+        expiry: 5_000,
+    };
+    let says_my_shares = |purpose| {
+        ticket_text(chain.network, chain.genesis, purpose, &claim)
+            .starts_with("P2Pool BCH chipnet (ebfe6801): my shares ")
+    };
+    assert!(says_my_shares(Purpose::Note));
+    assert!(says_my_shares(Purpose::Swap));
+    let begins = |vector: Vector, words: &str| {
+        let line = vector.line();
+        line.strip_prefix("P2Pool BCH chipnet (ebfe6801): ")
+            .is_some_and(|says| says.starts_with(words))
+    };
+    assert!(begins(gift, "give "));
+    assert!(begins(Vector::accepted("lock"), "lock "));
+    assert!(begins(Vector::accepted("claim"), "claim "));
+    assert!(begins(Vector::accepted("take_back"), "take back "));
 }
 
 /// Bitcoin Cash has no witness, and an id does not commit to one.
@@ -673,6 +799,13 @@ fn a_witness_beside_a_signed_line_is_refused() {
 fn a_signed_line_needs_every_spent_output() {
     let mut vector = Vector::accepted("give");
     vector.spent.pop();
+    assert_eq!(vector.verdict(), Err(BchScriptError::SpentOutputsMismatch));
+}
+
+#[test]
+fn a_signed_line_needs_the_height_of_every_share() {
+    let mut vector = Vector::accepted("give");
+    vector.source.heights.pop();
     assert_eq!(vector.verdict(), Err(BchScriptError::SpentOutputsMismatch));
 }
 
@@ -713,13 +846,9 @@ fn nothing_to_spend_makes_no_transaction() {
 /// one pays.
 #[test]
 fn the_fee_comes_out_of_the_first_share_that_can_pay_it() {
-    let coin = |byte, units| Coin {
-        outpoint: OutPoint::new(Txid::from_byte_array([byte; 32]), 0),
-        value: Amount::from_sat(units),
-    };
     let spend = UnsignedMessageSpend::new(
         MessageAction::Give { to: [7; 20] },
-        &[coin(1, 1_000), coin(2, 1_046), coin(3, 100_000_000)],
+        &[share(1, 1_000), share(2, 1_046), share(3, 100_000_000)],
         Amount::from_sat(500),
     )
     .unwrap();
@@ -734,13 +863,9 @@ fn the_fee_comes_out_of_the_first_share_that_can_pay_it() {
 
 #[test]
 fn a_fee_that_would_leave_dust_is_refused() {
-    let coin = Coin {
-        outpoint: OutPoint::new(Txid::from_byte_array([1; 32]), 0),
-        value: Amount::from_sat(1_045),
-    };
     let gift = MessageAction::Give { to: [7; 20] };
     assert_eq!(
-        UnsignedMessageSpend::new(gift, &[coin], Amount::from_sat(500)).err(),
+        UnsignedMessageSpend::new(gift, &[share(1, 1_045)], Amount::from_sat(500)).err(),
         Some(TradeError::InsufficientFunds {
             available: 1_045,
             required: 1_046
@@ -753,11 +878,8 @@ fn a_fee_that_would_leave_dust_is_refused() {
 fn a_share_with_too_few_units_for_the_contract_is_not_locked() {
     let contract = HtlcContract::new([1; 32], [2; 20], [3; 20], 5_000).unwrap();
     let locked = |units| {
-        let coin = Coin {
-            outpoint: OutPoint::new(Txid::from_byte_array([1; 32]), 0),
-            value: Amount::from_sat(units),
-        };
-        UnsignedMessageSpend::new(MessageAction::Lock(contract), &[coin], Amount::ZERO).err()
+        let lock = MessageAction::Lock(contract);
+        UnsignedMessageSpend::new(lock, &[share(1, units)], Amount::ZERO).err()
     };
     assert_eq!(
         locked(575),
@@ -771,30 +893,35 @@ fn a_share_with_too_few_units_for_the_contract_is_not_locked() {
 
 #[test]
 fn coins_past_what_an_amount_holds_make_no_transaction() {
-    let coin = |byte| Coin {
-        outpoint: OutPoint::new(Txid::from_byte_array([byte; 32]), 0),
-        value: Amount::MAX,
-    };
+    let shares = [share(1, u64::MAX), share(2, u64::MAX)];
     let gift = MessageAction::Give { to: [7; 20] };
     assert_eq!(
-        UnsignedMessageSpend::new(gift, &[coin(1), coin(2)], Amount::ZERO).err(),
+        UnsignedMessageSpend::new(gift, &shares, Amount::ZERO).err(),
         Some(TradeError::Overflow)
+    );
+}
+
+/// Every node refuses a transaction that spends an output twice, so the
+/// wallet is not asked to sign for one.
+#[test]
+fn the_same_share_twice_makes_no_transaction() {
+    let twice = [share(1, 1_000), share(2, 1_000), share(1, 1_000)];
+    let gift = MessageAction::Give { to: [7; 20] };
+    assert_eq!(
+        UnsignedMessageSpend::new(gift, &twice, Amount::ZERO).err(),
+        Some(TradeError::SameCoinTwice(twice[0].coin.outpoint))
     );
 }
 
 #[test]
 fn a_secret_of_another_contract_makes_no_claim() {
     let contract = HtlcContract::new(secret_hash(&TRADE_SECRET), [2; 20], [3; 20], 5_000).unwrap();
-    let coin = Coin {
-        outpoint: OutPoint::new(Txid::from_byte_array([1; 32]), 0),
-        value: Amount::from_sat(100_000_000),
-    };
     let claim = MessageAction::Claim {
         contract,
         secret: [0x43; 32],
     };
     assert_eq!(
-        UnsignedMessageSpend::new(claim, &[coin], Amount::ZERO).err(),
+        UnsignedMessageSpend::new(claim, &[share(1, 100_000_000)], Amount::ZERO).err(),
         Some(TradeError::WrongSecret)
     );
 }

@@ -26,11 +26,11 @@ use crate::accounting::payout::sharechain_pplns::payout_rights::has_share_transa
 use crate::accounting::payout::sharechain_pplns::pplns_window::{
     BCH_COINBASE_MATURITY, BCH_PAYOUT_DEPTH,
 };
-use crate::shares::bch_message_spend::{self, LineChain};
+use crate::shares::bch_message_spend::{self, LineChain, LineSource};
 use crate::shares::bch_script::{self, BchScriptError};
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::share_block::ShareTransaction;
-use crate::shares::share_version::ShareVersion;
+use crate::shares::share_version::{BCH_SHARE_VERSION_4, ShareVersion};
 use crate::shares::validation::{BCH_MAX_SHARE_SIGCHECKS, TXS_COUNT_LIMIT};
 use crate::store::transaction_store::{PrevoutCheck, PrevoutRejection};
 use crate::store::writer::StoreError;
@@ -136,6 +136,12 @@ pub enum PoolRejection {
     Prevout(PrevoutRejection),
     #[error("script check failed: {0}")]
     Script(BchScriptError),
+    #[error(
+        "the share chain takes transactions signed as a line of text from share version {first} \
+         on, and its tip has version {tip_version}",
+        first = BCH_SHARE_VERSION_4
+    )]
+    SignedLineTooEarly { tip_version: u32 },
     #[error("outputs {outputs} exceed inputs {inputs}")]
     OutputsExceedInputs { inputs: Amount, outputs: Amount },
     #[error("transaction is not final at share height {height}: {error}")]
@@ -887,8 +893,8 @@ fn check_against_confirmed_chain(
     )? {
         return Err(PoolRejection::Prevout(rejection));
     }
-    let lines = line_chain(chain_store_handle)?;
-    bch_message_spend::verify_transaction(transaction, &spent_outputs, lines.as_ref())
+    let line_source = line_source(chain_store_handle, transaction)?;
+    bch_message_spend::verify_transaction(transaction, &spent_outputs, line_source.as_ref())
         .map_err(PoolRejection::Script)?;
     bch_script::verify_outputs(transaction).map_err(PoolRejection::Script)?;
 
@@ -912,17 +918,35 @@ fn check_against_confirmed_chain(
     })
 }
 
-/// The share chain that a transaction signed as a line names, or `None` while
-/// the confirmed tip's version carries none.
-fn line_chain(chain_store_handle: &ChainStoreHandle) -> Result<Option<LineChain>, PoolRejection> {
-    let tip = chain_store_handle.get_chain_tip_header()?;
-    if !tip.share_version.carries_signed_lines() {
+/// What the line of `transaction` is written from, or `None` when it is not
+/// signed as one or this node cannot name its share chain. Refused while the
+/// confirmed tip's version carries no lines.
+fn line_source(
+    chain_store_handle: &ChainStoreHandle,
+    transaction: &Transaction,
+) -> Result<Option<LineSource>, PoolRejection> {
+    if !bch_message_spend::is_signed_as_a_line(transaction) {
         return Ok(None);
     }
-    Ok(chain_store_handle
+    let tip_version = chain_store_handle.get_chain_tip_header()?.share_version;
+    if !tip_version.carries_signed_lines() {
+        return Err(PoolRejection::SignedLineTooEarly {
+            tip_version: tip_version.version,
+        });
+    }
+    let height_of = |outpoint: &OutPoint| {
+        let (_output, origin) = chain_store_handle.get_output_with_origin(outpoint)?;
+        origin.coinbase_root_height().ok_or(PoolRejection::Prevout(
+            PrevoutRejection::UnknownCoinbaseRoot(*outpoint),
+        ))
+    };
+    chain_store_handle
         .bitcoin_cash_network()
         .zip(chain_store_handle.get_genesis_blockhash())
-        .map(|(network, genesis)| LineChain { network, genesis }))
+        .map(|(network, genesis)| {
+            LineSource::read(LineChain { network, genesis }, transaction, height_of)
+        })
+        .transpose()
 }
 
 /// What `check_against_confirmed_chain` learns of an admissible transaction.
@@ -963,21 +987,22 @@ mod tests {
     use crate::address::share_owner::ShareOwner;
     use crate::config::BitcoinCashNetwork;
     use crate::shares::bch_htlc::{HtlcContract, secret_hash};
+    use crate::shares::bch_message_spend::ShareCoin;
     #[cfg(not(feature = "sim"))]
     use crate::shares::bch_trade::build_refund_transaction;
     use crate::shares::bch_trade::{Coin, TradeKey, build_lock_transaction};
     use crate::shares::share_block::ShareBlock;
-    use crate::shares::share_version::BCH_SHARE_VERSION_4;
     use crate::test_utils::{
         TRADE_BUYER_SECRET_KEY, TRADE_SECRET, TRADE_SELLER_SECRET_KEY, TestShareBlockBuilder,
-        build_confirmed_chain_owned_from, confirm_test_block, give_with_a_signed_line,
-        setup_test_bitcoin_cash_chain_store_handle, setup_test_chain_store_handle,
-        test_coinbase_transaction,
+        build_confirmed_chain_owned_from, coinbase_outpoint, confirm_test_block,
+        give_with_a_signed_line, setup_test_bitcoin_cash_chain_store_handle,
+        setup_test_chain_store_handle, test_coinbase_transaction, test_funding_transaction,
     };
     use bitcoin::hashes::Hash;
     use bitcoin::{
         NetworkKind, PrivateKey, ScriptBuf, Sequence, TxIn, Witness, absolute, transaction,
     };
+    use tempfile::TempDir;
 
     /// Units in one share coinbase output.
     const SHARE_UNITS: u64 = 100_000_000;
@@ -995,19 +1020,58 @@ mod tests {
             .build()
     }
 
-    /// The seller's share coinbase in `share` given to the buyer with a signed
-    /// line for the chipnet share chain that begins with `genesis`.
-    fn line_gift_of(share: &ShareBlock, genesis: &ShareBlock) -> Transaction {
-        give_with_a_signed_line(
-            Coin {
-                outpoint: OutPoint::new(share.transactions[0].compute_txid(), 0),
+    /// A chipnet node on a chain of 101 shares whose tip has a version of
+    /// choice. The seller owns the share of height 1, and it is mature.
+    struct ChipnetNode {
+        chain_store_handle: ChainStoreHandle,
+        blocks: Vec<ShareBlock>,
+        tip: ShareBlock,
+        _directory: TempDir,
+    }
+
+    impl ChipnetNode {
+        async fn with_tip_of(version: u32) -> Self {
+            let (chain_store_handle, directory) =
+                setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+            let blocks = build_confirmed_chain_owned_from(
+                &chain_store_handle,
+                ShareOwner::CashP2pkh(seller().pubkey_hash()),
+                100,
+            )
+            .await;
+            let tip = child_of(&blocks[100], 1_700_000_101, version);
+            confirm_test_block(&chain_store_handle, &tip).await;
+            Self {
+                chain_store_handle,
+                blocks,
+                tip,
+                _directory: directory,
+            }
+        }
+
+        fn pool(&self) -> (ShareTransactionPool, RelayReceiver) {
+            ShareTransactionPool::new(self.chain_store_handle.clone())
+        }
+
+        /// The seller's share given to the buyer with a line that names it by
+        /// `height`.
+        fn gift(&self, height: u32) -> Transaction {
+            self.gift_of(coinbase_outpoint(&self.blocks[1]), height)
+        }
+
+        /// The output at `outpoint` given to the buyer with a line that names
+        /// it by `height`.
+        fn gift_of(&self, outpoint: OutPoint, height: u32) -> Transaction {
+            let coin = Coin {
+                outpoint,
                 value: Amount::from_sat(SHARE_UNITS),
-            },
-            &LineChain {
+            };
+            let chain = LineChain {
                 network: BitcoinCashNetwork::Chipnet,
-                genesis: genesis.block_hash(),
-            },
-        )
+                genesis: self.blocks[0].block_hash(),
+            };
+            give_with_a_signed_line(&[ShareCoin { coin, height }], &chain)
+        }
     }
 
     fn seller() -> TradeKey {
@@ -1622,78 +1686,89 @@ mod tests {
 
     #[tokio::test]
     async fn a_signed_line_goes_into_a_share_on_a_tip_of_version_4() {
-        let (chain_store_handle, _temp_dir) =
-            setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
-        let blocks = build_confirmed_chain_owned_from(
-            &chain_store_handle,
-            ShareOwner::CashP2pkh(seller().pubkey_hash()),
-            100,
-        )
-        .await;
-        let tip = child_of(&blocks[100], 1_700_000_101, BCH_SHARE_VERSION_4);
-        confirm_test_block(&chain_store_handle, &tip).await;
-        let (pool, _relay_rx) = ShareTransactionPool::new(chain_store_handle);
-        let gift = line_gift_of(&blocks[1], &blocks[0]);
+        let node = ChipnetNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+        let (pool, _relay_rx) = node.pool();
+        let gift = node.gift(1);
 
         let outcome = pool.submit(gift.clone(), TransactionSource::Local).unwrap();
 
         assert_eq!(outcome, SubmitOutcome::Accepted(gift.compute_txid()));
         assert_eq!(
-            pool.select_for_share(tip.block_hash()),
+            pool.select_for_share(node.tip.block_hash()),
             vec![ShareTransaction(gift)]
         );
     }
 
     #[tokio::test]
     async fn a_signed_line_is_refused_while_the_tip_is_below_version_4() {
-        let (chain_store_handle, _temp_dir) =
-            setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
-        let blocks = build_confirmed_chain_owned_from(
-            &chain_store_handle,
-            ShareOwner::CashP2pkh(seller().pubkey_hash()),
-            100,
-        )
-        .await;
-        let tip = child_of(&blocks[100], 1_700_000_101, BCH_SHARE_VERSION_4 - 1);
-        confirm_test_block(&chain_store_handle, &tip).await;
-        let (pool, _relay_rx) = ShareTransactionPool::new(chain_store_handle);
+        let node = ChipnetNode::with_tip_of(BCH_SHARE_VERSION_4 - 1).await;
+        let (pool, _relay_rx) = node.pool();
 
-        let refused = pool.submit(
-            line_gift_of(&blocks[1], &blocks[0]),
-            TransactionSource::Local,
+        let refused = pool.submit(node.gift(1), TransactionSource::Local);
+
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "the share chain takes transactions signed as a line of text from share version 4 \
+             on, and its tip has version 3"
         );
+    }
 
-        assert!(matches!(
-            refused,
-            Err(PoolRejection::Script(BchScriptError::UnsupportedScript {
-                input_index: 0
-            }))
-        ));
+    /// The pool names the height it has stored, not the one the signer saw.
+    #[tokio::test]
+    async fn a_signed_line_that_names_another_height_is_refused() {
+        let node = ChipnetNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+        let (pool, _relay_rx) = node.pool();
+
+        let refused = pool.submit(node.gift(2), TransactionSource::Local);
+
+        let reason = refused.unwrap_err().to_string();
+        assert!(
+            reason.contains("did not sign this line")
+                && reason.contains("give 1 of my shares (height 1) to "),
+            "{reason}"
+        );
+    }
+
+    /// `check_prevouts` refuses such an output before anybody asks for its
+    /// height, so this looks at the height alone.
+    #[tokio::test]
+    async fn an_output_of_unknown_root_has_no_height_for_a_line() {
+        let node = ChipnetNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+        let missing = OutPoint::new(Txid::from_byte_array([0x42; 32]), 0);
+        let rootless = test_funding_transaction(missing, SHARE_UNITS);
+        let outpoint = OutPoint::new(rootless.compute_txid(), 0);
+        let share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(node.tip.block_hash().to_string())
+            .time(1_700_000_102)
+            .add_transaction(rootless)
+            .build();
+        node.chain_store_handle
+            .add_share_block(share)
+            .await
+            .unwrap();
+
+        let refused = line_source(&node.chain_store_handle, &node.gift_of(outpoint, 1));
+
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            PrevoutRejection::UnknownCoinbaseRoot(outpoint).to_string()
+        );
     }
 
     /// A share takes its version from its parent, so on a branch that has not
     /// switched yet the transaction would make it invalid.
     #[tokio::test]
     async fn a_signed_line_waits_on_a_mining_base_below_version_4() {
-        let (chain_store_handle, _temp_dir) =
-            setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
-        let blocks = build_confirmed_chain_owned_from(
-            &chain_store_handle,
-            ShareOwner::CashP2pkh(seller().pubkey_hash()),
-            100,
-        )
-        .await;
-        let tip = child_of(&blocks[100], 1_700_000_101, BCH_SHARE_VERSION_4);
-        confirm_test_block(&chain_store_handle, &tip).await;
-        let (pool, _relay_rx) = ShareTransactionPool::new(chain_store_handle.clone());
-        let gift = line_gift_of(&blocks[1], &blocks[0]);
+        let node = ChipnetNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+        let (pool, _relay_rx) = node.pool();
+        let gift = node.gift(1);
         pool.submit(gift.clone(), TransactionSource::Local).unwrap();
-        let before_the_switch = child_of(&blocks[100], 1_700_000_102, BCH_SHARE_VERSION_4 - 1);
-        chain_store_handle
+        let before_the_switch = child_of(&node.blocks[100], 1_700_000_102, BCH_SHARE_VERSION_4 - 1);
+        node.chain_store_handle
             .add_share_block(before_the_switch.clone())
             .await
             .unwrap();
-        chain_store_handle
+        node.chain_store_handle
             .organise_header(before_the_switch.header.clone())
             .await
             .unwrap();

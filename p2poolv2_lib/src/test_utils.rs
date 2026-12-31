@@ -77,7 +77,7 @@ use crate::shares::bch_asert::{BchAsert, TickInfo};
 #[cfg(test)]
 use crate::shares::bch_coinbase::BchCoinbase;
 #[cfg(test)]
-use crate::shares::bch_message_spend::{LineChain, MessageAction, UnsignedMessageSpend};
+use crate::shares::bch_message_spend::{LineChain, MessageAction, ShareCoin, UnsignedMessageSpend};
 #[cfg(test)]
 use crate::shares::bch_trade::{Coin, TradeKey};
 #[cfg(test)]
@@ -3644,15 +3644,15 @@ pub const TRADE_BUYER_SECRET_KEY: [u8; 32] = [0xb7; 32];
 /// The secret whose SHA256 locks both legs of a trade.
 pub const TRADE_SECRET: [u8; 32] = [0x42; 32];
 
-/// The seller's share `coin` given to the buyer with a line for `chain` that
-/// the seller signs as a wallet does.
+/// The seller's `shares` given to the buyer with a line for `chain` that the
+/// seller signs as a wallet does.
 #[cfg(test)]
-pub fn give_with_a_signed_line(coin: Coin, chain: &LineChain) -> Transaction {
+pub fn give_with_a_signed_line(shares: &[ShareCoin], chain: &LineChain) -> Transaction {
     let key = |secret| TradeKey::new(PrivateKey::from_slice(secret, NetworkKind::Test).unwrap());
     let gift = MessageAction::Give {
         to: key(&TRADE_BUYER_SECRET_KEY).pubkey_hash(),
     };
-    let unsigned = UnsignedMessageSpend::new(gift, &[coin], Amount::ZERO).unwrap();
+    let unsigned = UnsignedMessageSpend::new(gift, shares, Amount::ZERO).unwrap();
     let line = unsigned.line(chain);
     unsigned.signed(&key(&TRADE_SELLER_SECRET_KEY).sign_message(&line).unwrap())
 }

@@ -54,6 +54,9 @@ pub enum TradeError {
     /// A lock transaction was given no coins to spend.
     #[error("no coins to spend")]
     NoCoins,
+    /// A coin can be spent once.
+    #[error("the coin {0} is named twice")]
+    SameCoinTwice(OutPoint),
     /// The coins do not cover the outputs and the fee.
     #[error("coins hold {available} satoshis but the outputs and fee need {required}")]
     InsufficientFunds { available: u64, required: u64 },

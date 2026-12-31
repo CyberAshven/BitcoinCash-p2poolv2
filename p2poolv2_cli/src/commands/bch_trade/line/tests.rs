@@ -17,7 +17,11 @@ const SELLER: &str = "p2pool:qrttdftx0ay29uxjfayk292zmsr3nwcpey8dlgz72d";
 const SELLER_WALLET: &str = "bitcoincash:qrttdftx0ay29uxjfayk292zmsr3nwcpey3tw37sfu";
 const SELLER_CHIPNET_WALLET: &str = "bchtest:qrttdftx0ay29uxjfayk292zmsr3nwcpey4e2ku8wq";
 const BUYER: &str = "p2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgv35yhuyvh";
+const BUYER_ON_CHIPNET: &str = "tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9";
 const BUYER_CHIPNET_WALLET: &str = "bchtest:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgvrq3fzag6";
+const SELLER_ON_CHIPNET: &str = "tp2pool:qrttdftx0ay29uxjfayk292zmsr3nwcpey0kkq3f9l";
+/// The seller's key in its long form, which has another hash.
+const LONG_KEY_ON_CHIPNET: &str = "tp2pool:qrjmvn3yuex2hf8knn69pp02umvnwjx2aqjctcv89t";
 
 /// A published transaction, and the command that makes it.
 struct Published {
@@ -26,24 +30,37 @@ struct Published {
 }
 
 impl Published {
-    /// The vector `name`, made by `action` on its network with its shares and
-    /// its fee.
+    /// The accepted vector `name`, made by `action` on its network with its
+    /// shares and its fee.
     fn new(name: &str, action: &str) -> Self {
-        let vectors: Value = serde_json::from_str(VECTORS).unwrap();
-        let fields = vectors["accepted"][name].clone();
+        let fields = vectors()["accepted"][name].clone();
+        let fee = fields["fee"].as_u64().unwrap();
+        Self::of(fields, action).with(&format!("--fee {fee}"))
+    }
+
+    /// The refused vector `name`, the seller's three chipnet shares given by
+    /// `from` to the buyer.
+    fn refused_gift(name: &str, from: &str) -> Self {
+        let fields = vectors()["refused"][name].clone();
+        Self::of(fields, "give").with(&format!("--from {from} --to {BUYER_ON_CHIPNET}"))
+    }
+
+    fn of(fields: Value, action: &str) -> Self {
         let coins: String = fields["spent"]
             .as_array()
             .unwrap()
             .iter()
             .map(|spent| {
                 let txid = spent["txid"].as_str().unwrap();
-                format!(" --coin {txid}:{}:{}", spent["vout"], spent["value"])
+                format!(
+                    " --coin {txid}:{}:{}:{}",
+                    spent["vout"], spent["value"], spent["height"]
+                )
             })
             .collect();
         let network = fields["network"].as_str().unwrap();
-        let fee = &fields["fee"];
         Self {
-            command: format!("{action} --network {network} --fee {fee}{coins}"),
+            command: format!("{action} --network {network}{coins}"),
             fields,
         }
     }
@@ -78,6 +95,10 @@ impl Published {
     fn signed(&self, signature: &str) -> Result<Value, String> {
         run(&format!("{} --signature {signature}", self.command))
     }
+}
+
+fn vectors() -> Value {
+    serde_json::from_str(VECTORS).unwrap()
 }
 
 /// What `p2poolv2_cli bch-trade line <words>` prints.
@@ -124,13 +145,56 @@ fn shares_are_taken_back_in_the_wallet_of_the_seller() {
     Published::with_contract("take_back", "take-back").assert_made(SELLER_CHIPNET_WALLET);
 }
 
+/// The contract opens the way back above height 5000. Who hands the
+/// transaction in before gets a refusal and may look for a mistake.
+#[test]
+fn a_take_back_says_from_which_height_it_is_valid() {
+    let take_back = Published::with_contract("take_back", "take-back");
+    let asked = run(&take_back.command).unwrap();
+    let made = take_back.signed(take_back.signature()).unwrap();
+    assert_eq!(asked["valid_from_height"], 5_001);
+    assert_eq!(made["valid_from_height"], 5_001);
+}
+
 /// The next command takes them as `--coin`.
 #[test]
 fn the_moved_shares_are_named_as_coins() {
     let gift = gift();
     let made = gift.signed(gift.signature()).unwrap();
     let txid = made["txid"].as_str().unwrap();
-    assert_eq!(made["coins"], json!([format!("{txid}:0:99999454")]));
+    assert_eq!(made["coins"], json!([format!("{txid}:0:99999454:4100")]));
+}
+
+/// Without the height the line would name no share.
+#[test]
+fn a_share_without_its_height_is_refused() {
+    let txid = "11".repeat(32);
+    let gift = format!("give --network mainnet --from {SELLER} --to {BUYER} --coin {txid}:0:1000");
+    let refused = run(&gift).unwrap_err();
+    assert!(
+        refused.contains("is not txid:vout:units:height"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_share_with_a_part_too_many_is_refused() {
+    let gift = gift();
+    let refused = run(&gift.command.replace(":4100", ":4100:1")).unwrap_err();
+    assert!(
+        refused.contains("is not txid:vout:units:height"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn the_same_share_twice_is_refused() {
+    let txid = "11".repeat(32);
+    let refused = run(&gift().with(&format!("--coin {txid}:0:1000:4100")).command).unwrap_err();
+    assert!(
+        refused.contains(&format!("the coin {txid}:0 is named twice")),
+        "{refused}"
+    );
 }
 
 /// A wallet has many addresses, and it signs with the one that is picked.
@@ -142,6 +206,28 @@ fn a_signature_by_another_address_is_refused() {
         refused.contains("the owner of the shares did not sign this line"),
         "{refused}"
     );
+}
+
+/// The owner did sign the line, so "the owner did not sign" would send them
+/// to look for a mistake they did not make.
+#[test]
+fn a_key_in_long_form_gets_its_own_reason() {
+    let gift = Published::refused_gift("key_in_long_form", LONG_KEY_ON_CHIPNET);
+    assert_eq!(run(&gift.command).unwrap()["line"], gift.fields["line"]);
+    let refused = gift.signed(gift.signature()).unwrap_err();
+    assert!(
+        refused.contains("only a key in short form can sign a line"),
+        "{refused}"
+    );
+}
+
+/// A wallet that gives the first byte of a long key for a short one signed
+/// all the same. The transaction carries the one byte that nodes take.
+#[test]
+fn the_first_byte_a_wallet_chose_makes_no_difference() {
+    let gift = Published::refused_gift("first_byte_too_low", SELLER_ON_CHIPNET);
+    let made = gift.signed(gift.signature()).unwrap();
+    assert_eq!(made["hex"], vectors()["accepted"]["give"]["transaction"]);
 }
 
 #[test]
@@ -160,7 +246,7 @@ fn a_line_names_the_share_chain_it_is_for() {
     let asked = run(&gift().with(&format!("--genesis {genesis}")).command).unwrap();
     let line = asked["line"].as_str().unwrap();
     assert!(
-        line.starts_with("P2Pool BCH mainnet (01234567): give 1 of my shares"),
+        line.starts_with("P2Pool BCH mainnet (01234567): give 1 of my shares (height 4100) to "),
         "{line}"
     );
 }

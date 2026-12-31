@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
+use crate::config::Chain;
 use crate::node::trusted_share::{self, DeepSplitStage, DeepSplitStatus};
 use crate::shares::chain::chain_store_handle::is_tip_current;
 use crate::shares::share_block::ShareBlock;
@@ -194,6 +195,9 @@ pub struct Store {
     db: DB,
     // Thread-safe chain state for use by ChainStore
     genesis_blockhash: Arc<RwLock<Option<BlockHash>>>,
+    /// The chain the shares mine, which decides how an output gets its
+    /// coinbase root (`add_sharechain_txs`).
+    chain: Chain,
     /// The chain's share-chain depths, which size pruning and the reorg
     /// depth limit.
     depths: ChainDepths,
@@ -345,6 +349,7 @@ impl Store {
             db,
             // Initialise chain state fields
             genesis_blockhash: Arc::new(RwLock::new(None)),
+            chain: Chain::Bitcoin,
             depths: ChainDepths::BITCOIN,
             chain_work_rule: ChainWorkRule::WithUncles,
             refused_reorgs: Mutex::new(HashMap::new()),
@@ -634,10 +639,12 @@ impl Store {
     }
 
     /// Size the prune depth, prune target and reorg depth limit by `chain`'s
-    /// own depths ([`ChainDepths::for_chain`]), and count chain work by its
-    /// rule ([`ChainWorkRule::for_chain`]). A new store uses Bitcoin's; a
-    /// Bitcoin Cash node sets its own before anything reads them.
-    pub fn with_chain(mut self, chain: crate::config::Chain) -> Self {
+    /// own depths ([`ChainDepths::for_chain`]), count chain work by its rule
+    /// ([`ChainWorkRule::for_chain`]) and give outputs their coinbase root by
+    /// its transactions. A new store uses Bitcoin's; a Bitcoin Cash node sets
+    /// its own before anything reads or writes them.
+    pub fn with_chain(mut self, chain: Chain) -> Self {
+        self.chain = chain;
         self.depths = ChainDepths::for_chain(chain);
         self.chain_work_rule = ChainWorkRule::for_chain(chain);
         self
@@ -862,14 +869,12 @@ impl Store {
     /// share's owner: a Bitcoin Cash genesis pays a P2PKH share owner, a
     /// Bitcoin one a taproot program. `None` for a store without a genesis.
     /// For tools that open a store without a node config.
-    pub fn stored_chain(&self) -> Option<crate::config::Chain> {
+    pub fn stored_chain(&self) -> Option<Chain> {
         let genesis = self.get_confirmed_at_height(0).ok()?;
         let header = self.get_share_header(&genesis).ok()??;
         Some(match header.miner_address {
-            p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh(_) => {
-                crate::config::Chain::BitcoinCash
-            }
-            p2poolv2_wallet::share_owner::ShareOwner::Taproot(_) => crate::config::Chain::Bitcoin,
+            p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh(_) => Chain::BitcoinCash,
+            p2poolv2_wallet::share_owner::ShareOwner::Taproot(_) => Chain::Bitcoin,
         })
     }
 

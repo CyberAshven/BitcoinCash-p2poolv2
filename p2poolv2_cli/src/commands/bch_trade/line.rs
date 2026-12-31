@@ -9,10 +9,15 @@
 //! wallet's signature in `--signature` it prints the transaction, after the
 //! check a share of version 4 makes ([`bch_message_spend`]).
 //!
+//! The command asks no node, so it writes the heights of the shares into the
+//! line as `--coin` names them. A node refuses the signature of a line with
+//! another height than the one it has stored.
+//!
 //! [`bch_message_spend`]: p2poolv2_lib::shares::bch_message_spend
 
 use super::{
     ChainArgs, TradeChain, address_text, parse_coin, parse_contract, pubkey_hash, read_secret,
+    refund_valid_from_height,
 };
 use crate::commands::bch_share_address::parse_network;
 use bitcoin::consensus::encode::serialize_hex;
@@ -20,10 +25,10 @@ use bitcoin::hashes::Hash;
 use bitcoin::{Amount, BlockHash, PubkeyHash, ScriptBuf, TxOut};
 use clap::{Args, Subcommand};
 use p2poolv2_lib::config::BitcoinCashNetwork;
-use p2poolv2_lib::out_of_band::voucher::signature_from_base64;
+use p2poolv2_lib::out_of_band::voucher::{key_hash_of, signature_from_base64};
 use p2poolv2_lib::shares::bch_genesis;
 use p2poolv2_lib::shares::bch_message_spend::{
-    LineChain, MessageAction, UnsignedMessageSpend, verify_transaction,
+    LineChain, LineSource, MessageAction, ShareCoin, UnsignedMessageSpend, verify_transaction,
 };
 use serde_json::{Value, json};
 use std::error::Error;
@@ -35,8 +40,10 @@ pub struct LineArgs {
     /// Bitcoin Cash network: mainnet, chipnet or regtest
     #[arg(short, long, value_parser = parse_network)]
     network: BitcoinCashNetwork,
-    /// Shares to move, as txid:vout:units. Repeat for more. Each stays an
-    /// output of its own, which its payout right goes to
+    /// Shares to move, as txid:vout:units:height. Repeat for more. Each stays
+    /// an output of its own, which its payout right goes to. The height names
+    /// the share in the line: a node gives it as `coinbase_root_height` in
+    /// /share_utxos
     #[arg(long = "coin", required = true)]
     coins: Vec<String>,
     /// Share units to burn. None are needed unless a node's pool is full: it
@@ -130,11 +137,15 @@ pub(super) fn execute(command: &LineCommand) -> Result<Value, Box<dyn Error>> {
             redeem_script,
         } => {
             let contract = parse_contract(redeem_script)?;
-            line.carry_out(
+            let mut printed = line.carry_out(
                 MessageAction::TakeBack(contract),
                 contract.refund_pubkey_hash,
                 contract.locking_script(),
-            )
+            )?;
+            let chain = line.on(TradeChain::Share);
+            printed["valid_from_height"] =
+                json!(refund_valid_from_height(chain, contract.refund_height));
+            Ok(printed)
         }
     }
 }
@@ -149,36 +160,53 @@ impl LineArgs {
         spent_script: ScriptBuf,
     ) -> Result<Value, Box<dyn Error>> {
         let chain = self.line_chain()?;
-        let coins = self
+        let shares = self
             .coins
             .iter()
-            .map(|coin| parse_coin(coin))
+            .map(|share| parse_share(share))
             .collect::<Result<Vec<_>, _>>()?;
-        let unsigned = UnsignedMessageSpend::new(action, &coins, Amount::from_sat(self.fee))
+        let unsigned = UnsignedMessageSpend::new(action, &shares, Amount::from_sat(self.fee))
             .map_err(|error| error.to_string())?;
+        let line = unsigned.line(&chain);
         let Some(signature) = &self.signature else {
             return Ok(json!({
-                "line": unsigned.line(&chain),
+                "line": line,
                 "sign_with": address_text(self.on(TradeChain::Bch), &signer),
             }));
         };
-        let transaction = unsigned.signed(&signature_from_base64(signature)?);
-        let spent_outputs: Vec<(usize, TxOut)> = coins
+        let signature = signature_from_base64(signature)?;
+        if !signature.compressed && key_hash_of(&signature, &line) == Some(signer) {
+            return Err(
+                "the key of this address is in long form, and only a key in short form can sign \
+                 a line"
+                    .into(),
+            );
+        }
+        let transaction = unsigned.signed(&signature);
+        let spent_outputs: Vec<(usize, TxOut)> = shares
             .iter()
-            .map(|coin| TxOut {
-                value: coin.value,
+            .map(|share| TxOut {
+                value: share.coin.value,
                 script_pubkey: spent_script.clone(),
             })
             .enumerate()
             .collect();
-        verify_transaction(&transaction, &spent_outputs, Some(&chain))
+        let source = LineSource {
+            chain,
+            heights: shares.iter().map(|share| share.height).collect(),
+        };
+        verify_transaction(&transaction, &spent_outputs, Some(&source))
             .map_err(|error| error.to_string())?;
         let txid = transaction.compute_txid();
         let moved: Vec<String> = transaction
             .output
             .iter()
+            .zip(&shares)
             .enumerate()
-            .map(|(position, output)| format!("{txid}:{position}:{}", output.value.to_sat()))
+            .map(|(position, (output, share))| {
+                let units = output.value.to_sat();
+                format!("{txid}:{position}:{units}:{}", share.height)
+            })
             .collect();
         Ok(json!({
             "txid": txid.to_string(),
@@ -212,6 +240,18 @@ impl LineArgs {
             network: self.network,
         }
     }
+}
+
+/// Parse `txid:vout:units:height`.
+fn parse_share(text: &str) -> Result<ShareCoin, Box<dyn Error>> {
+    let (coin, height) = text
+        .rsplit_once(':')
+        .filter(|(coin, _)| coin.matches(':').count() == 2)
+        .ok_or_else(|| format!("share '{text}' is not txid:vout:units:height"))?;
+    Ok(ShareCoin {
+        coin: parse_coin(coin)?,
+        height: height.trim().parse()?,
+    })
 }
 
 fn p2pkh_script(key: [u8; 20]) -> ScriptBuf {
