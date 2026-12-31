@@ -1247,8 +1247,15 @@ genesis re-pin.
   needs, is refused at the wallet too, not on the page alone.
 - A WalletConnect wallet that sends faster than the node reads no longer fills
   the node's memory: at most 16 of its messages wait, and the rest are dropped.
+- An operator's WalletConnect pairing works for later tickets as well. The
+  relay takes messages for a session only from the two that made it, and the
+  node logged in as somebody new for every ticket, so the relay refused the
+  second one (`Topic(NotParticipant)`). A pairing that the relay refuses is
+  dropped, and the next ticket pairs again.
 - The node confirms a message of the WalletConnect relay with the id as the
   relay sent it. It gave the relay's number back as text.
+- A wallet whose first shares are only minutes old is told when they count:
+  about 17 minutes after they were found.
 - A node that syncs no longer drops honest peers over an uncle at the height of
   a trusted share. The node refuses that uncle, and every honest peer serves it.
   When a page of headers ended with it, or held it and brought nothing new, the
