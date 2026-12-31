@@ -6,10 +6,11 @@
 //! connectors. The browser only polls this page; each connector task talks to
 //! its relay and updates the job in memory.
 
+use super::login::HELP;
 use super::{Outcome, answer};
 use crate::api::auth::is_operator;
-use crate::api::dashboard::pages::out_of_band::Filled;
-use crate::api::dashboard::{DashboardState, error_page, html, site};
+use crate::api::dashboard::pages::out_of_band::{Filled, TITLE};
+use crate::api::dashboard::{DashboardState, connector_redirect, error_page, html, site};
 use crate::api::error::ApiError;
 use crate::api::server::WebOptions;
 use axum::http::{HeaderMap, header};
@@ -17,6 +18,7 @@ use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::node::relay_socket::{self, RelaySocket};
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -107,7 +109,8 @@ pub(super) const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 60);
 pub(super) const MAX_SESSIONS: usize = 64;
 
 /// Which connector a status page belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Connector {
     Wizard,
     WalletConnect,
@@ -120,6 +123,15 @@ impl Connector {
             Self::Wizard => "Open this link in a WizardConnect wallet, or scan the code:",
             Self::WalletConnect => "Open this link in a WalletConnect wallet, or scan the code:",
             Self::CashConnect => "Open this link in a CashConnect wallet, or scan the code:",
+        }
+    }
+
+    /// Its name in the address of a page.
+    pub(super) fn path(self) -> &'static str {
+        match self {
+            Self::Wizard => "wizard",
+            Self::WalletConnect => "walletconnect",
+            Self::CashConnect => "cashconnect",
         }
     }
 }
@@ -138,6 +150,9 @@ pub(crate) enum JobStatus {
     Waiting { wallet: String, note: String },
     /// The wallet signed, and this is what came of the transaction.
     Told(Outcome),
+    /// The wallet's addresses for a miner's login: the one that owns the
+    /// shares, and the one that is paid.
+    Login { owner: String, payout: String },
     /// The session stopped with `reason`.
     Failed { reason: String },
 }
@@ -263,6 +278,11 @@ impl Sessions {
     }
 }
 
+/// The name of the page at `path`, which a session leads back to.
+fn page_name(path: &str) -> &'static str {
+    if path == HELP { "Help" } else { TITLE }
+}
+
 /// The status page body for a connector session.
 pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> Html {
     let body = html! {
@@ -289,16 +309,16 @@ pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> 
                     p { (note) }
                     p.form-note { "Waiting for the signature..." }
                 }
-                //* The transaction page tells it: `status_page_for`.
-                JobStatus::Told(_) => {}
+                //* Another page tells it: `status_page_for`.
+                JobStatus::Told(_) | JobStatus::Login { .. } => {}
                 JobStatus::Failed { reason } => {
                     div.verdict.bad role="status" {
-                        strong { "Wallet signing did not complete. " }
+                        strong { "The wallet connection ended without a result. " }
                         (reason)
                     }
                 }
             }
-            p { a href=(job.back()) { "Back to Get a transaction mined" } }
+            p { a href=(job.back()) { "Back to " (page_name(job.back())) } }
         }
     };
     crate::api::dashboard::pages::layout(
@@ -324,7 +344,8 @@ pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> 
 }
 
 /// The status page for a connector session token. Once the wallet has signed,
-/// it is the page that a pasted signature leads to.
+/// it is the page that a pasted signature leads to, and once the wallet has
+/// shown its addresses, the form they are for.
 pub(super) async fn status_page_for(
     state: &Arc<DashboardState>,
     web: &WebOptions,
@@ -345,6 +366,10 @@ pub(super) async fn status_page_for(
             let is_operator = is_operator(app, web, headers);
             answer(state, web, is_operator, Filled::default(), Some(outcome)).await
         }
+        Some(Job {
+            status: JobStatus::Login { owner, payout },
+            ..
+        }) => connector_redirect(&format!("{HELP}?owner={owner}&payout={payout}")),
         Some(job) => {
             let page = job_page(&site(app), &job);
             let mut response = html(page).into_response();
@@ -356,7 +381,7 @@ pub(super) async fn status_page_for(
         None => error_page(
             app,
             ApiError::NotFound(
-                "This wallet connection expired or does not exist. Open Get a transaction mined and try again."
+                "This wallet connection expired or does not exist. Go back and connect the wallet again."
                     .to_string(),
             ),
         ),

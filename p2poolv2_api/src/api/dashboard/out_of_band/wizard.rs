@@ -6,7 +6,8 @@
 //! wallet over the WizardConnect Nostr relay, derives the wallet's addresses
 //! from its `hdwalletv1` xpubs, asks the wallet to sign the ticket line with
 //! `sign_message_request`, checks the recovered key has share work, and
-//! submits the transaction with the existing out-of-band service.
+//! submits the transaction with the existing out-of-band service. For a
+//! miner's login ([`login`]) it ends once it has the addresses.
 //!
 //! The browser connects to no relay and runs no script. The node renders the
 //! pairing URI and QR, and the status page reloads itself until the wallet
@@ -18,6 +19,7 @@ use super::connector::{
 };
 #[cfg(test)]
 use super::connector::{MAX_SESSIONS, SESSION_LIFETIME, job_page, relay_at};
+use super::login::{self, HELP};
 use super::{FORM, PAGE, Way, told};
 use crate::api::dashboard::DashboardState;
 use crate::api::endpoints::out_of_band::OutOfBand;
@@ -43,7 +45,7 @@ use p2poolv2_lib::address::bch_share::BchShareAddress;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::node::relay_socket::RelaySocket;
 use p2poolv2_lib::out_of_band::note::{Claim, KeyHash, Purpose, SignedClaim};
-use p2poolv2_lib::out_of_band::notes::{Announce, NotesHandle, Submitted};
+use p2poolv2_lib::out_of_band::notes::{Announce, NotesHandle, NotesStatus, Submitted};
 use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::service::Refused;
 use p2poolv2_lib::out_of_band::voucher::{self, Voucher};
@@ -61,6 +63,9 @@ pub(crate) const RELAY_URL: &str = "wss://relay.riften.net:443";
 /// The protocol selected with an `hdwalletv1` wallet.
 const PROTOCOL: &str = "hdwalletv1";
 
+/// The path of a wallet's addresses for payments from others.
+const RECEIVE_PATH: &str = "receive";
+
 /// The protocol's reason for a pairing that one side ends by choice.
 const USER_DISCONNECT: &str = "user_disconnect";
 
@@ -68,6 +73,9 @@ const USER_DISCONNECT: &str = "user_disconnect";
 /// work. WizardConnect's `hdwalletv1` sends the receive/change chain xpub
 /// (`m/44'/145'/0'/0` and `/1`), so each normal child index is an address.
 const ADDRESSES_PER_PATH: u32 = 100;
+
+/// Why a wallet that connected cannot sign a ticket.
+pub(super) const NO_SHARE_WORK: &str = "No address with share work in the last week was found in this wallet. Check that the wallet is the one that owns your p2pool: share address, or go back and sign the line by copy and paste.";
 
 /// How long a pairing or signing request may wait for the wallet.
 const PAIRING_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -112,6 +120,28 @@ impl Finish {
         match self {
             Self::Claim { network, .. } | Self::Voucher { network, .. } => *network,
         }
+    }
+}
+
+/// What a wallet is connected for.
+#[derive(Debug, Clone)]
+pub(super) enum Errand {
+    /// Its signature of `line`, with which a transaction goes to the pool.
+    Ticket { line: String, finish: Finish },
+    /// The addresses of a miner's login.
+    Login(BitcoinCashNetwork),
+}
+
+impl Errand {
+    pub(super) fn network(&self) -> BitcoinCashNetwork {
+        match self {
+            Self::Ticket { finish, .. } => finish.network(),
+            Self::Login(network) => *network,
+        }
+    }
+
+    pub(super) fn needs_signature(&self) -> bool {
+        matches!(self, Self::Ticket { .. })
     }
 }
 
@@ -265,6 +295,21 @@ impl Sessions {
         self.jobs.get(token).await
     }
 
+    /// Keep a wallet that an operator signed a ticket with.
+    #[cfg(test)]
+    pub(crate) async fn keep_for_test(&self) {
+        let pairing = Pairing {
+            credentials: Credentials::random(),
+            wallet: Some(Wallet {
+                key: Keys::generate().public_key(),
+                name: "The operator's wallet".to_string(),
+                paths: Vec::new(),
+                read_to: unix_now(),
+            }),
+        };
+        assert!(self.keep(&pairing).await);
+    }
+
     #[cfg(test)]
     pub(crate) async fn insert_for_test(
         &self,
@@ -285,7 +330,25 @@ pub(crate) async fn start_operator(
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
     let (line, finish) = prepare_operator(out_of_band, transactions, way, network).await?;
-    spawn_session(out_of_band, token(), line, finish, FORM, true).await
+    let errand = Errand::Ticket { line, finish };
+    spawn_session(out_of_band, token(), errand, FORM, true).await
+}
+
+/// What the node knows of the pool, once it has counted the shares of the
+/// last week. Before that, nobody seems to own any.
+async fn counted_status(out_of_band: &OutOfBand) -> Result<NotesStatus, String> {
+    let status = out_of_band
+        .notes
+        .status()
+        .await
+        .ok_or_else(|| "The out-of-band service has stopped.".to_string())?;
+    if !status.work_counted {
+        return Err(
+            "This node is still counting the shares of the last week. Try again in a few minutes."
+                .to_string(),
+        );
+    }
+    Ok(status)
 }
 
 /// What a connector needs to ask the wallet to sign an operator's ticket.
@@ -301,17 +364,7 @@ pub(super) async fn prepare_operator(
         _ => return Err("Choose Fast or Private to sign with a wallet.".to_string()),
     };
     let payload = parse_payload(transactions)?;
-    let status = out_of_band
-        .notes
-        .status()
-        .await
-        .ok_or_else(|| "The out-of-band service has stopped.".to_string())?;
-    if !status.work_counted {
-        return Err(
-            "This node is still counting the shares of the last week. Try again in a few minutes."
-                .to_string(),
-        );
-    }
+    let status = counted_status(out_of_band).await?;
     if status.next_height == 0 {
         return Err("This node has no template yet, so it cannot show a line to sign.".to_string());
     }
@@ -359,7 +412,29 @@ pub(crate) async fn start_visitor(
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
     let (line, finish) = prepare_visitor(out_of_band, transactions, network).await?;
-    spawn_session(out_of_band, token(), line, finish, PAGE, false).await
+    let errand = Errand::Ticket { line, finish };
+    spawn_session(out_of_band, token(), errand, PAGE, false).await
+}
+
+/// Start a WizardConnect session that reads the addresses of a miner's login.
+/// Returns the session token.
+pub(crate) async fn start_login(
+    out_of_band: &OutOfBand,
+    network: BitcoinCashNetwork,
+) -> Result<String, String> {
+    let errand = prepare_login(out_of_band, network).await?;
+    spawn_session(out_of_band, token(), errand, HELP, false).await
+}
+
+/// What a connector needs to read the addresses of a miner's login. A node
+/// that has not counted the shares would name a new owner for a miner who has
+/// some.
+pub(super) async fn prepare_login(
+    out_of_band: &OutOfBand,
+    network: BitcoinCashNetwork,
+) -> Result<Errand, String> {
+    counted_status(out_of_band).await?;
+    Ok(Errand::Login(network))
 }
 
 /// Start a visitor's session for a line of its own, for tests of the session
@@ -376,7 +451,8 @@ pub(crate) async fn start_visitor_for_test(
         raw: vec![vec![0xaa]],
     };
     let line = "P2Pool chipnet: test".to_string();
-    spawn_session(out_of_band, token(), line, finish, PAGE, false).await
+    let errand = Errand::Ticket { line, finish };
+    spawn_session(out_of_band, token(), errand, PAGE, false).await
 }
 
 /// What a connector needs to ask the wallet to sign a visitor's voucher line.
@@ -386,17 +462,7 @@ pub(super) async fn prepare_visitor(
     network: BitcoinCashNetwork,
 ) -> Result<(String, Finish), String> {
     let payload = parse_payload(transactions)?;
-    let status = out_of_band
-        .notes
-        .status()
-        .await
-        .ok_or_else(|| "The out-of-band service has stopped.".to_string())?;
-    if !status.work_counted {
-        return Err(
-            "This node is still counting the shares of the last week. Try again in a few minutes."
-                .to_string(),
-        );
-    }
+    let status = counted_status(out_of_band).await?;
     if status.next_height == 0 {
         return Err("This node has no template yet, so it cannot show a line to sign.".to_string());
     }
@@ -416,8 +482,7 @@ pub(super) async fn prepare_visitor(
 async fn spawn_session(
     out_of_band: &OutOfBand,
     token: String,
-    line: String,
-    finish: Finish,
+    errand: Errand,
     back: &'static str,
     reuse: bool,
 ) -> Result<String, String> {
@@ -450,7 +515,7 @@ async fn spawn_session(
         proxy: out_of_band.wallet_relay_proxy.clone(),
     };
     tokio::spawn(async move {
-        run_session(&job, pairing, &line, finish, &notes, &relay, keep.as_ref()).await;
+        run_session(&job, pairing, errand, &notes, &relay, keep.as_ref()).await;
     });
     Ok(token)
 }
@@ -522,6 +587,19 @@ pub(crate) fn qr_svg(text: &str) -> String {
 pub(super) trait Pool {
     async fn worth(&self, keys: &[KeyHash]) -> Option<Vec<u64>>;
     async fn submit(&self, raw: Vec<Vec<u8>>, announce: Announce) -> Result<Submitted, Refused>;
+
+    /// The place in `keys` of the one with the most share work in the last
+    /// week, if any has some.
+    async fn most_worth(&self, keys: &[KeyHash]) -> Result<Option<usize>, String> {
+        let worths = self
+            .worth(keys)
+            .await
+            .ok_or_else(|| "The out-of-band service has stopped.".to_string())?;
+        let with_work = worths.iter().enumerate().filter(|(_, worth)| **worth > 0);
+        Ok(with_work
+            .max_by_key(|(_, worth)| **worth)
+            .map(|(place, _)| place))
+    }
 }
 
 impl Pool for NotesHandle {
@@ -710,8 +788,7 @@ impl From<String> for Stop {
 async fn run_session<P: Pool>(
     job: &Mutex<Job>,
     pairing: Pairing,
-    line: &str,
-    finish: Finish,
+    errand: Errand,
     pool: &P,
     relay: &WalletRelay,
     keep: Option<&Sessions>,
@@ -723,7 +800,7 @@ async fn run_session<P: Pool>(
             return;
         }
     };
-    let ended = connection.run(job, line, finish, pool).await;
+    let ended = connection.run(job, errand, pool).await;
     let is_good = matches!(ended, Ok(_) | Err(Stop::Failed(_)));
     let is_kept = match keep {
         Some(sessions) if is_good => sessions.keep(&connection.pairing).await,
@@ -735,7 +812,7 @@ async fn run_session<P: Pool>(
     };
     let (status, goodbye) = match ended {
         Ok(status) => {
-            let done = "The signature was all this connection was for.";
+            let done = "This connection has done its work.";
             (status, Some((USER_DISCONNECT, done.to_string())))
         }
         Err(Stop::Failed(reason)) => {
@@ -805,34 +882,35 @@ impl Connection {
         })
     }
 
-    /// Pair with the wallet, or find it again, have its share address sign
-    /// `line`, and hand the transaction to the pool.
+    /// Pair with the wallet, or find it again, and do the `errand` with it.
     async fn run<P: Pool>(
         &mut self,
         job: &Mutex<Job>,
-        line: &str,
-        finish: Finish,
+        errand: Errand,
         pool: &P,
     ) -> Result<JobStatus, Stop> {
         if self.pairing.wallet.is_some() {
             self.send(&dapp_ready()).await?;
         } else {
-            self.pair(job, finish.network()).await?;
+            self.pair(job, &errand).await?;
         }
-        self.sign(job, line, finish, pool).await
+        match errand {
+            Errand::Ticket { line, finish } => self.sign(job, &line, finish, pool).await,
+            Errand::Login(network) => self.login(network, pool).await,
+        }
     }
 
     /// Wait until the wallet has shared the xpubs of its paths.
-    async fn pair(&mut self, job: &Mutex<Job>, network: BitcoinCashNetwork) -> Result<(), Stop> {
+    async fn pair(&mut self, job: &Mutex<Job>, errand: &Errand) -> Result<(), Stop> {
         let until = Instant::now() + PAIRING_WAIT;
         while let Some(message) = self.next(until).await? {
-            if message["action"] == "wallet_ready" && self.greet(job, &message, network).await? {
+            if message["action"] == "wallet_ready" && self.greet(job, &message, errand).await? {
                 return Ok(());
             }
         }
         self.wallet()?;
         Err(Stop::unfit(
-            "The wallet did not share any usable public keys. Update the wallet or use the copy/paste line below.",
+            "The wallet did not share any usable public keys. Update the wallet, or go back and do it by copy and paste.",
         ))
     }
 
@@ -842,7 +920,7 @@ impl Connection {
         &mut self,
         job: &Mutex<Job>,
         ready: &serde_json::Value,
-        network: BitcoinCashNetwork,
+        errand: &Errand,
     ) -> Result<bool, Stop> {
         let offers_protocol = ready["supported_protocols"]
             .as_array()
@@ -857,12 +935,12 @@ impl Connection {
         let session = ready["session"]
             .get(PROTOCOL)
             .ok_or_else(|| Stop::unfit("The wallet sent no hdwalletv1 session data."))?;
-        if !offers_message_signing(session) {
+        if errand.needs_signature() && !offers_message_signing(session) {
             return Err(Stop::unfit(
-                "This wallet does not offer WizardConnect message signing (sign_message). Update the wallet or use the copy/paste line below.",
+                "This wallet does not offer WizardConnect message signing (sign_message). Update the wallet, or go back and sign the line by copy and paste.",
             ));
         }
-        let paths = parse_paths(session, network).map_err(Stop::unfit)?;
+        let paths = parse_paths(session, errand.network()).map_err(Stop::unfit)?;
         // Some wallets send wallet_ready twice, with empty
         // xpubs first; wait for a later ready to carry them.
         let has_paths = !paths.is_empty();
@@ -915,20 +993,35 @@ impl Connection {
         pool: &P,
     ) -> Result<Asked, Stop> {
         let wallet = self.wallet()?;
-        let (key, path, address_index) = find_share_address(&wallet.paths, pool).await?;
+        let address = find_share_address(&wallet.paths, pool).await?;
         job.lock().await.show(JobStatus::Signing {
             wallet: wallet.name.clone(),
-            address: BchShareAddress::new(network.share_network(), key).encode(),
+            address: BchShareAddress::new(network.share_network(), address.key).encode(),
         });
         let asked = Asked {
-            key,
-            path,
-            address_index,
+            key: address.key,
+            path: address.path.to_string(),
+            address_index: address.index,
             sequence: ((unix_now() % 1_000_000_000) + 1) * 2,
             until: Instant::now() + SIGNING_WAIT,
         };
         self.send(&asked.request(line)).await?;
         Ok(asked)
+    }
+
+    /// The miner's login that the wallet's addresses make.
+    async fn login<P: Pool>(
+        &self,
+        network: BitcoinCashNetwork,
+        pool: &P,
+    ) -> Result<JobStatus, Stop> {
+        let addresses = addresses(&self.wallet()?.paths);
+        let receiving: Vec<KeyHash> = addresses
+            .iter()
+            .filter(|address| address.path == RECEIVE_PATH)
+            .map(|address| address.key)
+            .collect();
+        Ok(login::from_wallet(&keys_of(&addresses), &receiving, network, pool).await?)
     }
 
     /// The end of a request that waited in vain. A wallet that was known before
@@ -1059,43 +1152,45 @@ impl Connection {
     }
 }
 
-/// Find a derived address with share work in the last week. Returns its key
-/// hash, xpub path name and child index. Each xpub is the chain-level node
+/// An address of a wallet: its key, and where the wallet finds it.
+struct WalletAddress<'a> {
+    key: KeyHash,
+    path: &'a str,
+    index: u32,
+}
+
+/// The first addresses of each of `paths`. Each xpub is the chain-level node
 /// WizardConnect shares; children `0..ADDRESSES_PER_PATH` are the unhardened
 /// address indices, hashed as compressed public keys like `bch_htlc`.
-async fn find_share_address<P: Pool>(
-    paths: &[(String, Xpub)],
-    pool: &P,
-) -> Result<(KeyHash, String, u32), Stop> {
+fn addresses(paths: &[(String, Xpub)]) -> Vec<WalletAddress<'_>> {
     let secp = Secp256k1::verification_only();
-    let mut candidates: Vec<(KeyHash, &str, u32)> = Vec::new();
-    for (name, xpub) in paths {
+    let mut addresses = Vec::with_capacity(paths.len() * ADDRESSES_PER_PATH as usize);
+    for (path, xpub) in paths {
         for index in 0..ADDRESSES_PER_PATH {
-            let child = ChildNumber::from_normal_idx(index)
-                .map_err(|_| "Invalid child index".to_string())?;
-            let Ok(derived) = xpub.derive_pub(&secp, &[child]) else {
-                continue;
-            };
-            let key_hash = hash160::Hash::hash(&derived.public_key.serialize()).to_byte_array();
-            candidates.push((key_hash, name.as_str(), index));
+            if let Ok(derived) = xpub.derive_pub(&secp, &[ChildNumber::Normal { index }]) {
+                let key = hash160::Hash::hash(&derived.public_key.serialize()).to_byte_array();
+                addresses.push(WalletAddress { key, path, index });
+            }
         }
     }
-    let hashes: Vec<KeyHash> = candidates.iter().map(|(hash, ..)| *hash).collect();
-    let worths = pool
-        .worth(&hashes)
-        .await
-        .ok_or_else(|| "The out-of-band service has stopped.".to_string())?;
-    let best = candidates
-        .iter()
-        .zip(worths)
-        .filter(|(_, worth)| *worth > 0)
-        .max_by_key(|(_, worth)| *worth);
-    let Some((&(hash, path, index), _worth)) = best else {
-        return Err(Stop::unfit(
-            "No address with share work in the last week was found in this wallet. Check that the wallet is the one that owns your p2pool: share address, or use the copy/paste line below.",
-        ));
-    };
-    Ok((hash, path.to_string(), index))
+    addresses
+}
+
+fn keys_of(addresses: &[WalletAddress]) -> Vec<KeyHash> {
+    addresses.iter().map(|address| address.key).collect()
+}
+
+/// The address of `paths` with the most share work in the last week.
+async fn find_share_address<'a, P: Pool>(
+    paths: &'a [(String, Xpub)],
+    pool: &P,
+) -> Result<WalletAddress<'a>, Stop> {
+    let mut addresses = addresses(paths);
+    let place = pool
+        .most_worth(&keys_of(&addresses))
+        .await?
+        .ok_or_else(|| Stop::unfit(NO_SHARE_WORK))?;
+    Ok(addresses.swap_remove(place))
 }
 
 /// One WizardConnect protocol message in a NIP-59 gift wrap.
@@ -1247,6 +1342,7 @@ pub(crate) async fn status_page(
 #[cfg(test)]
 mod tests {
     use super::super::Outcome;
+    use super::super::login::assert_login;
     use super::*;
     use base64::prelude::BASE64_STANDARD;
     use bitcoin::bip32::{ChildNumber, Xpriv, Xpub};
@@ -1333,32 +1429,33 @@ mod tests {
     struct Fixture {
         pairing: Pairing,
         job: Arc<Mutex<Job>>,
-        line: String,
-        network: BitcoinCashNetwork,
-        until: u32,
+        errand: Errand,
         txid: Txid,
     }
 
     fn fixture() -> Fixture {
-        let network = BitcoinCashNetwork::Chipnet;
-        let until = 123_456u32;
         let txid = Txid::from_byte_array([0x22; 32]);
-        let line = voucher::text(network, bitcoin::BlockHash::all_zeros(), &txid, until);
+        let genesis = bitcoin::BlockHash::all_zeros();
+        let line = voucher::text(BitcoinCashNetwork::Chipnet, genesis, &txid, UNTIL);
         Fixture {
             pairing: Pairing::new(),
             job: pairing_job(),
-            line,
-            network,
-            until,
+            errand: Errand::Ticket {
+                line,
+                finish: voucher_finish(txid),
+            },
             txid,
         }
     }
 
-    fn voucher_finish(fixture: &Fixture) -> Finish {
+    /// The block that a visitor's line ends with.
+    const UNTIL: u32 = 123_456;
+
+    fn voucher_finish(id: Txid) -> Finish {
         Finish::Voucher {
-            id: fixture.txid,
-            until: fixture.until,
-            network: fixture.network,
+            id,
+            until: UNTIL,
+            network: BitcoinCashNetwork::Chipnet,
             raw: vec![vec![0xaa]],
         }
     }
@@ -1443,8 +1540,7 @@ mod tests {
         run_session(
             &fixture.job,
             fixture.pairing.clone(),
-            &fixture.line,
-            voucher_finish(fixture),
+            fixture.errand.clone(),
             pool,
             &relay_at(addr),
             keep,
@@ -1455,8 +1551,8 @@ mod tests {
         fixture.job.lock().await.status.clone()
     }
 
-    /// Read on until this node sends the wallet a message with `action`.
-    async fn wait_for(ws: &mut RelaySocket, wallet_keys: &Keys, action: &str) -> serde_json::Value {
+    /// The next message this node sends the wallet.
+    async fn next_message(ws: &mut RelaySocket, wallet_keys: &Keys) -> serde_json::Value {
         loop {
             let frame = ws.next().await.expect("frame").expect("ws");
             let WsMessage::Text(text) = frame else {
@@ -1468,9 +1564,16 @@ mod tests {
             }
             let event: Event = serde_json::from_value(message[2].clone()).unwrap();
             let gift = UnwrappedGift::from_gift_wrap(wallet_keys, &event).unwrap();
-            let payload: serde_json::Value = serde_json::from_str(&gift.rumor.content).unwrap();
-            if payload["action"] == action {
-                return payload;
+            return serde_json::from_str(&gift.rumor.content).unwrap();
+        }
+    }
+
+    /// Read on until this node sends the wallet a message with `action`.
+    async fn wait_for(ws: &mut RelaySocket, wallet_keys: &Keys, action: &str) -> serde_json::Value {
+        loop {
+            let message = next_message(ws, wallet_keys).await;
+            if message["action"] == action {
+                return message;
             }
         }
     }
@@ -1816,7 +1919,8 @@ mod tests {
             raw: vec![vec![0xaa]],
         };
         let relay_address = relay_at(addr);
-        run_session(&job, pairing, &line, finish, &pool, &relay_address, None).await;
+        let errand = Errand::Ticket { line, finish };
+        run_session(&job, pairing, errand, &pool, &relay_address, None).await;
         wallet.await.expect("wallet task");
         relay.abort();
         assert_eq!(sent(job.lock().await.status()), txid);
@@ -1938,7 +2042,8 @@ mod tests {
         assert!(sessions.keep(&saved).await);
         let relay_address = relay_at(addr);
         let keep = Some(&sessions);
-        run_session(&job, saved, &line, finish, &pool, &relay_address, keep).await;
+        let errand = Errand::Ticket { line, finish };
+        run_session(&job, saved, errand, &pool, &relay_address, keep).await;
         wallet.await.expect("wallet task");
         relay.abort();
         assert_eq!(sent(job.lock().await.status()), txid);
@@ -2121,7 +2226,7 @@ mod tests {
         let fixture = fixture();
         let other = format!("{} won the same-block draw", Txid::from_byte_array([7; 32]));
         let pool = RefusingPool(Refused::Held(other));
-        let status = apply_finish(voucher_finish(&fixture), SIGNATURE, &pool).await;
+        let status = apply_finish(voucher_finish(fixture.txid), SIGNATURE, &pool).await;
         let Ok(JobStatus::Told(Outcome::Refused(refused))) = status else {
             panic!("{status:?}");
         };
@@ -2137,7 +2242,7 @@ mod tests {
             reason: "the tip moved".to_string(),
             kept: true,
         });
-        let status = apply_finish(voucher_finish(&fixture), SIGNATURE, &pool).await;
+        let status = apply_finish(voucher_finish(fixture.txid), SIGNATURE, &pool).await;
         let Ok(JobStatus::Told(Outcome::Waits { id, reason })) = status else {
             panic!("{status:?}");
         };
@@ -2199,6 +2304,50 @@ mod tests {
         )
         .await;
         assert!(failure(status).contains("does not offer WizardConnect message signing"));
+    }
+
+    /// A miner needs a wallet that shows its addresses, not one that signs. It
+    /// is asked for nothing else and let go.
+    #[tokio::test]
+    async fn a_wallet_that_signs_no_messages_fills_in_a_login() {
+        let mut fixture = fixture();
+        fixture.errand = Errand::Login(BitcoinCashNetwork::Chipnet);
+        let receive = branch_xpub(bitcoin::NetworkKind::Test, [0x56; 32], 0);
+        let change = branch_xpub(bitcoin::NetworkKind::Test, [0x56; 32], 1);
+        let paths = [
+            ("change".to_string(), change.parse().unwrap()),
+            ("receive".to_string(), receive.parse().unwrap()),
+        ];
+        let keys = keys_of(&addresses(&paths));
+        let (first_for_change, first_for_payments) = (keys[0], keys[100]);
+        let pool = fake_pool(Some(first_for_change), fixture.txid);
+        let status = run_against_wallet(
+            &fixture,
+            &pool,
+            None,
+            Keys::generate(),
+            |mut ws, wallet_keys, dapp_public, secret| async move {
+                let ready = wallet_ready(
+                    &wallet_keys,
+                    Some(&secret),
+                    serde_json::json!([PROTOCOL]),
+                    serde_json::json!([
+                        {"name": "change", "xpub": change},
+                        {"name": "receive", "xpub": receive},
+                    ]),
+                    serde_json::json!({}),
+                );
+                send_gift(&mut ws, &wallet_keys, dapp_public, &ready)
+                    .await
+                    .unwrap();
+                wait_for(&mut ws, &wallet_keys, "dapp_ready").await;
+                let next = next_message(&mut ws, &wallet_keys).await;
+                assert_eq!(next["action"], "disconnect");
+            },
+        )
+        .await;
+        //* The key that has shares keeps them.
+        assert_login(&status, first_for_change, first_for_payments);
     }
 
     #[tokio::test]
@@ -2468,8 +2617,7 @@ mod tests {
         run_session(
             &fixture.job,
             fixture.pairing.clone(),
-            &fixture.line,
-            voucher_finish(&fixture),
+            fixture.errand.clone(),
             &pool,
             &relay_at(addr),
             None,

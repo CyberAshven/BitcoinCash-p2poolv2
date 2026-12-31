@@ -164,6 +164,13 @@ impl Sessions {
         *self.paired.lock().await = None;
     }
 
+    /// Keep a wallet that an operator connected for a ticket.
+    #[cfg(test)]
+    pub(crate) async fn keep_for_test(&self) {
+        let wallet = Keys::generate().public_key().to_hex();
+        self.save(SavedSession::new(wallet, Vec::new())).await;
+    }
+
     async fn cursor(&self) -> Option<u64> {
         *self.cursor.lock().await
     }
