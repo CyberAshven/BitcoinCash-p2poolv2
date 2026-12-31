@@ -45,6 +45,9 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, error, info, warn};
 
+mod refresh;
+use refresh::Refresh;
+
 /// Session-level context for building notify messages.
 ///
 /// Groups parameters that remain constant across the notifier loop.
@@ -641,6 +644,10 @@ fn publish_prepared_notify_checked(
 /// connections close on that withdrawal, rather than leaving miners hashing a
 /// stale previousblockhash. The worker stays available for the next template or
 /// a rebuild of the latest template, and recovery always clears previous jobs.
+///
+/// A template that only brings new transactions waits for the next job, or for
+/// `REFRESH_INTERVAL` after the last one (`Refresh`).
+///
 /// Returns when the command channel or all template receivers have closed.
 ///
 /// On Bitcoin Cash `share_transaction_pool` supplies the share transactions
@@ -698,8 +705,24 @@ pub async fn start_notify(
 
     let mut latest_template: Option<Arc<BlockTemplate>> = None;
     let mut work_available = false;
+    let mut refresh = Refresh::default();
 
-    while let Some(cmd) = notifier_rx.recv().await {
+    loop {
+        let cmd = tokio::select! {
+            cmd = notifier_rx.recv() => match cmd {
+                Some(cmd) => cmd,
+                None => return,
+            },
+            () = refresh.due() => match &latest_template {
+                Some(template) => NotifyCmd::SendToAll {
+                    template: Arc::clone(template),
+                },
+                None => {
+                    refresh.withdrawn();
+                    continue;
+                }
+            },
+        };
         match cmd {
             NotifyCmd::SendToAll { template } => {
                 // New bits on the same parent, as a test network's
@@ -709,7 +732,19 @@ pub async fn start_notify(
                     || latest_template.as_ref().unwrap().previousblockhash
                         != template.previousblockhash
                     || latest_template.as_ref().unwrap().bits != template.bits;
+                let only_transactions = latest_template
+                    .as_ref()
+                    .is_some_and(|latest| latest.only_transactions_changed(&template));
                 latest_template = Some(Arc::clone(&template));
+                // After a deep split this publish withdraws the work instead.
+                if !clean_jobs
+                    && only_transactions
+                    && !trusted_share::is_deep_split_stopped()
+                    && refresh.holds(template.coinbasevalue)
+                {
+                    debug!("Only new transactions: they go out with the next job");
+                    continue;
+                }
 
                 match publish_prepared_notify(
                     &template,
@@ -717,7 +752,10 @@ pub async fn start_notify(
                     &mut notify_context,
                     &template_tx,
                 ) {
-                    Ok(published) => work_available = published,
+                    Ok(published) => {
+                        work_available = published;
+                        refresh.given(template.coinbasevalue);
+                    }
                     Err(error) => {
                         error!("Failed to publish notify, shutting down: {error}");
                         return;
@@ -732,7 +770,10 @@ pub async fn start_notify(
                 );
                 latest_template = Some(Arc::clone(&template));
                 match publish_prepared_notify(&template, true, &mut notify_context, &template_tx) {
-                    Ok(published) => work_available = published,
+                    Ok(published) => {
+                        work_available = published;
+                        refresh.given(template.coinbasevalue);
+                    }
                     Err(error) => {
                         error!("Failed to publish notify, shutting down: {error}");
                         return;
@@ -744,7 +785,10 @@ pub async fn start_notify(
                     debug!("NewNotify: sending notify with latest template");
                     match publish_prepared_notify(template, true, &mut notify_context, &template_tx)
                     {
-                        Ok(published) => work_available = published,
+                        Ok(published) => {
+                            work_available = published;
+                            refresh.given(template.coinbasevalue);
+                        }
                         Err(error) => {
                             error!("Failed to publish new notify, shutting down: {error}");
                             return;
@@ -757,6 +801,7 @@ pub async fn start_notify(
             NotifyCmd::Withdraw => {
                 let deep_split_stopped = trusted_share::is_deep_split_stopped();
                 let had_template = latest_template.take().is_some();
+                refresh.withdrawn();
                 if deep_split_stopped && (work_available || had_template) {
                     warn!(
                         "Withdrawing mining work: paused after a deep share-chain split; set [network] trusted_share and restart"
@@ -790,6 +835,7 @@ pub async fn start_notify(
 
 #[cfg(test)]
 mod tests {
+    use super::refresh::REFRESH_INTERVAL;
     use super::*;
     use crate::accounting::OutputPair;
     use crate::accounting::payout::payout_distribution::MockPayoutDistribution;
@@ -1471,6 +1517,7 @@ mod tests {
         assert_eq!(notify.params.nbits, "1d00ffff");
         assert!(notify.params.clean_jobs);
 
+        limit.coinbasevalue += limit.coinbasevalue / 100;
         notify_tx
             .send(NotifyCmd::SendToAll {
                 template: Arc::new(limit),
@@ -1487,6 +1534,125 @@ mod tests {
         )
         .unwrap();
         assert!(!notify.params.clean_jobs);
+        drop(notify_tx);
+        task_handle.await.unwrap();
+    }
+
+    /// A device can lose a second to every new job. New transactions alone
+    /// wait for the interval or for the job on the next share, whichever is
+    /// first. A new block never waits.
+    #[tokio::test(start_paused = true)]
+    async fn new_transactions_wait_for_the_interval_or_the_next_share() {
+        /// The parent and the value of the next work within `wait`, `None`
+        /// when none came.
+        async fn next_work(
+            template_rx: &mut watch::Receiver<Option<Arc<PreparedNotifyParams>>>,
+            wait: std::time::Duration,
+        ) -> Option<(String, u64)> {
+            tokio::time::timeout(wait, template_rx.changed())
+                .await
+                .ok()?
+                .unwrap();
+            let prepared = template_rx.borrow_and_update().clone().unwrap();
+            let template = prepared.template();
+            Some((template.previousblockhash.clone(), template.coinbasevalue))
+        }
+        let (template_tx, mut template_rx) = watch::channel(None);
+        let (notify_tx, notify_rx) = mpsc::channel(10);
+        let mut chain_store_handle = ChainStoreHandle::default();
+        let genesis = genesis_for_tests();
+        let genesis_hash = genesis.block_hash();
+        let genesis_header = genesis.header.clone();
+        chain_store_handle
+            .expect_get_mining_base_and_uncles()
+            .returning(move || Ok((genesis_hash, vec![])));
+        chain_store_handle.expect_get_asert_parent().returning(|_| {
+            let header = genesis_for_tests().header;
+            Ok(AsertParent::from_header(&header, 0, header.time))
+        });
+        chain_store_handle
+            .expect_get_share_header()
+            .returning(|_| Ok(genesis_for_tests().header));
+        chain_store_handle
+            .expect_chain_difficulty_for_prev()
+            .returning(|_| None);
+        chain_store_handle
+            .expect_get_confirmed_headers_in_range()
+            .returning(|_, _| Ok(vec![]));
+        let pool_difficulty =
+            pool_difficulty::PoolDifficulty::new(genesis_header.bits, genesis_header.time, 0);
+        let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+        config.chain = crate::config::Chain::BitcoinCash;
+        config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+        let address = PayoutAddress::from(Address::p2pkh(
+            bitcoin::PubkeyHash::from_byte_array([0x22; 20]),
+            Network::Regtest,
+        ));
+        let mut payout = MockPayoutDistribution::default();
+        payout.expect_pplns_weights().returning(|| None);
+        payout.expect_pays_paying_share_alone().returning(|| false);
+        payout
+            .expect_get_output_distribution()
+            .returning(move |_, _, _, amount, _| {
+                Ok(CoinbasePayouts::direct(vec![OutputPair {
+                    address: address.clone(),
+                    amount,
+                }]))
+            });
+        let task_handle = tokio::spawn(async move {
+            start_notify(
+                notify_rx,
+                template_tx,
+                chain_store_handle,
+                &config,
+                NodeCoinbaseTag::new("", "", test_share_chain_id()),
+                Box::new(payout),
+                pool_difficulty,
+                PoolTransactionCache::new(),
+                None,
+                None,
+                start_tracker_actor(),
+            )
+            .await;
+        });
+        let second = std::time::Duration::from_secs(1);
+        let mut template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+        ))
+        .unwrap();
+        let send = |template: &BlockTemplate| NotifyCmd::SendToAll {
+            template: Arc::new(template.clone()),
+        };
+        notify_tx.send(send(&template)).await.unwrap();
+        assert!(next_work(&mut template_rx, second).await.is_some());
+
+        // New transactions go out when the interval is over, not before.
+        template.coinbasevalue += 1;
+        notify_tx.send(send(&template)).await.unwrap();
+        let early = next_work(&mut template_rx, REFRESH_INTERVAL - second).await;
+        assert_eq!(early, None);
+        let (_, value) = next_work(&mut template_rx, second * 2).await.unwrap();
+        assert_eq!(value, template.coinbasevalue);
+
+        // The job on a new share takes them along, and none follows for them.
+        template.coinbasevalue += 1;
+        notify_tx.send(send(&template)).await.unwrap();
+        notify_tx.send(NotifyCmd::NewNotify).await.unwrap();
+        let (_, value) = next_work(&mut template_rx, second).await.unwrap();
+        assert_eq!(value, template.coinbasevalue);
+        let later = next_work(&mut template_rx, REFRESH_INTERVAL * 3).await;
+        assert_eq!(later, None);
+
+        // Once the interval is over they need not wait, and a new block right
+        // after them does not either.
+        template.coinbasevalue += 1;
+        notify_tx.send(send(&template)).await.unwrap();
+        assert!(next_work(&mut template_rx, second).await.is_some());
+        template.previousblockhash = "11".repeat(32);
+        notify_tx.send(send(&template)).await.unwrap();
+        let (parent, _) = next_work(&mut template_rx, second).await.unwrap();
+        assert_eq!(parent, template.previousblockhash);
+
         drop(notify_tx);
         task_handle.await.unwrap();
     }

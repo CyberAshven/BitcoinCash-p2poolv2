@@ -377,6 +377,10 @@ node holds no transactions and the service is off.
   the fee the transaction pays and the least the pool takes it for, by a note
   and in an envelope: the minimum of this node, or the default one where that
   is higher.
+- After a new block the miners first get work without the held transactions,
+  because the node has to check those against it. They follow with the job on
+  the next share, some ten seconds later, or at once when they add 1% to what
+  the block pays ([Stratum](../stratum.md)).
 - A reorg that undoes a block that mined a held transaction holds it again at
   once, for blocks BCHN has not finalized: 6,000 ticks deep (10 ten-minute or
   100 one-minute blocks, `-maxreorgticks`) and known for two hours

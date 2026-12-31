@@ -34,7 +34,7 @@ Earlier rules: [Rule history](../sharechain/rule-history.md).
   node rebuilds the payouts to validate a share anyway. The node relays a
   share this way once its outputs take 50,000 bytes or more.
 - **For miners the coinbase stays a per-job cost.** A Stratum V1 job carries
-  it in hex about every 4.6 seconds: 124 kbit/s per miner at 1,000 payees. A
+  it in hex about every 8.6 seconds: 67 kbit/s per miner at 1,000 payees. A
   Stratum V2 extended job cannot carry more than 1,922 payees, and stock
   firmware is reported to take 12 to 461. Only Stratum V2 standard channels
   carry no coinbase.
@@ -323,18 +323,18 @@ Pareto 1.16 (`--node-hashrate pareto:1.16`) 2.48%.
 ### Stratum jobs
 
 Every miner gets a new job for each new share-chain tip (the payouts
-change), each template poll and each BCH block: about one job every 4.6
-seconds (5). A Stratum V1 job carries the coinbase twice over (hex), a V2
+change) and each BCH block: about one job every 8.6 seconds (9.8). New
+transactions come with these jobs. A Stratum V1 job carries the coinbase twice over (hex), a V2
 extended job once (binary), a V2 standard job only a merkle root:
 
 | Coinbase | V1 job | V1 per miner | V2 extended per miner | V2 standard per miner |
 |---|---:|---:|---:|---:|
-| 3,051 bytes (tokens) | 7,416 bytes | 12.9 kbit/s | 6.4 kbit/s | 0.19 kbit/s |
-| 28,747 bytes (836 payees) | 60,248 bytes | 104 kbit/s | 52 kbit/s | 0.19 kbit/s |
-| 204,663 bytes (6,010 payees) | 421,720 bytes | 731 kbit/s | 365 kbit/s (does not fit its fields) | 0.19 kbit/s |
+| 3,051 bytes (tokens) | 7,416 bytes | 6.9 kbit/s | 3.4 kbit/s | 0.10 kbit/s |
+| 28,747 bytes (836 payees) | 60,248 bytes | 56 kbit/s | 28 kbit/s | 0.10 kbit/s |
+| 204,663 bytes (6,010 payees) | 421,720 bytes | 394 kbit/s | 197 kbit/s (does not fit its fields) | 0.10 kbit/s |
 
-A node serving 10,000 V1 miners needs 129 Mbit/s for their jobs with the
-3 KB coinbase, and 7.3 Gbit/s at 6,010 payees. For a pool of many small
+A node serving 10,000 V1 miners needs 69 Mbit/s for their jobs with the
+3 KB coinbase, and 3.9 Gbit/s at 6,010 payees. For a pool of many small
 miners this, not the share chain, is the largest load a node carries, and
 no change to how shares travel reduces it.
 

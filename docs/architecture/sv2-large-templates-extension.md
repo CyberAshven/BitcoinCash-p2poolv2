@@ -378,6 +378,12 @@ one comes with it, and arrive before the next `NewTemplate`:
   on a connection without `0x4C54`, goes to the node over RPC instead. So does
   a block with [out-of-band transactions](../out-of-band/design.md#template-sources),
   which the provider does not know.
+- A provider has to keep a template after it sent a newer one. New transactions
+  wait up to a minute for the miners' next job
+  ([Stratum](../stratum.md)), so with a template every 30 seconds a job can be
+  about 90 seconds old. `SubmitSolution` has no reply: a block on a template
+  the provider has forgotten is lost without a word. Keep all templates on the
+  current block, or at least those of the last two minutes.
 - The coinbase output bytes the node asks the provider to keep free in
   `CoinbaseOutputConstraints` stay the core 65,535: a one-minute chipnet
   block can be smaller than a coinbase at the transaction limit, and a

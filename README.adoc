@@ -221,13 +221,13 @@ MSRV 1.89, Rust 2024 edition.
 
 . Install Rust from link:https://rustup.rs/[rustup] and
   link:https://github.com/casey/just?tab=readme-ov-file#installation[just].
-. Install the native build dependencies (RocksDB, OpenSSL, ZeroMQ), the
+. Install the native build dependencies (RocksDB, OpenSSL), the
   same list `docker/p2poolv2/Dockerfile` installs. On Debian or Ubuntu:
 +
 [,shell]
 ----
 sudo apt-get install build-essential clang cmake git pkg-config libssl-dev \
-  libzmq3-dev zlib1g-dev libsnappy-dev libzstd-dev libbz2-dev liblz4-dev
+  zlib1g-dev libsnappy-dev libzstd-dev libbz2-dev liblz4-dev
 ----
 . `git clone https://github.com/CyberAshven/BitcoinCash-p2poolv2.git`
 . `just build-release`

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use tracing::error;
+use crate::utils::zmq_feed::follow;
 
 const BLOCK_HASH_SIZE: usize = 32;
 
@@ -36,44 +36,14 @@ pub struct ZmqListener;
 
 impl ZmqListenerTrait for ZmqListener {
     fn start(&self, address: &str) -> Result<tokio::sync::mpsc::Receiver<()>, ZmqError> {
-        let context = zmq::Context::new();
-        let socket = context.socket(zmq::SUB).map_err(|e| ZmqError {
-            message: format!("Failed to create ZMQ socket: {e:?}"),
-        })?;
-        socket
-            .set_subscribe(ZMQ_PUB_BLOCKHASH.as_bytes())
-            .map_err(|e| ZmqError {
-                message: format!("Failed to set ZMQ subscription: {e}"),
-            })?;
-        socket.connect(address).map_err(|e| ZmqError {
-            message: format!("Failed to connect ZMQ socket: {e}"),
-        })?;
-
         let (tx, rx) = tokio::sync::mpsc::channel::<()>(ZMQ_CHANNEL_SIZE);
-        std::thread::spawn(move || {
-            // Create a dedicated runtime for this thread
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("Failed to create Tokio runtime in ZMQ listener thread");
-
-            loop {
-                match socket.recv_multipart(0) {
-                    Ok(parts) => {
-                        if parts.len() != 3 || parts[1].len() != BLOCK_HASH_SIZE {
-                            continue; // Skip empty messages
-                        }
-                        if let Err(e) = rt.block_on(tx.send(())) {
-                            error!("Failed to send ZMQ message: {}", e);
-                            break; // Exit if the channel is closed
-                        }
-                    }
-                    Err(e) => {
-                        error!("Failed to receive ZMQ message: {}", e);
-                    }
-                }
-            }
-        });
+        follow(address, ZMQ_PUB_BLOCKHASH, move |hash| {
+            // Ends with the receiver, and skips what is no block hash.
+            hash.len() != BLOCK_HASH_SIZE || tx.blocking_send(()).is_ok()
+        })
+        .map_err(|error| ZmqError {
+            message: format!("Failed to connect ZMQ socket: {error}"),
+        })?;
         Ok(rx)
     }
 }
@@ -81,10 +51,9 @@ impl ZmqListenerTrait for ZmqListener {
 #[cfg(test)]
 mod zmq_tests {
     use super::*;
-    use std::thread;
+    use crate::utils::zmq_feed::test_node::{TestNode, message};
+    use std::io::Write;
     use std::time::Duration;
-    use tokio::runtime::Runtime;
-    use zmq;
 
     #[test]
     fn test_zmq_error_display() {
@@ -94,66 +63,24 @@ mod zmq_tests {
         assert_eq!(format!("{err}"), "ZMQ Error: test error");
     }
 
-    #[test_log::test]
-    fn test_start_should_receive_message_when_zmq_socket_receieves_a_message() {
-        let rt = Runtime::new().unwrap();
-        let address = "tcp://127.0.0.1:28333";
-        let topic = ZMQ_PUB_BLOCKHASH;
-
-        // Use a latch to ensure the publisher is ready
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-
-        let publisher_thread = thread::spawn(move || {
-            let ctx = zmq::Context::new();
-            let publisher = ctx.socket(zmq::PUB).unwrap();
-            publisher.bind(address).unwrap();
-
-            // Signal that we're ready
-            ready_tx.send(()).unwrap();
-
-            // Give the subscriber time to connect
-            thread::sleep(Duration::from_millis(300));
-
-            // Send a multipart message compatible with recv_multipart
-            let hash = [
-                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
-                0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c,
-                0x1d, 0x1e, 0x1f, 0x20,
-            ];
-            let seq = [0x01, 0x02, 0x03, 0x04];
-
-            // Send the multipart message
-            publisher
-                .send_multipart([topic.as_bytes(), &hash[..], &seq[..]], 0)
+    #[tokio::test]
+    async fn test_start_should_receive_message_when_zmq_socket_receieves_a_message() {
+        let node = TestNode::start();
+        let mut blocks = ZmqListener.start(&node.address()).unwrap();
+        let mut subscriber = node.subscriber(ZMQ_PUB_BLOCKHASH);
+        // Only the second one is as long as a block hash.
+        for length in [BLOCK_HASH_SIZE - 1, BLOCK_HASH_SIZE, BLOCK_HASH_SIZE + 1] {
+            let body = vec![7; length];
+            subscriber
+                .write_all(&message(ZMQ_PUB_BLOCKHASH, &body))
                 .unwrap();
-
-            // Keep the socket alive for a bit
-            thread::sleep(Duration::from_millis(100));
-        });
-
-        // Wait for publisher to be ready
-        ready_rx.recv().unwrap();
-
-        let mut received = false;
-
-        rt.block_on(async {
-            let mut rx = ZmqListener
-                .start(address)
-                .expect("Should create zmq listener");
-
-            // Wait for the publisher to send the message with longer timeout
-            match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
-                Ok(Some(_)) => {
-                    received = true;
-                }
-                Ok(None) => panic!("Channel closed without receiving message"),
-                Err(_) => panic!("Timeout waiting for ZMQ message"),
-            }
-        });
-        publisher_thread.join().unwrap();
-
-        assert!(received, "Message should have been received");
-        rt.shutdown_background();
+        }
+        drop(subscriber);
+        let block = tokio::time::timeout(Duration::from_secs(5), blocks.recv()).await;
+        assert_eq!(block, Ok(Some(())));
+        // The listener is back once it has read everything.
+        node.subscriber(ZMQ_PUB_BLOCKHASH);
+        assert!(blocks.try_recv().is_err());
     }
 
     #[test]

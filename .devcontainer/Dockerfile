@@ -11,7 +11,6 @@ RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
     lldb \
     lld \
     librocksdb-dev \
-    libzmq3-dev \
     libpq-dev \
     && apt-get clean -y \
     && rm -rf /var/lib/apt/lists/*
