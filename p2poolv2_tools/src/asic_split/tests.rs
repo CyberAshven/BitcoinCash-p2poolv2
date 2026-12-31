@@ -294,31 +294,6 @@ fn a_job_is_written_as_stratum_v1_has_it() {
     assert_eq!(parameters[8], true);
 }
 
-#[test]
-fn the_first_job_drops_what_the_device_had() {
-    let mut device = Device::new(ANY_HASH);
-
-    assert_eq!(device.notify(0, current_job(1))["params"][8], json!(true));
-}
-
-#[test]
-fn another_miners_job_on_the_same_block_keeps_the_work_in_flight() {
-    let mut device = Device::new(ANY_HASH);
-    device.notify(0, current_job(1));
-
-    assert_eq!(device.notify(1, current_job(2))["params"][8], json!(false));
-}
-
-#[test]
-fn a_job_on_a_new_block_drops_the_work_in_flight() {
-    let mut device = Device::new(ANY_HASH);
-    device.notify(0, current_job(1));
-    let mut job = current_job(1);
-    job.work.prev_hash = [0x55; 32];
-
-    assert_eq!(device.notify(0, job)["params"][8], json!(true));
-}
-
 /// A miner's job given out twice is new work the second time.
 #[test]
 fn the_same_job_has_another_coinbase_in_its_next_turn() {

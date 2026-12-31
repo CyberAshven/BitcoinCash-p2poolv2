@@ -1163,9 +1163,8 @@ genesis re-pin.
 
 ### Fixed
 
-- `cargo asic-split` tells the ASIC to drop its work only at a new block, no
-  longer at every turn. An ASIC that needs a second to start anew found
-  nothing in turns of half a second.
+- `cargo asic-split` gives each miner a turn of three seconds by default
+  instead of half a second, in which an Avalon Nano 3S found nothing.
 - A node restarted in the middle of its first share-chain sync now finishes it.
   With more than 512 shares stored but not yet validated, it confirmed 512 of
   them after every start and then hardly any, and its log filled with

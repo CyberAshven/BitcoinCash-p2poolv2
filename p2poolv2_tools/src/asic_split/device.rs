@@ -5,13 +5,10 @@
 //! The ASIC's side: one Stratum V1 device, and the jobs it was given.
 //!
 //! A device subscribes, authorizes under any name, and then gets the jobs of
-//! the miners as `mining.notify`. Only a new block sets `clean_jobs`: an ASIC
-//! that has to drop its work needs a second or more to find anything again,
-//! so with every turn doing that it finds little or nothing. What it finds
-//! late for the miner before still counts for that miner. The coinbase half
-//! it gets already holds the channel's extranonce prefix and the number of the
-//! turn, so a miner whose job is given out twice gets new work the second
-//! time.
+//! the miners as `mining.notify`, each with `clean_jobs` set, so that it
+//! drops the job of the miner before. The coinbase half it gets already holds
+//! the channel's extranonce prefix and the number of the turn, so a miner
+//! whose job is given out twice gets new work the second time.
 
 use super::channel::{CurrentJob, EXTRANONCE_SIZE, Solution};
 use bitcoin::hex::{DisplayHex, FromHex};
@@ -160,10 +157,6 @@ impl Device {
     /// `mining.notify` to send.
     pub(crate) fn notify(&mut self, miner: usize, job: CurrentJob) -> Value {
         self.turns = self.turns.wrapping_add(1);
-        let new_block = self
-            .jobs
-            .back()
-            .is_none_or(|given| given.job.work.prev_hash != job.work.prev_hash);
         let coinbase = &job.work.merkle_root;
         let mut before_extranonce = coinbase.before_extranonce.clone();
         before_extranonce.extend_from_slice(&turn_bytes(self.turns));
@@ -184,7 +177,7 @@ impl Device {
                 format!("{:08x}", job.work.version),
                 format!("{:08x}", job.work.nbits),
                 format!("{:08x}", job.ntime()),
-                new_block
+                true
             ]
         });
         if self.jobs.len() == KEPT_JOBS {
