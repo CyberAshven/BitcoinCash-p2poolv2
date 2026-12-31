@@ -55,7 +55,7 @@ use p2poolv2_lib::stratum::work::prepared_notify::PreparedNotifyParams;
 use p2poolv2_lib::stratum::work::template_trigger::merge_template_triggers;
 use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
 use p2poolv2_lib::stratum::zmq_listener::{ZmqListener, ZmqListenerTrait};
-use signal::{ShutdownReason, setup_signal_handler};
+use signal::{ShutdownReason, setup_signal_handler, unless_stopped};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -174,11 +174,7 @@ impl NodeRunner {
             stop_all(early_reason).await;
             trace!("Waiting signal handlers");
             self.sig_handle.await.unwrap();
-            return if early_reason == ShutdownReason::Signal {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            };
+            return early_reason.exit_code();
         }
 
         let shutdown_reason = tokio::select! {
@@ -194,11 +190,7 @@ impl NodeRunner {
         trace!("Waiting signal handlers");
         self.sig_handle.await.unwrap();
 
-        if shutdown_reason == ShutdownReason::Signal {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        }
+        shutdown_reason.exit_code()
     }
 }
 
@@ -224,7 +216,27 @@ async fn stop_electrum_server(electrum_task: JoinHandle<()>) {
 /// The caller can wire extra producers (e.g. a sim emitter) into
 /// `NodeHandles::emissions_tx` and `NodeHandles::template_rx` before
 /// calling `NodeRunner::run()`.
+///
+/// A node that is asked to stop before it has started ends at the next wait of
+/// its start, with the exit code for that stop. Such a wait can be long: hours
+/// until the Bitcoin node has synced, half a minute for a question which that
+/// node leaves open, minutes for the headers a new store learns from it. Work
+/// without a wait, such as opening the store, is done first.
 pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), ExitCode> {
+    let exit_sender = watch::Sender::new(ShutdownReason::None);
+    let exit_receiver = exit_sender.subscribe();
+    let sig_handle = setup_signal_handler(exit_sender.clone());
+    unless_stopped(exit_receiver, start_node(config, exit_sender, sig_handle)).await
+}
+
+/// The start of [`build_node`]. A stop drops it wherever it waits, so no step
+/// may need a later one to leave the store whole. The store writer still
+/// writes what it was sent.
+async fn start_node(
+    config: Config,
+    exit_sender: watch::Sender<ShutdownReason>,
+    sig_handle: JoinHandle<()>,
+) -> Result<(NodeHandles, NodeRunner), ExitCode> {
     // A bad [stratum] setting, such as a pool signature outside the coinbase
     // name rules, stops the start here with its reason, before the store
     // opens or the node is asked anything.
@@ -251,8 +263,6 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
             "[stratum] {RETIRED_SV2_BACKWARD_COMPATIBLE_KEY} is ignored: it is no longer a setting. A Bitcoin Cash node always requires the large templates extension (0x4C54) of its Job Declaration and work-selection Mining clients and of its Template Provider, and logs a warning naming each one it refuses. Remove {RETIRED_SV2_BACKWARD_COMPATIBLE_KEY} from the config."
         );
     }
-    let exit_sender = watch::Sender::new(ShutdownReason::None);
-    let sig_handle = setup_signal_handler(exit_sender.clone());
 
     let genesis = p2poolv2_lib::shares::bch_genesis::genesis_for_stratum(&config.stratum)
         .expect("share genesis data is fixed");
@@ -345,23 +355,11 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         return Err(ExitCode::FAILURE);
     }
 
-    if let Err(error) = preflight::wait_for_bitcoin_node_synced(
-        &config.bitcoinrpc,
-        preflight::SYNC_POLL,
-        exit_sender.subscribe(),
-    )
-    .await
+    if let Err(error) =
+        preflight::wait_for_bitcoin_node_synced(&config.bitcoinrpc, preflight::SYNC_POLL).await
     {
-        match error {
-            preflight::PreflightError::ShutdownRequested => {
-                info!("Shutdown requested while waiting for Bitcoin node to sync, exiting.");
-                return Err(ExitCode::SUCCESS);
-            }
-            _ => {
-                error!("Failed to verify Bitcoin node is ready: {error}");
-                return Err(ExitCode::FAILURE);
-            }
-        }
+        error!("Failed to verify Bitcoin node is ready: {error}");
+        return Err(ExitCode::FAILURE);
     }
 
     if let Some(network) = bitcoin_cash_network
@@ -878,17 +876,23 @@ fn bch_share_network(network: BitcoinCashNetwork) -> BchShareNetwork {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use p2poolv2_lib::config::example_donation_cashaddr;
     use p2poolv2_lib::shares::bch_genesis::genesis_for_stratum;
-    use p2poolv2_lib::test_utils::{TestShareBlockBuilder, confirm_test_block};
+    use p2poolv2_lib::test_utils::{TestLog, TestShareBlockBuilder, confirm_test_block};
     use tempfile::tempdir;
+    #[cfg(unix)]
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
 
     #[tokio::test]
     async fn build_node_refuses_to_start_when_store_disagrees_with_trusted_share() {
         let store_dir = tempdir().unwrap();
         let store_path = store_dir.path().to_str().unwrap().to_string();
+        let regtest_address = example_donation_cashaddr(BitcoinCashNetwork::Regtest);
         let mut config = Config::load("../config.sample.toml").unwrap();
         config.stratum.chain = Chain::BitcoinCash;
         config.stratum.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+        config.stratum.bootstrap_address = regtest_address.to_string();
+        config.stratum.donation_address = Some(regtest_address.to_string());
         config.store.path = store_path.clone();
         let config = config.with_bitcoin_cash_network_derived();
 
@@ -925,7 +929,41 @@ mod tests {
 
         let mut mismatch_config = config;
         mismatch_config.network.trusted_share = Some(format!("1:{other_hash}"));
+        let (log, _guard) = TestLog::capture();
         let result = build_node(mismatch_config).await;
         assert!(matches!(result, Err(ExitCode::FAILURE)));
+        let reason = format!(
+            "Refusing to start: Store confirmed share at height 1 is {}, expected trusted share {other_hash}",
+            share_1.block_hash()
+        );
+        assert!(log.text().contains(&reason), "{}", log.text());
+    }
+
+    /// The Bitcoin node takes the first question and does not answer. The
+    /// signal comes then, long before the client gives the question up.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_signal_ends_a_start_that_waits_for_the_bitcoin_node() {
+        let store_dir = tempdir().unwrap();
+        let bitcoin_node = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(|_: &Request| {
+                std::process::Command::new("kill")
+                    .arg(std::process::id().to_string())
+                    .status()
+                    .unwrap();
+                ResponseTemplate::new(200).set_delay(Duration::from_secs(60))
+            })
+            .mount(&bitcoin_node)
+            .await;
+        let mut config = Config::load("../config.sample.toml").unwrap();
+        config.store.path = store_dir.path().to_str().unwrap().to_string();
+        config.bitcoinrpc.url = bitcoin_node.uri();
+
+        let built = tokio::time::timeout(Duration::from_secs(20), build_node(config))
+            .await
+            .unwrap();
+
+        assert_eq!(built.err(), Some(ExitCode::SUCCESS));
     }
 }

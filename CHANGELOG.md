@@ -1590,8 +1590,19 @@ genesis re-pin.
 - A node that waits for its Bitcoin node to sync goes on waiting while that
   node restarts. An error in that time used to end it, and one started by hand
   stayed down. A refused login still ends it, and so does any error of the
-  first question. Asked to stop, it stops at once, also while that node leaves
-  a question open, which used to take up to half a minute.
+  first question.
+- A node that is asked to stop while it starts no longer waits for its Bitcoin
+  node first. A stop that came while the share store opened was lost: the node
+  waited on for a Bitcoin node that was still syncing, and only killing it
+  helped. While the Bitcoin node left a question open, a stop could take half a
+  minute and end with exit code 1, and during the first walk of that node's
+  headers it could take five minutes.
+- While a new node learned its Bitcoin node's headers, blocks could stay out of
+  its index of the best chain for good: when the first block template arrived
+  before the first round of that learning, or when it stopped more than once.
+  The node could then send a peer an old share on an orphaned block without the
+  headers that place it. The first round after a start now checks the last 58
+  days of the index and closes such a gap.
 - A read-only store open (`p2poolv2_cli --db-path`, `verify_chain`) opens
   every column family with its own options. It had reopened them with
   default options, without the merge operators of the height, child, txid
@@ -1707,7 +1718,7 @@ genesis re-pin.
 - The node raises its limit of open files to 65,536 when it starts, or as far
   as the system lets it, and logs the number. A shell and a plain `docker run`
   start it with 1,024, which allowed at most 921 miners. Such a node now takes
-  up to 58,982; set `max_connections` if its memory allows fewer.
+  up to 58,982; set `max_connections` in `[stratum]` if its memory allows fewer.
 - On a public node (`public_dashboard`) with no login configured, the node's
   own routes answered everyone: `/metrics`, `/blocked_ips`, with which a
   stranger could cut off its peers, `/jd_prepare` and `/share_transaction`.

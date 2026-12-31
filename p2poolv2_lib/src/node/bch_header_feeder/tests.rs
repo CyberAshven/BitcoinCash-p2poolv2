@@ -158,6 +158,7 @@ struct Held {
     writes: Vec<Vec<u32>>,
     index: BTreeMap<u32, BlockHash>,
     tip: Option<u32>,
+    index_reads: usize,
     index_writes: usize,
 }
 
@@ -179,9 +180,15 @@ fn store_holding(held: Arc<Mutex<Held>>) -> ChainStoreHandle {
         Ok(())
     });
     let index_reads = Arc::clone(&held);
+    store.expect_get_bch_best_hash().returning(move |height| {
+        let mut held = index_reads.lock().unwrap();
+        held.index_reads += 1;
+        Ok(held.index.get(&height).copied())
+    });
+    let tip_reads = Arc::clone(&held);
     store
-        .expect_get_bch_best_hash()
-        .returning(move |height| Ok(index_reads.lock().unwrap().index.get(&height).copied()));
+        .expect_get_bch_best_tip()
+        .returning(move || Ok(tip_reads.lock().unwrap().tip));
     let index_writes = Arc::clone(&held);
     store
         .expect_set_bch_best_chain()
@@ -1343,6 +1350,176 @@ async fn a_walk_that_stopped_part_way_goes_on_in_the_next_round() {
         assert_eq!(held.index[&(height as u32)], header.block_hash());
     }
     assert_eq!(held.tip, Some(59));
+}
+
+/// A walk that stops twice, here on BCHN errors at heights 40 and 20, stores
+/// headers of the second stretch below a tip the index already has. The round
+/// that ends the walk indexes those too.
+#[tokio::test]
+async fn a_walk_that_stopped_twice_leaves_no_gap_in_the_index() {
+    let chain = chain_from_first_block(60, 0);
+    let served: Vec<(u32, Header)> = at_heights(&chain)
+        .into_iter()
+        .filter(|(height, _)| *height != 40 && *height != 20)
+        .collect();
+    let server = bchn(&chain[59], &served).await;
+    let held = Arc::new(Mutex::new(Held::default()));
+    let mut feeder = feeder(&server, &held);
+    feeder.store_chunk = 5;
+
+    let stopped = feeder.sync_once().await;
+    assert!(stopped.is_err(), "{stopped:?}");
+    let first_stretch = held.lock().unwrap().headers.len();
+    answer(
+        &server,
+        serde_json::json!({
+            "method": "getblockheader",
+            "params": [chain[40].block_hash().to_string(), false]
+        }),
+        serde_json::json!(hex::encode(serialize(&chain[40]))),
+    )
+    .await;
+    // The walk goes on and stops again, which is logged and tried again.
+    assert_eq!(feeder.sync_once().await, Ok(0));
+    let both_stretches = held.lock().unwrap().headers.len();
+    assert!(both_stretches > first_stretch, "{both_stretches}");
+    answer(
+        &server,
+        serde_json::json!({
+            "method": "getblockheader",
+            "params": [chain[20].block_hash().to_string(), false]
+        }),
+        serde_json::json!(hex::encode(serialize(&chain[20]))),
+    )
+    .await;
+    assert_eq!(feeder.sync_once().await, Ok(60 - both_stretches));
+
+    let held = held.lock().unwrap();
+    let not_indexed: Vec<u32> = at_heights(&chain)
+        .into_iter()
+        .filter(|(height, header)| held.index.get(height) != Some(&header.block_hash()))
+        .map(|(height, _)| height)
+        .collect();
+    assert!(not_indexed.is_empty(), "{not_indexed:?}");
+}
+
+/// A gap in the index of a store from before, such as a node leaves that was
+/// stopped twice during its first walk, is closed by the first round.
+#[tokio::test]
+async fn the_first_round_closes_a_gap_in_the_index() {
+    let chain = chain_from_first_block(6, 0);
+    let server = bchn(&chain[5], &[]).await;
+    let best_chain: BTreeMap<u32, BlockHash> =
+        (0..).zip(chain.iter().map(Header::block_hash)).collect();
+    let held = Arc::new(Mutex::new(Held {
+        headers: at_heights(&chain)
+            .into_iter()
+            .map(|(height, header)| (header.block_hash(), known(height, header)))
+            .collect(),
+        index: best_chain.clone(),
+        tip: Some(5),
+        ..Held::default()
+    }));
+    held.lock().unwrap().index.remove(&2);
+
+    assert_eq!(feeder(&server, &held).sync_once().await, Ok(0));
+
+    assert_eq!(held.lock().unwrap().index, best_chain);
+}
+
+/// The template relay walks a new store too, and rounds come while it does.
+/// What it stores below the headers a round has indexed is indexed later.
+#[tokio::test]
+async fn headers_another_walk_stored_are_indexed_by_a_later_round() {
+    let chain = chain_from_first_block(40, 0);
+    let server = bchn(&chain[39], &[]).await;
+    let known_chain = at_heights(&chain)
+        .into_iter()
+        .map(|(height, header)| (header.block_hash(), known(height, header)));
+    let held = Arc::new(Mutex::new(Held {
+        headers: known_chain.clone().skip(30).collect(),
+        ..Held::default()
+    }));
+    let feeder = feeder(&server, &held);
+    assert_eq!(feeder.sync_once().await, Ok(0));
+    assert_eq!(held.lock().unwrap().index.len(), 10);
+
+    held.lock().unwrap().headers.extend(known_chain);
+    assert_eq!(feeder.sync_once().await, Ok(0));
+
+    assert_eq!(held.lock().unwrap().index.len(), 40);
+}
+
+/// Once a round has found the whole span indexed, the next one looks at a new
+/// block and the one below it.
+#[tokio::test]
+async fn a_later_round_looks_down_to_the_first_height_that_is_right() {
+    let chain = chain_from_first_block(20, 0);
+    let held = Arc::new(Mutex::new(Held::default()));
+    let earlier = bchn(&chain[18], &at_heights(&chain)).await;
+    assert_eq!(feeder(&earlier, &held).sync_once().await, Ok(19));
+    let reads_before = held.lock().unwrap().index_reads;
+
+    let later = bchn(&chain[19], &at_heights(&chain)).await;
+    assert_eq!(feeder(&later, &held).sync_once().await, Ok(1));
+
+    let held = held.lock().unwrap();
+    assert_eq!(held.index_reads - reads_before, 2);
+    assert_eq!(held.index[&19], chain[19].block_hash());
+}
+
+/// A node whose whole span is indexed falls far behind, and its walk to the
+/// new best block stops twice. The next rounds go on with it all the same and
+/// leave no gap.
+#[tokio::test]
+async fn a_walk_to_a_much_later_block_that_stopped_twice_leaves_no_gap() {
+    let chain = chain_from_first_block(60, 0);
+    let held = Arc::new(Mutex::new(Held::default()));
+    let earlier = bchn(&chain[9], &at_heights(&chain)[..10]).await;
+    assert_eq!(feeder(&earlier, &held).sync_once().await, Ok(10));
+
+    let first_stop = bchn(&chain[59], &at_heights(&chain)[40..]).await;
+    let mut stopped = feeder(&first_stop, &held);
+    stopped.store_chunk = 5;
+    let result = stopped.sync_once().await;
+    assert!(result.is_err(), "{result:?}");
+    let second_stop = bchn(&chain[59], &at_heights(&chain)[20..]).await;
+    let mut stopped = feeder(&second_stop, &held);
+    stopped.store_chunk = 5;
+    assert_eq!(stopped.sync_once().await, Ok(0));
+    let known_so_far = held.lock().unwrap().headers.len();
+    assert!(known_so_far > 10 && known_so_far < 50, "{known_so_far}");
+
+    let all = bchn(&chain[59], &at_heights(&chain)).await;
+    assert_eq!(feeder(&all, &held).sync_once().await, Ok(60 - known_so_far));
+
+    assert_eq!(held.lock().unwrap().index.len(), 60);
+}
+
+/// The best block falls back to the one the index ended at before a walk that
+/// stopped part way, then returns. The index has forgotten what it had above
+/// that block, so the walk is gone on with.
+#[tokio::test]
+async fn a_best_block_that_falls_back_and_returns_leaves_no_gap() {
+    let chain = chain_from_first_block(40, 0);
+    let held = Arc::new(Mutex::new(Held::default()));
+    let earlier = bchn(&chain[9], &at_heights(&chain)[..10]).await;
+    assert_eq!(feeder(&earlier, &held).sync_once().await, Ok(10));
+    let stop = bchn(&chain[39], &at_heights(&chain)[20..]).await;
+    let mut stopped = feeder(&stop, &held);
+    stopped.store_chunk = 5;
+    let result = stopped.sync_once().await;
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(stopped.sync_once().await, Ok(0));
+    assert_eq!(held.lock().unwrap().tip, Some(39));
+
+    assert_eq!(feeder(&earlier, &held).sync_once().await, Ok(0));
+    assert_eq!(held.lock().unwrap().tip, Some(9));
+    let returned = bchn(&chain[39], &at_heights(&chain)).await;
+    let learned = feeder(&returned, &held).sync_once().await;
+
+    assert!(learned.is_ok(), "{learned:?}");
+    assert_eq!(held.lock().unwrap().index.len(), 40);
 }
 
 /// The block after which these tests pin mainnet's switch to one-minute

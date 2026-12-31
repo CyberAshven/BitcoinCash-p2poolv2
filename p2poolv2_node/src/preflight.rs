@@ -2,11 +2,9 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::signal::ShutdownReason;
 use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError};
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use std::time::Duration;
-use tokio::sync::watch;
 use tracing::{info, warn};
 
 /// `RPC_INVALID_PARAMETER`, BCHN's answer to `getblockhash` for a height
@@ -40,7 +38,6 @@ impl SyncPoll {
 pub enum PreflightError {
     NotSynced,
     Rpc(BitcoindRpcError),
-    ShutdownRequested,
     /// The node in `[bitcoinrpc]` is not BCHN on the configured Bitcoin Cash
     /// network. The text says what was found and what to do.
     NotBitcoinCash(String),
@@ -51,10 +48,6 @@ impl std::fmt::Display for PreflightError {
         match self {
             PreflightError::NotSynced => write!(f, "Bitcoin node still in initial block download"),
             PreflightError::Rpc(e) => write!(f, "{e}"),
-            PreflightError::ShutdownRequested => write!(
-                f,
-                "shutdown requested while waiting for Bitcoin node to sync"
-            ),
             PreflightError::NotBitcoinCash(reason) => write!(f, "{reason}"),
         }
     }
@@ -65,7 +58,6 @@ impl std::error::Error for PreflightError {
         match self {
             PreflightError::Rpc(e) => Some(e),
             PreflightError::NotSynced => None,
-            PreflightError::ShutdownRequested => None,
             PreflightError::NotBitcoinCash(_) => None,
         }
     }
@@ -196,36 +188,20 @@ pub async fn verify_bitcoin_cash_block(
 /// again after the waits of `poll` and logging progress, instead of failing
 /// immediately.
 ///
-/// A shutdown signalled via `shutdown_rx` ends the wait at once with
-/// `PreflightError::ShutdownRequested`, also while a question is open: a node
-/// that hangs can leave one open for half a minute.
-pub async fn wait_for_bitcoin_node_synced(
-    bitcoinrpc_config: &BitcoinRpcConfig,
-    poll: SyncPoll,
-    mut shutdown_rx: watch::Receiver<ShutdownReason>,
-) -> Result<(), PreflightError> {
-    let bitcoind = rpc_client(bitcoinrpc_config)?;
-    tokio::select! {
-        synced = ask_until_synced(&bitcoind, poll) => synced,
-        _ = shutdown_rx.changed() => Err(PreflightError::ShutdownRequested),
-    }
-}
-
-/// Ask `bitcoind` until it has synced, with the waits of `poll` in between.
-///
 /// Once the node has said that it is syncing, its address and login are known
 /// to be right, so an error that may pass
 /// ([`BitcoindRpcError::is_transient`]), as while the node restarts, is waited
 /// out in the same way. Any other error is returned right away, and so is
 /// every error of the first question.
-async fn ask_until_synced(
-    bitcoind: &BitcoindRpcClient,
+pub async fn wait_for_bitcoin_node_synced(
+    bitcoinrpc_config: &BitcoinRpcConfig,
     poll: SyncPoll,
 ) -> Result<(), PreflightError> {
+    let bitcoind = rpc_client(bitcoinrpc_config)?;
     let mut wait = poll.initial;
     let mut has_answered = false;
     loop {
-        match check_synced(bitcoind).await {
+        match check_synced(&bitcoind).await {
             Ok(()) => return Ok(()),
             Err(PreflightError::NotSynced) => {
                 has_answered = true;
@@ -253,7 +229,7 @@ mod tests {
     use base64::Engine;
     use std::time::Instant;
     use wiremock::{
-        Mock, MockServer, Request, ResponseTemplate,
+        Mock, MockServer, ResponseTemplate,
         matchers::{body_partial_json, header, method, path},
     };
 
@@ -383,12 +359,11 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let (_shutdown_tx, shutdown_rx) = watch::channel(ShutdownReason::None);
         let fast_poll = SyncPoll {
             initial: Duration::from_millis(10),
             maximum: Duration::from_millis(20),
         };
-        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, fast_poll, shutdown_rx).await;
+        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, fast_poll).await;
         assert!(
             result.is_ok(),
             "wait_for_bitcoin_node_synced should eventually succeed once the node is synced"
@@ -428,10 +403,9 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let (_shutdown_tx, shutdown_rx) = watch::channel(ShutdownReason::None);
         let result = tokio::time::timeout(
             Duration::from_secs(30),
-            wait_for_bitcoin_node_synced(&bitcoinrpc_config, SYNC_POLL, shutdown_rx),
+            wait_for_bitcoin_node_synced(&bitcoinrpc_config, SYNC_POLL),
         )
         .await;
 
@@ -475,41 +449,13 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let (_shutdown_tx, shutdown_rx) = watch::channel(ShutdownReason::None);
         let fast_poll = SyncPoll {
             initial: Duration::from_millis(10),
             maximum: Duration::from_millis(20),
         };
-        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, fast_poll, shutdown_rx).await;
+        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, fast_poll).await;
 
         assert!(result.is_ok(), "{result:?}");
-    }
-
-    /// The node takes the question and does not answer. The stop comes then,
-    /// long before the client gives the question up.
-    #[tokio::test]
-    async fn a_stop_ends_the_wait_while_a_question_is_open() {
-        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
-        let (shutdown_tx, shutdown_rx) = watch::channel(ShutdownReason::None);
-        Mock::given(method("POST"))
-            .respond_with(move |_: &Request| {
-                shutdown_tx.send(ShutdownReason::Signal).unwrap();
-                ResponseTemplate::new(200).set_delay(Duration::from_secs(60))
-            })
-            .expect(1)
-            .mount(&mock_server)
-            .await;
-
-        let result = tokio::time::timeout(
-            Duration::from_secs(10),
-            wait_for_bitcoin_node_synced(&bitcoinrpc_config, SYNC_POLL, shutdown_rx),
-        )
-        .await;
-
-        assert!(
-            matches!(result, Ok(Err(PreflightError::ShutdownRequested))),
-            "{result:?}"
-        );
     }
 
     #[tokio::test]
@@ -525,8 +471,7 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let (_shutdown_tx, shutdown_rx) = watch::channel(ShutdownReason::None);
-        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, SYNC_POLL, shutdown_rx).await;
+        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, SYNC_POLL).await;
 
         assert!(
             matches!(
@@ -563,12 +508,11 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let (_shutdown_tx, shutdown_rx) = watch::channel(ShutdownReason::None);
         let fast_poll = SyncPoll {
             initial: Duration::from_millis(10),
             maximum: Duration::from_millis(20),
         };
-        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, fast_poll, shutdown_rx).await;
+        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, fast_poll).await;
 
         assert!(
             matches!(
@@ -605,13 +549,12 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let (_shutdown_tx, shutdown_rx) = watch::channel(ShutdownReason::None);
         let poll = SyncPoll {
             initial: Duration::from_millis(100),
             maximum: Duration::from_millis(400),
         };
         let started = Instant::now();
-        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, poll, shutdown_rx).await;
+        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, poll).await;
 
         assert!(result.is_ok(), "{result:?}");
         //* 100, 200 and 400 ms. Three waits of 100 ms would end after 300.

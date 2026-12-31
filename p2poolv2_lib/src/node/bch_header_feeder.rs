@@ -54,11 +54,15 @@
 //! BCHN, which has validated them, so they are not run through
 //! `BchHeaderRules::check`; headers from peers are.
 //!
-//! The feeder also keeps an index of BCHN's best chain, height to hash. After
-//! each walk it points the tip's height and every height below it that
-//! disagrees at the best chain's blocks, and drops heights above a tip that
-//! moved down. A sender uses the index to tell which headers its peers
-//! surely have.
+//! The feeder also keeps an index of BCHN's best chain, height to hash. Each
+//! round points the tip's height and every height below it that disagrees at
+//! the best chain's blocks, and drops heights above a tip that moved down.
+//! Below a height that is right there can be headers no round has indexed: a
+//! walk that stopped part way leaves them, and the template relay's walk of a
+//! new store goes on while rounds come and go. So rounds look at the whole
+//! span until one finds all of it known and indexed, and only later ones stop
+//! at the first height that is right. A sender uses the index to tell which
+//! headers its peers surely have.
 //!
 //! Part of mining on the current chain (V16,
 //! `docs/sharechain/current-chain.md`).
@@ -126,12 +130,13 @@ pub(crate) const FIRST_SYNC_LIMIT: Duration = Duration::from_secs(300);
 /// each fetch the same headers from BCHN.
 static WALK: Mutex<()> = Mutex::const_new(());
 
-/// Whether this node process has seen the known headers below BCHN's best
-/// block reach [`INITIAL_HEADER_TICKS`] back, or the chain's first block.
-/// False at start and after every walk that stores a chunk before it ends,
-/// which a stopped walk would leave short; the next round then looks for the
-/// lowest header and walks on below it ([`BchHeaderFeeder::resume_walk`]).
-static SPAN_COVERED: AtomicBool = AtomicBool::new(false);
+/// Whether the last round of this node process found the headers of BCHN's
+/// best chain known and indexed [`INITIAL_HEADER_TICKS`] back from its best
+/// block, or back to the chain's first block. Everything below a height the
+/// index has right is right then, and a round looks no further
+/// ([`BchHeaderFeeder::index_best_chain`]). False at start and while the
+/// known headers end short of that.
+static SPAN_INDEXED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 pub(crate) struct BchHeaderFeeder {
@@ -410,10 +415,14 @@ impl BchHeaderFeeder {
         let best =
             BlockHash::from_str(&best).map_err(|error| format!("best block hash: {error}"))?;
         let mut added = self.learn_from(best).await?;
-        self.index_best_chain(best).await?;
-        match self.resume_walk(best).await {
-            Ok(more) => added += more,
-            Err(error) => warn!("Cannot go on with the walk of the node's headers: {error}"),
+        let tip = self
+            .known(&best)?
+            .ok_or_else(|| format!("best block {best} is not known"))?;
+        if let Some(lowest) = self.index_best_chain(&tip).await? {
+            match self.resume_walk(&tip, &lowest).await {
+                Ok(more) => added += more,
+                Err(error) => warn!("Cannot go on with the walk of the node's headers: {error}"),
+            }
         }
         Ok(added)
     }
@@ -439,21 +448,14 @@ impl BchHeaderFeeder {
         self.walk_down(walk, hash, &report, walking).await
     }
 
-    /// Go on with a walk that stopped short of the span below `best`, BCHN's
-    /// best block, and return how many headers were added. Looks only until
-    /// this process has seen the span covered, and again after a walk that
-    /// stored chunks.
-    async fn resume_walk(&self, best: BlockHash) -> Result<usize, String> {
-        if SPAN_COVERED.load(Ordering::Acquire) {
-            return Ok(0);
-        }
-        let Some(tip) = self.known(&best)? else {
-            return Ok(0);
-        };
-        let Some(lowest) = self.lowest_short_of_span(&tip)? else {
-            SPAN_COVERED.store(true, Ordering::Release);
-            return Ok(0);
-        };
+    /// Go on with a walk that stopped at `lowest`, short of the span below
+    /// `tip`, BCHN's best block. Indexes the best chain again and returns how
+    /// many headers were added.
+    async fn resume_walk(
+        &self,
+        tip: &KnownBchHeader,
+        lowest: &KnownBchHeader,
+    ) -> Result<usize, String> {
         let walking = WALK.lock().await;
         let below = lowest.header.prev_blockhash;
         if self.known(&below)?.is_some() {
@@ -475,30 +477,8 @@ impl BchHeaderFeeder {
         );
         let walk = Walk::new(lowest.height - 1, Top::Below(lowest.ticks), tip.ticks);
         let added = self.walk_down(walk, below, &report, walking).await?;
-        if let Some(start) = self.known(&below)? {
-            self.index_from(&tip, start).await?;
-        }
+        self.index_best_chain(tip).await?;
         Ok(added)
-    }
-
-    /// The lowest header of the run of known headers below `tip`, when the
-    /// run reaches neither the chain's first block nor
-    /// [`INITIAL_HEADER_TICKS`] below `tip`. The parent of the lowest is at
-    /// most one ten-minute interval below it, so a run that ends within that
-    /// of the span, as a walk that stopped at the span leaves it, is covered.
-    fn lowest_short_of_span(&self, tip: &KnownBchHeader) -> Result<Option<KnownBchHeader>, String> {
-        let mut current = *tip;
-        loop {
-            if current.height == 0
-                || tip.ticks - current.ticks + BCH_BLOCK_SPACING >= self.initial_header_ticks
-            {
-                return Ok(None);
-            }
-            match self.known(&current.header.prev_blockhash)? {
-                Some(parent) => current = parent,
-                None => return Ok(Some(current)),
-            }
-        }
     }
 
     /// Walk `walk` down from `from`, its first header, storing as it goes,
@@ -543,7 +523,6 @@ impl BchHeaderFeeder {
             if counted - walk.stored >= self.store_chunk {
                 // A walk stopped after this leaves the store short of the
                 // span; the next round goes on with it.
-                SPAN_COVERED.store(false, Ordering::Release);
                 added += self.store_counted(&mut walk, counted, report).await?;
                 // A walk waiting for a block now known goes first.
                 drop(walking);
@@ -754,53 +733,59 @@ impl BchHeaderFeeder {
         Ok(times)
     }
 
-    /// Point the best-chain index at the chain ending at `tip`: every height
-    /// from the tip down to the first one already indexed with the right
-    /// block, and no height above the tip.
-    async fn index_best_chain(&self, tip: BlockHash) -> Result<(), String> {
-        let tip = self
-            .known(&tip)?
-            .ok_or_else(|| format!("best block {tip} is not known"))?;
-        self.index_from(&tip, tip).await
-    }
-
-    /// Index the best chain ending at `tip` from `start`, a known header on
-    /// it, down to the first height already indexed with the right block,
-    /// and drop heights above the tip.
-    async fn index_from(&self, tip: &KnownBchHeader, start: KnownBchHeader) -> Result<(), String> {
+    /// Point the best-chain index at the chain ending at `tip`, and drop the
+    /// heights above it. Looks at every known header of the span, or, once a
+    /// round has found all of it indexed ([`SPAN_INDEXED`]), down to the
+    /// first height already indexed with the right block.
+    ///
+    /// Returns the lowest of the known headers when they reach neither the
+    /// chain's first block nor [`INITIAL_HEADER_TICKS`] below `tip`. The
+    /// parent of the lowest is at most one ten-minute interval below it, so
+    /// headers that end within that of the span, as a walk that stopped at
+    /// the span leaves them, cover it.
+    async fn index_best_chain(
+        &self,
+        tip: &KnownBchHeader,
+    ) -> Result<Option<KnownBchHeader>, String> {
+        let span_indexed = SPAN_INDEXED.load(Ordering::Acquire);
         let mut updates = Vec::new();
-        let mut current = start;
-        loop {
+        let mut current = *tip;
+        let short_at = loop {
             let indexed = self
                 .store
                 .get_bch_best_hash(current.height)
                 .map_err(|error| format!("reading the best-chain index: {error}"))?;
-            if indexed == Some(current.block_hash()) {
-                break;
+            if indexed != Some(current.block_hash()) {
+                updates.push((current.height, current.block_hash()));
+            } else if span_indexed {
+                break None;
             }
-            updates.push((current.height, current.block_hash()));
             // A first index over the whole store spans at most the initial
             // ticks, far past any reorg BCHN allows.
-            if tip.ticks - current.ticks > self.initial_header_ticks {
-                break;
+            let ticks_back = tip.ticks - current.ticks;
+            if current.height == 0 || ticks_back > self.initial_header_ticks {
+                break None;
             }
-            let parent = current.header.prev_blockhash;
-            match self.known(&parent)? {
-                Some(parent) if current.height > 0 => current = parent,
-                _ => break,
+            match self.known(&current.header.prev_blockhash)? {
+                Some(parent) => current = parent,
+                None if ticks_back + BCH_BLOCK_SPACING >= self.initial_header_ticks => break None,
+                None => break Some(current),
             }
-        }
-        let above_tip = self
+        };
+        let indexed_tip = self
             .store
-            .get_bch_best_hash(tip.height.saturating_add(1))
+            .get_bch_best_tip()
             .map_err(|error| format!("reading the best-chain index: {error}"))?;
-        if updates.is_empty() && above_tip.is_none() {
-            return Ok(());
+        if !updates.is_empty() || indexed_tip != Some(tip.height) {
+            // Dropped or failed here, the write may still have been made.
+            SPAN_INDEXED.store(false, Ordering::Release);
+            self.store
+                .set_bch_best_chain(updates, tip.height)
+                .await
+                .map_err(|error| format!("writing the best-chain index: {error}"))?;
         }
-        self.store
-            .set_bch_best_chain(updates, tip.height)
-            .await
-            .map_err(|error| format!("writing the best-chain index: {error}"))
+        SPAN_INDEXED.store(short_at.is_none(), Ordering::Release);
+        Ok(short_at)
     }
 
     fn known(&self, hash: &BlockHash) -> Result<Option<KnownBchHeader>, String> {

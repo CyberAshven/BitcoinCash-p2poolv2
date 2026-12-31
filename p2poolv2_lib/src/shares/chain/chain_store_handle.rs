@@ -781,6 +781,11 @@ impl ChainStoreHandle {
         self.store_handle.get_bch_best_hash(height)
     }
 
+    /// Height of the tip of the BCH best-chain index, if any.
+    pub fn get_bch_best_tip(&self) -> Result<Option<u32>, StoreError> {
+        self.store_handle.get_bch_best_tip()
+    }
+
     /// The Bitcoin Cash headers a message carrying `shares` attaches, at
     /// most `room` of them, so a receiver can place each share's BCH prev
     /// and the BCH prev of each of `weak_shares`, the weak shares the
@@ -1788,6 +1793,7 @@ mockall::mock! {
         pub fn chain_difficulty_for_prev(&self, prev: &BlockHash) -> Option<f64>;
         pub async fn add_bch_headers(&self, headers: Vec<KnownBchHeader>) -> Result<(), StoreError>;
         pub fn get_bch_best_hash(&self, height: u32) -> Result<Option<BlockHash>, StoreError>;
+        pub fn get_bch_best_tip(&self) -> Result<Option<u32>, StoreError>;
         pub fn carried_bch_headers(&self, shares: &[ShareHeader], weak_shares: &[WeakShare], room: usize) -> Vec<bitcoin::block::Header>;
         pub async fn set_bch_best_chain(&self, updates: Vec<(u32, BlockHash)>, tip_height: u32) -> Result<(), StoreError>;
         pub async fn record_accepted_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
