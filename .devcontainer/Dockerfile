@@ -3,15 +3,11 @@ FROM mcr.microsoft.com/devcontainers/rust:1-trixie
 # Install additional packages
 RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
     && apt-get -y install --no-install-recommends \
-    libssl-dev \
-    pkg-config \
     build-essential \
     libclang-dev \
     clang \
     lldb \
     lld \
-    librocksdb-dev \
-    libpq-dev \
     && apt-get clean -y \
     && rm -rf /var/lib/apt/lists/*
 

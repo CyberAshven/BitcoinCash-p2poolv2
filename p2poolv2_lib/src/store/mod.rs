@@ -1349,6 +1349,7 @@ mod tests {
     use crate::test_utils::multiplied_compact_target_as_work;
     use bitcoin::consensus;
     use bitcoin::hashes::Hash;
+    use rocksdb::DBCompressionType;
     use tempfile::tempdir;
 
     /// A store set up by this build reopens: `setup_genesis` writes the
@@ -1878,6 +1879,61 @@ mod tests {
     /// height index appends by merge; opened without the operator, a read
     /// of operands not yet merged fails, and `get_blockhashes_for_height`
     /// would report no blocks at that height.
+    /// Opens a database at `path` whose shares are compressed with
+    /// `compression`, as another version of RocksDB would write them.
+    fn open_with_compression(
+        path: &str,
+        compression: DBCompressionType,
+    ) -> Result<DB, rocksdb::Error> {
+        let mut compressed = RocksDbOptions::default();
+        compressed.set_compression_type(compression);
+        DB::open_cf_descriptors(
+            &Store::db_options(),
+            path,
+            [ColumnFamilyDescriptor::new(ColumnFamily::Share, compressed)],
+        )
+    }
+
+    #[test]
+    fn test_a_store_opens_with_what_an_older_and_a_newer_rocksdb_compressed() {
+        let value = [7; 100_000];
+        for compression in [DBCompressionType::Snappy, DBCompressionType::Lz4] {
+            let temp_dir = tempdir().unwrap();
+            let path = temp_dir.path().to_str().unwrap();
+            let db = open_with_compression(path, compression).unwrap();
+            let shares = db.cf_handle(&ColumnFamily::Share).unwrap();
+            db.put_cf(&shares, b"key", value).unwrap();
+            db.flush_cf(&shares).unwrap();
+            let written: usize = db.live_files().unwrap().iter().map(|file| file.size).sum();
+            assert!(
+                written < value.len() / 2,
+                "{written} bytes are not compressed"
+            );
+            drop(shares);
+            drop(db);
+
+            let store = Store::new(path.to_string(), false).unwrap();
+            let shares = store.db.cf_handle(&ColumnFamily::Share).unwrap();
+            assert!(store.db.get_cf(&shares, b"key").unwrap().unwrap() == value);
+        }
+    }
+
+    #[test]
+    fn test_the_other_compressions_are_not_built_in() {
+        for compression in [
+            DBCompressionType::Zstd,
+            DBCompressionType::Zlib,
+            DBCompressionType::Bz2,
+        ] {
+            let temp_dir = tempdir().unwrap();
+            let path = temp_dir.path().to_str().unwrap();
+            let Err(refusal) = open_with_compression(path, compression) else {
+                panic!("{compression:?} is built in");
+            };
+            assert!(refusal.to_string().contains("not linked"), "{refusal}");
+        }
+    }
+
     #[test]
     fn test_read_only_open_reads_merged_values() {
         let temp_dir = tempdir().unwrap();
