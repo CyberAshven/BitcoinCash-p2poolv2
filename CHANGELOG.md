@@ -1238,6 +1238,14 @@ genesis re-pin.
   node that stays unreachable or fails every attempt still leads to work
   withdrawal so miners never mine on an unknown parent. No share-chain rule,
   message or store change.
+- A broken answer of a Bitcoin Cash node about a block no longer brings
+  P2Pool's own numbers out of range (#397). A height that does not fit 32 bits
+  is refused. `ticks` that no block at that height can have, outside 1 to 600
+  for each block up to it, are logged as an error and taken as not reported, so
+  mining goes on. A new store no longer takes ticks below the ASERT anchor's
+  from its node: no nBits judge those, and counted down they fell below zero,
+  which the store cannot read back. No share-chain rule, message or store
+  change.
 - Live block effort on chipnet no longer reports millions of percent when a
   template carries minimum-difficulty `bits`. The live network difficulty
   now uses the chain difficulty in force from the template parent's header
