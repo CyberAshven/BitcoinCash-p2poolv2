@@ -19,15 +19,15 @@ use serde::{Deserialize, Serialize};
 /// Workers inactive for longer than this are removed from stats.
 pub const WORKER_EXPIRY_SECS: u64 = 6 * 60 * 60;
 
-/// A worker that still hands in hashes of an old job although the chain moved
-/// on.
+/// A connection that still hands in hashes of an old job although the chain
+/// moved on.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OnOldJobs {
     /// When the first job on a new parent went out that it did not take up,
     /// in seconds since the epoch.
     pub since: u64,
-    /// Bytes of the newest job's coinbase, `None` for a miner that is not
-    /// shown it.
+    /// Bytes of the newest job's coinbase, `None` when the miner cannot get a
+    /// shorter one with `max-coinbase=`.
     pub coinbase_size: Option<u64>,
 }
 
@@ -44,16 +44,26 @@ pub struct Worker {
     pub best_share: u64,
     /// Best ever share, loaded from disk on startup
     pub best_share_ever: u64,
-    /// Set while the worker goes on with an old job. It belongs to a
-    /// connection, so it is not saved.
+    /// One entry for each connection of the worker that goes on with an old
+    /// job: devices may share a worker name. Not saved, as no connection
+    /// outlives the node.
     #[serde(skip)]
-    pub on_old_jobs: Option<OnOldJobs>,
+    pub on_old_jobs: Vec<OnOldJobs>,
 }
 
 impl Worker {
     /// Create a new worker record for a new signing up worker.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The connection of this worker that has been on an old job the longest,
+    /// `None` when none is.
+    pub fn longest_on_old_jobs(&self) -> Option<OnOldJobs> {
+        self.on_old_jobs
+            .iter()
+            .min_by_key(|on_old_jobs| on_old_jobs.since)
+            .copied()
     }
 
     /// Returns true if worker should be removed from stats.

@@ -4,7 +4,7 @@ use crate::accounting::payout::sharechain_pplns::pplns_window::MockPplnsWindow;
 use crate::accounting::stats::metrics::{
     self, stopped_test_metrics_handle, test_metrics_handle_measuring,
 };
-use crate::accounting::stats::worker::Worker;
+use crate::accounting::stats::worker::{OnOldJobs, Worker};
 use crate::node::weak_share_worker::WeakShareNetwork;
 use crate::pool_difficulty::{AsertParent, MockPoolDifficulty};
 use crate::shares::auxpow::{AuxProof, Disclosure};
@@ -4173,6 +4173,29 @@ async fn the_only_worker(metrics: &MetricsHandle) -> Worker {
     user.workers.values().next().unwrap().clone()
 }
 
+/// Install a job that the client of channel 1 declared on `prepared`.
+async fn declare_a_job(channels: &mut MiningChannels, prepared: Arc<PreparedNotifyParams>) {
+    let token = prepared
+        .mining_job_token([1; 32], prepared.template().curtime)
+        .unwrap();
+    let (mut bytes, declared) = test_bch_custom_job(
+        Arc::clone(&prepared),
+        token,
+        vec![],
+        false,
+        prepared.template().coinbasevalue,
+    );
+    let request = SetCustomMiningJob::from_bytes(&mut bytes).unwrap();
+    let installed = channels
+        .install_custom_job(&request, Vec::new(), declared, Some(prepared))
+        .await
+        .unwrap();
+    assert_eq!(
+        frame_type(installed.last().unwrap()),
+        MESSAGE_TYPE_SET_CUSTOM_MINING_JOB_SUCCESS
+    );
+}
+
 /// An extended channel whose miner answered its first job and then got a
 /// second one, with the ids of both.
 async fn on_a_job_that_was_replaced(ctx: StratumContext) -> (MiningChannels, u32, [u32; 2]) {
@@ -4196,22 +4219,123 @@ async fn on_a_job_that_was_replaced(ctx: StratumContext) -> (MiningChannels, u32
     (channels, channel_id, [first, second])
 }
 
+/// What the node's figures say of a miner with `identity_options` in its
+/// login that stays on its first job two minutes after `newer` came.
+async fn staying_on_the_first_job(
+    identity_options: &str,
+    newer: Arc<PreparedNotifyParams>,
+) -> OnOldJobs {
+    let (mut channels, opened, _dirs) =
+        open_with_donation(identity_options, Some(prepared_on_parent(0x31))).await;
+    let first = extended_job_id(&opened);
+    short_extranonce_reply(&mut channels, 1, first).await;
+    channels.on_template(&newer).await;
+    tokio::time::pause();
+    tokio::time::advance(BEHIND_AFTER).await;
+    short_extranonce_reply(&mut channels, 1, first).await;
+    the_only_worker(&channels.ctx.metrics)
+        .await
+        .longest_on_old_jobs()
+        .unwrap()
+}
+
 /// The device that cannot read a job goes on with the last one it could
 /// read (#428). The node's figures say so, with the size of the coinbase
 /// it was given.
 #[tokio::test]
 async fn a_miner_that_stays_on_an_old_job_is_shown_with_its_worker() {
-    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
-    let metrics = ctx.metrics.clone();
-    let (mut channels, channel_id, [first, _]) = on_a_job_that_was_replaced(ctx).await;
-    let coinbase_size = prepared_on_parent(0x32).coinbase_size() as u64;
+    let newer = crate::test_utils::test_bch_prepared_at_version(400, BCH_SHARE_VERSION_3);
+    let coinbase_size = newer.coinbase_size() as u64;
+
+    let on_old_jobs = staying_on_the_first_job("", newer).await;
+
+    assert_eq!(on_old_jobs.coinbase_size, Some(coinbase_size));
+}
+
+/// Its jobs are within the length it named, so naming one is no help.
+#[tokio::test]
+async fn a_miner_with_a_coinbase_limit_is_not_told_to_set_one() {
+    let newer = crate::test_utils::test_bch_prepared_at_version(400, BCH_SHARE_VERSION_3);
+
+    let on_old_jobs = staying_on_the_first_job(",max-coinbase=6144", newer).await;
+
+    assert_eq!(on_old_jobs.coinbase_size, None);
+}
+
+/// 500 bytes are the shortest a login can ask for.
+#[tokio::test]
+async fn only_a_coinbase_over_the_shortest_limit_can_be_shortened() {
+    let (channels, _frames, _dirs) = open_with_donation("", None).await;
+    let channel = &channels.channels[&1];
+    assert_eq!(channel.coinbase_to_shorten(501), Some(501));
+    assert_eq!(channel.coinbase_to_shorten(500), None);
+}
+
+/// The client builds the coinbase of a job it declared, so the pool cannot
+/// shorten it.
+#[tokio::test]
+async fn a_miner_behind_on_a_declared_job_is_told_nothing_of_the_coinbase() {
+    let (mut channels, opened, _dirs) =
+        open_with_donation("", Some(prepared_on_parent(0x31))).await;
+    let first = extended_job_id(&opened);
+    short_extranonce_reply(&mut channels, 1, first).await;
+    let newer = crate::test_utils::test_bch_prepared_at_version(400, BCH_SHARE_VERSION_3);
+    channels.on_template(&newer).await;
+    declare_a_job(&mut channels, test_bch_prepared_with_payee_count(400)).await;
     tokio::time::pause();
     tokio::time::advance(BEHIND_AFTER).await;
 
-    short_extranonce_reply(&mut channels, channel_id, first).await;
+    short_extranonce_reply(&mut channels, 1, first).await;
 
-    let on_old_jobs = the_only_worker(&metrics).await.on_old_jobs.unwrap();
-    assert_eq!(on_old_jobs.coinbase_size, Some(coinbase_size));
+    let worker = the_only_worker(&channels.ctx.metrics).await;
+    assert_eq!(worker.longest_on_old_jobs().unwrap().coinbase_size, None);
+}
+
+/// A device that lost its connection comes back before the node notices.
+/// Its old connection then closes behind, and the new one never was.
+#[tokio::test]
+async fn a_connection_that_closes_behind_leaves_no_mark_on_the_next_one() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let metrics = ctx.metrics.clone();
+    let (mut old, channel_id, [first, _]) = on_a_job_that_was_replaced(ctx.clone()).await;
+    let (_new, _, _) = on_a_job_that_was_replaced(ctx).await;
+    tokio::time::pause();
+    tokio::time::advance(BEHIND_AFTER).await;
+    short_extranonce_reply(&mut old, channel_id, first).await;
+    assert!(
+        the_only_worker(&metrics)
+            .await
+            .longest_on_old_jobs()
+            .is_some()
+    );
+
+    old.close_all().await;
+
+    let worker = the_only_worker(&metrics).await;
+    assert!(worker.active);
+    assert_eq!(worker.longest_on_old_jobs(), None);
+}
+
+/// Two devices with one worker name are behind and one of them takes up the
+/// new job. The other is still behind, and the node says it only once.
+#[tokio::test]
+async fn a_worker_is_shown_until_every_connection_of_its_name_caught_up() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let metrics = ctx.metrics.clone();
+    let (mut one, one_id, [one_first, one_second]) = on_a_job_that_was_replaced(ctx.clone()).await;
+    let (mut two, two_id, [two_first, two_second]) = on_a_job_that_was_replaced(ctx).await;
+    tokio::time::pause();
+    tokio::time::advance(BEHIND_AFTER).await;
+    short_extranonce_reply(&mut one, one_id, one_first).await;
+    short_extranonce_reply(&mut two, two_id, two_first).await;
+
+    short_extranonce_reply(&mut one, one_id, one_second).await;
+    let after_one = the_only_worker(&metrics).await.longest_on_old_jobs();
+    short_extranonce_reply(&mut two, two_id, two_second).await;
+    let after_both = the_only_worker(&metrics).await.longest_on_old_jobs();
+
+    assert!(after_one.is_some());
+    assert_eq!(after_both, None);
 }
 
 #[tokio::test]
@@ -4225,7 +4349,7 @@ async fn a_miner_that_takes_up_the_new_job_is_no_longer_shown() {
 
     short_extranonce_reply(&mut channels, channel_id, second).await;
 
-    assert_eq!(the_only_worker(&metrics).await.on_old_jobs, None);
+    assert_eq!(the_only_worker(&metrics).await.longest_on_old_jobs(), None);
 }
 
 #[tokio::test]
@@ -4239,7 +4363,7 @@ async fn a_miner_that_disconnects_is_no_longer_shown_on_an_old_job() {
 
     channels.close_channel(channel_id).await;
 
-    assert_eq!(the_only_worker(&metrics).await.on_old_jobs, None);
+    assert_eq!(the_only_worker(&metrics).await.longest_on_old_jobs(), None);
 }
 
 /// An id the channel never gave out says nothing about the miner's job, and
@@ -4255,7 +4379,12 @@ async fn an_unknown_job_id_is_no_answer_to_a_newer_job() {
 
     short_extranonce_reply(&mut channels, channel_id, first).await;
 
-    assert!(the_only_worker(&metrics).await.on_old_jobs.is_some());
+    assert!(
+        the_only_worker(&metrics)
+            .await
+            .longest_on_old_jobs()
+            .is_some()
+    );
 }
 
 /// Every refusal counts, not only a hash below the channel's target: a

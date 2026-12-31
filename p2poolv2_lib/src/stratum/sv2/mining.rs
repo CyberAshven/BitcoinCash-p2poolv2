@@ -49,6 +49,7 @@ use crate::accounting::payout::simple_pplns::SimplePplnsShare;
 use crate::accounting::stats::metrics::{HASHES_PER_DIFFICULTY, MetricsHandle};
 use crate::config::{BitcoinCashNetwork, Chain, PoolMode};
 use crate::shares::band::JobBand;
+use crate::shares::coinbase_limit::CoinbaseLimit;
 use crate::stratum::difficulty_adjuster::{
     DifficultyAdjuster, DifficultyAdjusterTrait, TARGET_DRR,
 };
@@ -58,7 +59,7 @@ use crate::stratum::merge_disclosure::{
 use crate::stratum::parse_password::{
     donation_percent, extract_string_value, log_unknown_options, parse_password,
     resolve_miner_coinbase_limit, resolve_miner_donation, resolve_miner_payout_level,
-    split_user_identity,
+    split_user_identity, takes_coinbase_limit,
 };
 use crate::stratum::pool_share::{
     PoolShare, emit_pool_share, get_true_difficulty, submit_found_block, submit_pushed_block,
@@ -431,13 +432,18 @@ impl Channel {
         job.target.is_met_by(block_hash).then_some(job.difficulty)
     }
 
-    /// Note that a job went out. Only an extended channel's miner is shown
-    /// the coinbase.
-    fn watch_job(&mut self, job_id: u32, parents: JobParents, coinbase_size: usize) {
-        let coinbase_size = match self.kind {
-            ChannelKind::Standard => None,
-            ChannelKind::Extended => Some(coinbase_size as u64),
-        };
+    /// `coinbase_size` when this miner could get a shorter coinbase with
+    /// `max-coinbase=`. A standard channel is not shown the coinbase, a login
+    /// with a limit has it already, and no limit is under 500 bytes.
+    fn coinbase_to_shorten(&self, coinbase_size: usize) -> Option<u64> {
+        let could_ask = self.kind == ChannelKind::Extended && self.session.coinbase_limit.is_none();
+        (could_ask && coinbase_size > CoinbaseLimit::SMALLEST_BYTES).then_some(coinbase_size as u64)
+    }
+
+    /// Note that a job went out. `coinbase_size` is `None` when the pool could
+    /// not have built the coinbase shorter for any login.
+    fn watch_job(&mut self, job_id: u32, parents: JobParents, coinbase_size: Option<usize>) {
+        let coinbase_size = coinbase_size.and_then(|bytes| self.coinbase_to_shorten(bytes));
         self.answers.given(job_id, parents, coinbase_size);
     }
 
@@ -453,33 +459,33 @@ impl Channel {
         };
         let address = self.session.btcaddress.clone().unwrap_or_default();
         let worker = self.session.workername.clone().unwrap_or_default();
-        let on_old_jobs = match answer {
+        let _ = match answer {
             JobAnswer::Behind(on_old_jobs) => {
                 let hint = on_old_jobs
                     .coinbase_size
                     .map(|bytes| {
                         format!(
                             ". The newest job has a coinbase of {bytes} bytes: a device that \
-                             cannot read that many needs max-coinbase= in its login \
-                             (docs/miner-options.md)"
+                             cannot read that many needs max-coinbase= in its login, which \
+                             works from share version 3 on (docs/miner-options.md)"
                         )
                     })
                     .unwrap_or_default();
                 warn!(
                     "Worker '{worker}' of {address} still works on an old job {} seconds after the \
-                     chain moved on, so its work earns little or nothing{hint}",
+                     chain moved on: its shares no longer count, and soon none of its work \
+                     will{hint}",
                     BEHIND_AFTER.as_secs()
                 );
-                Some(on_old_jobs)
+                metrics
+                    .worker_fell_behind(address, worker, on_old_jobs)
+                    .await
             }
-            JobAnswer::CaughtUp => {
+            JobAnswer::CaughtUp(on_old_jobs) => {
                 info!("Worker '{worker}' of {address} takes up new jobs again");
-                None
+                metrics.worker_caught_up(address, worker, on_old_jobs).await
             }
         };
-        let _ = metrics
-            .set_worker_on_old_jobs(address, worker, on_old_jobs)
-            .await;
     }
 
     /// Whether this channel gave out `job_id`, now or before. Ids count up
@@ -784,13 +790,14 @@ impl MiningChannels {
             channel.session.miner_hashrate(&self.ctx.metrics),
         )?);
         let tracker_job_id = self.ctx.tracker_handle.get_next_declared_job_id();
-        let (parents, coinbase_size) = (JobParents::of(&job), job.coinbase_size());
+        let parents = JobParents::of(&job);
         self.ctx
             .tracker_handle
             .insert_job_details(tracker_job_id, job);
         let held = HeldJob::new(tracker_job_id, &self.ctx.tracker_handle);
         let job_id = channel.insert_job(held, tip, true, None);
-        channel.watch_job(job_id, parents, coinbase_size);
+        // The client built this coinbase.
+        channel.watch_job(job_id, parents, None);
         frames.push(encode_frame(
             SetCustomMiningJobSuccess {
                 channel_id: request.channel_id,
@@ -1117,6 +1124,14 @@ impl MiningChannels {
             return;
         };
         let own_worker = channel.session.workername.unwrap_or_default();
+        if let Some(on_old_jobs) = channel.answers.behind() {
+            let address = channel.session.btcaddress.clone().unwrap_or_default();
+            let _ = self
+                .ctx
+                .metrics
+                .worker_caught_up(address, own_worker.clone(), on_old_jobs)
+                .await;
+        }
         for workername in iter::once(own_worker).chain(channel.worker_names) {
             if let Err(metrics_error) = self
                 .ctx
@@ -1621,7 +1636,9 @@ impl MiningChannels {
         };
         let new_prev_hash = channel.move_to_tip((prev_hash, nbits));
         let channel_job_id = channel.insert_job(held, (prev_hash, nbits), false, merkle_root);
-        channel.watch_job(channel_job_id, JobParents::of(&job), job.coinbase_size());
+        let coinbase_size =
+            takes_coinbase_limit(self.ctx.share_chain, self.ctx.mode).then(|| job.coinbase_size());
+        channel.watch_job(channel_job_id, JobParents::of(&job), coinbase_size);
         let min_ntime = if new_prev_hash {
             Sv2Option::new(None)
         } else {

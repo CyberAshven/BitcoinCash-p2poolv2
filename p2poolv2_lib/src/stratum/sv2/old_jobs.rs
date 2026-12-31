@@ -6,10 +6,13 @@
 //!
 //! A device that cannot read a job often gives no error: it keeps hashing
 //! the last one it understood. The node still takes that work for a while,
-//! so nothing looks wrong, but shares on a parent the chain has left earn
-//! little or nothing. [`JobAnswers`] watches which of a channel's jobs its
+//! so nothing looks wrong, but shares on a parent the chain has left soon
+//! count for nothing. [`JobAnswers`] watches which of a channel's jobs its
 //! submissions belong to and says when the miner has not followed the chain
 //! to a new parent for [`BEHIND_AFTER`].
+//!
+//! A channel is watched as one miner. When a proxy puts several devices on
+//! it, one that follows the jobs hides another that does not.
 //!
 //! A job that only brings new transactions is no such move. A miner may
 //! stay on the job before it: a Job Declaration client does, and so does a
@@ -57,8 +60,8 @@ impl JobParents {
 pub(super) enum JobAnswer {
     /// The miner has been on an old job for [`BEHIND_AFTER`]. Said once.
     Behind(OnOldJobs),
-    /// It answers newer jobs again.
-    CaughtUp,
+    /// It answers newer jobs again. Carries what [`Self::Behind`] said.
+    CaughtUp(OnOldJobs),
 }
 
 /// Which of a channel's jobs its miner answers.
@@ -69,10 +72,10 @@ pub(super) struct JobAnswers {
     /// The first job on each new parent the miner has not answered yet, and
     /// when it went out. Oldest first.
     moves: VecDeque<(u32, Instant)>,
-    /// Bytes of the newest job's coinbase, `None` when the miner is not
-    /// shown it.
+    /// Bytes of the newest job's coinbase, `None` when the miner cannot get a
+    /// shorter one.
     coinbase_size: Option<u64>,
-    behind: bool,
+    behind: Option<OnOldJobs>,
 }
 
 impl JobAnswers {
@@ -88,6 +91,11 @@ impl JobAnswers {
         }
     }
 
+    /// What [`JobAnswer::Behind`] said, while the miner has not caught up.
+    pub(super) fn behind(&self) -> Option<OnOldJobs> {
+        self.behind
+    }
+
     /// The miner handed in a hash of `job_id`, a job the channel gave out.
     pub(super) fn answered(&mut self, job_id: u32) -> Option<JobAnswer> {
         let mut followed = false;
@@ -100,20 +108,20 @@ impl JobAnswers {
             followed = true;
         }
         if followed {
-            return std::mem::take(&mut self.behind).then_some(JobAnswer::CaughtUp);
+            return self.behind.take().map(JobAnswer::CaughtUp);
         }
         let waited = self.moves.front()?.1.elapsed();
-        if self.behind || waited < BEHIND_AFTER {
+        if self.behind.is_some() || waited < BEHIND_AFTER {
             return None;
         }
-        self.behind = true;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        Some(JobAnswer::Behind(OnOldJobs {
+        self.behind = Some(OnOldJobs {
             since: now.saturating_sub(waited).as_secs(),
             coinbase_size: self.coinbase_size,
-        }))
+        });
+        self.behind.map(JobAnswer::Behind)
     }
 }
 

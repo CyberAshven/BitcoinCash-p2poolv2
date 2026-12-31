@@ -56,12 +56,12 @@ fn worker_rows(workers: Vec<Worker>, hashrate: bool) -> impl IntoView {
 /// the words of the node's miners page.
 fn on_old_jobs_note(now: u64, on_old_jobs: &OnOldJobs) -> String {
     let mut note = format!(
-        "Works on an old job. The chain moved on {} and it did not follow, so its work earns little or nothing.",
+        "Works on an old job. The chain moved on {} and it did not follow: its shares no longer count, and soon none of its work will.",
         fmt_ago(now, on_old_jobs.since)
     );
     if let Some(bytes) = on_old_jobs.coinbase_size {
         note.push_str(&format!(
-            " The newest job has a coinbase of {bytes} bytes; a device that cannot read that many needs max-coinbase= in its login."
+            " The newest job has a coinbase of {bytes} bytes; a device that cannot read that many needs max-coinbase= in its login, which works from share version 3 on."
         ));
     }
     note

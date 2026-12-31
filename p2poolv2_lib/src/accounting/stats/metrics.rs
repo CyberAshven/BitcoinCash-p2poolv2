@@ -4,7 +4,7 @@
 
 use crate::accounting::stats::pool_local_stats::load_pool_local_stats;
 use crate::accounting::stats::user::User;
-use crate::accounting::stats::worker::OnOldJobs;
+use crate::accounting::stats::worker::{OnOldJobs, Worker};
 use crate::accounting::{payout::simple_pplns::SimplePplnsShare, stats::pool_local_stats};
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::store::found_block::FoundBlock;
@@ -333,10 +333,16 @@ pub enum MetricsMessage {
         workername: String,
         response: oneshot::Sender<()>,
     },
-    SetWorkerOnOldJobs {
+    WorkerFellBehind {
         btcaddress: String,
         workername: String,
-        on_old_jobs: Option<OnOldJobs>,
+        on_old_jobs: OnOldJobs,
+        response: oneshot::Sender<()>,
+    },
+    WorkerCaughtUp {
+        btcaddress: String,
+        workername: String,
+        on_old_jobs: OnOldJobs,
         response: oneshot::Sender<()>,
     },
     Commit {
@@ -551,16 +557,30 @@ impl MetricsActor {
                 self.mark_worker_inactive(btcaddress, workername);
                 let _ = response.send(());
             }
-            MetricsMessage::SetWorkerOnOldJobs {
+            MetricsMessage::WorkerFellBehind {
                 btcaddress,
                 workername,
                 on_old_jobs,
                 response,
             } => {
-                if let Some(user) = self.metrics.users.get_mut(&btcaddress)
-                    && let Some(worker) = user.workers.get_mut(&workername)
+                if let Some(worker) = self.worker_mut(&btcaddress, &workername) {
+                    worker.on_old_jobs.push(on_old_jobs);
+                }
+                let _ = response.send(());
+            }
+            MetricsMessage::WorkerCaughtUp {
+                btcaddress,
+                workername,
+                on_old_jobs,
+                response,
+            } => {
+                if let Some(worker) = self.worker_mut(&btcaddress, &workername)
+                    && let Some(entry) = worker
+                        .on_old_jobs
+                        .iter()
+                        .position(|entry| *entry == on_old_jobs)
                 {
-                    worker.on_old_jobs = on_old_jobs;
+                    worker.on_old_jobs.swap_remove(entry);
                 }
                 let _ = response.send(());
             }
@@ -737,15 +757,18 @@ impl MetricsActor {
             if !active {
                 self.worker_connections.remove(&identity);
             }
-            if let Some(user) = self.metrics.users.get_mut(&identity.0)
-                && let Some(worker) = user.workers.get_mut(&identity.1)
-            {
+            if let Some(worker) = self.worker_mut(&identity.0, &identity.1) {
                 worker.active = active;
-                if !active {
-                    worker.on_old_jobs = None;
-                }
             }
         }
+    }
+
+    fn worker_mut(&mut self, btcaddress: &str, workername: &str) -> Option<&mut Worker> {
+        self.metrics
+            .users
+            .get_mut(btcaddress)?
+            .workers
+            .get_mut(workername)
     }
 
     /// Commit metrics
@@ -896,15 +919,32 @@ impl MetricsHandle {
         .await
     }
 
-    /// Say that a worker goes on with an old job, or with `None` that it
-    /// takes up the new ones again.
-    pub async fn set_worker_on_old_jobs(
+    /// Say that a connection of a worker goes on with an old job, until
+    /// [`Self::worker_caught_up`] is told the same.
+    pub async fn worker_fell_behind(
         &self,
         btcaddress: String,
         workername: String,
-        on_old_jobs: Option<OnOldJobs>,
+        on_old_jobs: OnOldJobs,
     ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
-        self.ask(|response| MetricsMessage::SetWorkerOnOldJobs {
+        self.ask(|response| MetricsMessage::WorkerFellBehind {
+            btcaddress,
+            workername,
+            on_old_jobs,
+            response,
+        })
+        .await
+    }
+
+    /// Take back what [`Self::worker_fell_behind`] was told: the connection
+    /// takes up new jobs again, or it closed.
+    pub async fn worker_caught_up(
+        &self,
+        btcaddress: String,
+        workername: String,
+        on_old_jobs: OnOldJobs,
+    ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
+        self.ask(|response| MetricsMessage::WorkerCaughtUp {
             btcaddress,
             workername,
             on_old_jobs,

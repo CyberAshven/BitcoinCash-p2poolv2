@@ -409,7 +409,7 @@ mod tests {
             active: true,
             best_share: 800,
             best_share_ever: 1500,
-            on_old_jobs: None,
+            on_old_jobs: Vec::new(),
         };
 
         let worker2 = Worker {
@@ -418,7 +418,7 @@ mod tests {
             active: false,
             best_share: 600,
             best_share_ever: 0,
-            on_old_jobs: None,
+            on_old_jobs: Vec::new(),
         };
 
         user1.workers.insert("worker1".to_string(), worker1);
@@ -509,7 +509,7 @@ mod tests {
             active: true,
             best_share: 500,
             best_share_ever: 500,
-            on_old_jobs: None,
+            on_old_jobs: Vec::new(),
         };
 
         user1.workers.insert("".to_string(), worker_with_empty_name);
@@ -556,7 +556,7 @@ mod tests {
             active: true,
             best_share: 500,
             best_share_ever: 500,
-            on_old_jobs: None,
+            on_old_jobs: Vec::new(),
         };
         let user = User {
             last_share_at: recent,
@@ -596,7 +596,7 @@ mod tests {
             active: true,
             best_share: 500,
             best_share_ever: 500,
-            on_old_jobs: None,
+            on_old_jobs: Vec::new(),
         };
         let user = User {
             last_share_at: recent,

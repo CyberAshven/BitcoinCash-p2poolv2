@@ -90,8 +90,12 @@ async fn a_miner_that_stays_behind_is_said_once() {
 async fn an_answer_to_a_newer_job_catches_up() {
     let mut answers = answered_the_first_of_two();
     advance(BEHIND_AFTER).await;
-    assert!(is_behind(answers.answered(1)));
-    assert_eq!(answers.answered(2), Some(JobAnswer::CaughtUp));
+    let Some(JobAnswer::Behind(behind)) = answers.answered(1) else {
+        panic!("a miner two minutes on an old job is behind");
+    };
+    assert_eq!(answers.behind(), Some(behind));
+    assert_eq!(answers.answered(2), Some(JobAnswer::CaughtUp(behind)));
+    assert_eq!(answers.behind(), None);
 }
 
 #[tokio::test(start_paused = true)]
