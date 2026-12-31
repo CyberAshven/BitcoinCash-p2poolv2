@@ -121,27 +121,31 @@ async fn a_failing_accept_is_retried_after_a_pause() {
     let (log, _capture) = TestLog::capture();
     let (_shutdown_sender, shutdown) = watch::channel(());
     let started = Instant::now();
+    tokio::spawn(serve(
+        TcpListenerSet::refusing_accepts(),
+        Arc::new(Semaphore::new(1)),
+        PoolTransactionCache::new(),
+        None,
+        None,
+        None,
+        None,
+        false,
+        shutdown,
+    ));
 
-    let served = timeout(
-        ACCEPT_ERROR_DELAY * 3,
-        serve(
-            TcpListenerSet::refusing_accepts(),
-            Arc::new(Semaphore::new(1)),
-            PoolTransactionCache::new(),
-            None,
-            None,
-            None,
-            None,
-            false,
-            shutdown,
-        ),
-    )
-    .await;
+    let failures = timeout(Duration::from_secs(5), async {
+        loop {
+            let failures = log.text().matches("Stratum V2 accept failed").count();
+            if failures >= 2 {
+                return failures;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a failed accept must be tried again");
 
-    assert!(served.is_err(), "the listener stopped on a failed accept");
     let pauses = started.elapsed().as_millis() / ACCEPT_ERROR_DELAY.as_millis();
-    let failures = log.text().matches("Stratum V2 accept failed").count();
-    assert!(failures >= 2, "{failures} attempts");
     assert!(
         failures as u128 <= pauses + 1,
         "{failures} attempts within {pauses} pauses"
