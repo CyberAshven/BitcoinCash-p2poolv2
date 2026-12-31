@@ -4,6 +4,7 @@
 
 use crate::accounting::stats::pool_local_stats::load_pool_local_stats;
 use crate::accounting::stats::user::User;
+use crate::accounting::stats::worker::OnOldJobs;
 use crate::accounting::{payout::simple_pplns::SimplePplnsShare, stats::pool_local_stats};
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::store::found_block::FoundBlock;
@@ -332,6 +333,12 @@ pub enum MetricsMessage {
         workername: String,
         response: oneshot::Sender<()>,
     },
+    SetWorkerOnOldJobs {
+        btcaddress: String,
+        workername: String,
+        on_old_jobs: Option<OnOldJobs>,
+        response: oneshot::Sender<()>,
+    },
     Commit {
         response: oneshot::Sender<String>,
     },
@@ -544,6 +551,19 @@ impl MetricsActor {
                 self.mark_worker_inactive(btcaddress, workername);
                 let _ = response.send(());
             }
+            MetricsMessage::SetWorkerOnOldJobs {
+                btcaddress,
+                workername,
+                on_old_jobs,
+                response,
+            } => {
+                if let Some(user) = self.metrics.users.get_mut(&btcaddress)
+                    && let Some(worker) = user.workers.get_mut(&workername)
+                {
+                    worker.on_old_jobs = on_old_jobs;
+                }
+                let _ = response.send(());
+            }
             MetricsMessage::Commit { response } => {
                 let result = self.commit();
                 let _ = response.send(result);
@@ -721,6 +741,9 @@ impl MetricsActor {
                 && let Some(worker) = user.workers.get_mut(&identity.1)
             {
                 worker.active = active;
+                if !active {
+                    worker.on_old_jobs = None;
+                }
             }
         }
     }
@@ -868,6 +891,23 @@ impl MetricsHandle {
         self.ask(|response| MetricsMessage::IncrementWorkerCount {
             btcaddress,
             workername,
+            response,
+        })
+        .await
+    }
+
+    /// Say that a worker goes on with an old job, or with `None` that it
+    /// takes up the new ones again.
+    pub async fn set_worker_on_old_jobs(
+        &self,
+        btcaddress: String,
+        workername: String,
+        on_old_jobs: Option<OnOldJobs>,
+    ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
+        self.ask(|response| MetricsMessage::SetWorkerOnOldJobs {
+            btcaddress,
+            workername,
+            on_old_jobs,
             response,
         })
         .await

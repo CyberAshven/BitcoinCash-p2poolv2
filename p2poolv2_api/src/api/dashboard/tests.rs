@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, Request, header};
 use p2poolv2_lib::accounting::payout::simple_pplns::SimplePplnsShare;
 use p2poolv2_lib::accounting::stats::metrics;
 use p2poolv2_lib::accounting::stats::user::User;
-use p2poolv2_lib::accounting::stats::worker::Worker;
+use p2poolv2_lib::accounting::stats::worker::{OnOldJobs, Worker};
 use p2poolv2_lib::address::bch_share::{BchShareAddress, CashAddrType, encode_cashaddr};
 use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
 use p2poolv2_lib::node::actor::NodeHandle;
@@ -1024,6 +1024,10 @@ fn a_miner_row_serializes_as_the_wasm_app_reads_it() {
             best_share: 5,
             last_share_at: 9,
             hashrate: Some(2.0),
+            on_old_jobs: Some(OnOldJobs {
+                since: 7,
+                coinbase_size: Some(6_255),
+            }),
         }],
         accepted_work: 10,
         best_share: 5,
@@ -1041,7 +1045,8 @@ fn a_miner_row_serializes_as_the_wasm_app_reads_it() {
                 "accepted_work": 10,
                 "best_share": 5,
                 "last_share_at": 9,
-                "hashrate": 2.0
+                "hashrate": 2.0,
+                "on_old_jobs": { "since": 7, "coinbase_size": 6_255 }
             }],
             "accepted_work": 10,
             "best_share": 5,
@@ -1065,6 +1070,7 @@ fn online_counts_count_active_workers() {
                 best_share: 1,
                 last_share_at: 1,
                 hashrate: None,
+                on_old_jobs: None,
             })
             .collect(),
         accepted_work: 1,
@@ -1115,6 +1121,7 @@ fn online_counts_from_metrics_counts_the_same_way_as_online_counts() {
                 best_share: 1,
                 last_share_at: 1,
                 hashrate: None,
+                on_old_jobs: None,
             })
             .collect(),
         accepted_work: 1,

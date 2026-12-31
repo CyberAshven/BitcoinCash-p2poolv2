@@ -4,6 +4,7 @@ use crate::accounting::payout::sharechain_pplns::pplns_window::MockPplnsWindow;
 use crate::accounting::stats::metrics::{
     self, stopped_test_metrics_handle, test_metrics_handle_measuring,
 };
+use crate::accounting::stats::worker::Worker;
 use crate::node::weak_share_worker::WeakShareNetwork;
 use crate::pool_difficulty::{AsertParent, MockPoolDifficulty};
 use crate::shares::auxpow::{AuxProof, Disclosure};
@@ -4162,6 +4163,115 @@ async fn a_new_tip_keeps_the_previous_tips_jobs_and_older_ones_are_stale() {
         short_extranonce_reply(&mut channels, channel_id, first + 1_000).await,
         "invalid-job-id"
     );
+}
+
+/// The worker of the channel [`on_a_job_that_was_replaced`] opens, as the
+/// node's figures show it.
+async fn the_only_worker(metrics: &MetricsHandle) -> Worker {
+    let metrics = metrics.get_metrics().await;
+    let user = metrics.users.values().next().unwrap();
+    user.workers.values().next().unwrap().clone()
+}
+
+/// An extended channel whose miner answered its first job and then got a
+/// second one, with the ids of both.
+async fn on_a_job_that_was_replaced(ctx: StratumContext) -> (MiningChannels, u32, [u32; 2]) {
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let mut open = open_extended_request(&bch_identity());
+    let opened = channels
+        .handle(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            &mut open,
+            Some(prepared_on_parent(0x31)),
+        )
+        .await
+        .unwrap();
+    let mut success_payload = payload(&opened[0]);
+    let channel_id = OpenExtendedMiningChannelSuccess::from_bytes(&mut success_payload)
+        .unwrap()
+        .channel_id;
+    let first = extended_job_id(&opened);
+    short_extranonce_reply(&mut channels, channel_id, first).await;
+    let second = extended_job_id(&channels.on_template(&prepared_on_parent(0x32)).await);
+    (channels, channel_id, [first, second])
+}
+
+/// The device that cannot read a job goes on with the last one it could
+/// read (#428). The node's figures say so, with the size of the coinbase
+/// it was given.
+#[tokio::test]
+async fn a_miner_that_stays_on_an_old_job_is_shown_with_its_worker() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let metrics = ctx.metrics.clone();
+    let (mut channels, channel_id, [first, _]) = on_a_job_that_was_replaced(ctx).await;
+    let coinbase_size = prepared_on_parent(0x32).coinbase_size() as u64;
+    tokio::time::pause();
+    tokio::time::advance(BEHIND_AFTER).await;
+
+    short_extranonce_reply(&mut channels, channel_id, first).await;
+
+    let on_old_jobs = the_only_worker(&metrics).await.on_old_jobs.unwrap();
+    assert_eq!(on_old_jobs.coinbase_size, Some(coinbase_size));
+}
+
+#[tokio::test]
+async fn a_miner_that_takes_up_the_new_job_is_no_longer_shown() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let metrics = ctx.metrics.clone();
+    let (mut channels, channel_id, [first, second]) = on_a_job_that_was_replaced(ctx).await;
+    tokio::time::pause();
+    tokio::time::advance(BEHIND_AFTER).await;
+    short_extranonce_reply(&mut channels, channel_id, first).await;
+
+    short_extranonce_reply(&mut channels, channel_id, second).await;
+
+    assert_eq!(the_only_worker(&metrics).await.on_old_jobs, None);
+}
+
+#[tokio::test]
+async fn a_miner_that_disconnects_is_no_longer_shown_on_an_old_job() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let metrics = ctx.metrics.clone();
+    let (mut channels, channel_id, [first, _]) = on_a_job_that_was_replaced(ctx).await;
+    tokio::time::pause();
+    tokio::time::advance(BEHIND_AFTER).await;
+    short_extranonce_reply(&mut channels, channel_id, first).await;
+
+    channels.close_channel(channel_id).await;
+
+    assert_eq!(the_only_worker(&metrics).await.on_old_jobs, None);
+}
+
+/// An id the channel never gave out says nothing about the miner's job, and
+/// must not hide that it is on an old one.
+#[tokio::test]
+async fn an_unknown_job_id_is_no_answer_to_a_newer_job() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let metrics = ctx.metrics.clone();
+    let (mut channels, channel_id, [first, second]) = on_a_job_that_was_replaced(ctx).await;
+    tokio::time::pause();
+    tokio::time::advance(BEHIND_AFTER).await;
+    short_extranonce_reply(&mut channels, channel_id, second + 1_000).await;
+
+    short_extranonce_reply(&mut channels, channel_id, first).await;
+
+    assert!(the_only_worker(&metrics).await.on_old_jobs.is_some());
+}
+
+/// Every refusal counts, not only a hash below the channel's target: a
+/// miner whose work was all refused as stale left the figure at 0.
+#[tokio::test]
+async fn a_stale_submission_counts_as_refused() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let metrics = ctx.metrics.clone();
+    let (mut channels, channel_id, [first, _]) = on_a_job_that_was_replaced(ctx).await;
+    channels.on_template(&prepared_on_parent(0x33)).await;
+    let before = metrics.get_metrics().await.rejected_total;
+
+    let reply = short_extranonce_reply(&mut channels, channel_id, first).await;
+
+    assert_eq!(reply, "stale-share");
+    assert_eq!(metrics.get_metrics().await.rejected_total, before + 1);
 }
 
 /// Open extended channel 1 for the miner the declared job fixture pays.

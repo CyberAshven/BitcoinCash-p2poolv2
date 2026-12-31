@@ -19,6 +19,18 @@ use serde::{Deserialize, Serialize};
 /// Workers inactive for longer than this are removed from stats.
 pub const WORKER_EXPIRY_SECS: u64 = 6 * 60 * 60;
 
+/// A worker that still hands in hashes of an old job although the chain moved
+/// on.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OnOldJobs {
+    /// When the first job on a new parent went out that it did not take up,
+    /// in seconds since the epoch.
+    pub since: u64,
+    /// Bytes of the newest job's coinbase, `None` for a miner that is not
+    /// shown it.
+    pub coinbase_size: Option<u64>,
+}
+
 /// Worker record, captures username, id, and hashrate stats
 #[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Worker {
@@ -32,6 +44,10 @@ pub struct Worker {
     pub best_share: u64,
     /// Best ever share, loaded from disk on startup
     pub best_share_ever: u64,
+    /// Set while the worker goes on with an old job. It belongs to a
+    /// connection, so it is not saved.
+    #[serde(skip)]
+    pub on_old_jobs: Option<OnOldJobs>,
 }
 
 impl Worker {

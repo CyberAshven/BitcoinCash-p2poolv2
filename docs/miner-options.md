@@ -230,6 +230,9 @@ A Stratum V1 device gets the whole coinbase of each job, also behind a
 translator, and its firmware has little room for it. The coinbase pays every
 miner directly and grows by 34 bytes with each. A device that cannot read it
 often gives no error: it goes on with an old job, and none of its work counts.
+The node notices a miner that still hands in work on an old job two minutes
+after the chain moved on. It logs a warning with the size of the newest
+coinbase, and the Miners page shows the same under the worker.
 
 `max-coinbase=` names the longest coinbase the device can read, in bytes:
 

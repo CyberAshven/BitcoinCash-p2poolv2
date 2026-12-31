@@ -24,6 +24,7 @@ use crate::api::endpoints::share_address::ShareAddressResponse;
 use bitcoin::{Amount, BlockHash, CompactTarget, Denomination, Target};
 use maud::{DOCTYPE, Html, html};
 use out_of_band::ExtraFees;
+use p2poolv2_lib::accounting::stats::worker::OnOldJobs;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
 use p2poolv2_lib::node::trusted_share::{self, DeepSplitStage, DeepSplitStatus, ShareToCopy};
@@ -453,6 +454,8 @@ pub(crate) struct WorkerRow {
     /// trailing ten minutes, in hashes per second, or `None` before its
     /// first one (rendered as a dash).
     pub(crate) hashrate: Option<f64>,
+    /// Set while it goes on with an old job although the chain moved on.
+    pub(crate) on_old_jobs: Option<OnOldJobs>,
 }
 
 /// A miner on this node, for the miners page. `/miners` serves the same rows
@@ -1948,8 +1951,25 @@ fn worker_rows(now: u64, workers: &[WorkerRow], hashrate: bool) -> Html {
                 (last_seen(now, worker.last_share_at))
                 span {}
             }
+            @if let Some(on_old_jobs) = &worker.on_old_jobs {
+                p.worker-note { (on_old_jobs_note(now, on_old_jobs)) }
+            }
         }
     }
+}
+
+/// What the owner of a worker that goes on with an old job should know.
+fn on_old_jobs_note(now: u64, on_old_jobs: &OnOldJobs) -> String {
+    let mut note = format!(
+        "Works on an old job. The chain moved on {} and it did not follow, so its work earns little or nothing.",
+        fmt_ago(now, on_old_jobs.since)
+    );
+    if let Some(bytes) = on_old_jobs.coinbase_size {
+        note.push_str(&format!(
+            " The newest job has a coinbase of {bytes} bytes; a device that cannot read that many needs max-coinbase= in its login."
+        ));
+    }
+    note
 }
 
 pub(crate) fn miners(view: &MinersView) -> Html {
@@ -1973,7 +1993,12 @@ pub(crate) fn miners(view: &MinersView) -> Html {
                             summary.grid-row {
                                 span { (first_rank + index + 1) }
                                 a.addr href=(miner_href(&miner.address)) title=(miner.address) { (miner.address) }
-                                span { (miner.workers.iter().filter(|worker| worker.active).count()) " / " (miner.workers.len()) }
+                                span {
+                                    (miner.workers.iter().filter(|worker| worker.active).count()) " / " (miner.workers.len())
+                                    @if miner.workers.iter().any(|worker| worker.on_old_jobs.is_some()) {
+                                        " " span.badge-warn { "old job" }
+                                    }
+                                }
                                 span { (optional(miner.hashrate, fmt_hashrate)) }
                                 span { (fmt_difficulty(miner.accepted_work as f64)) }
                                 span { (miner.payout_fraction.map(percent).unwrap_or_else(|| "—".to_string())) }
@@ -3097,6 +3122,33 @@ mod tests {
         );
         let first = pager("/dashboard", Paging { page: 1, pages: 2 }).into_string();
         assert!(first.contains("aria-disabled=\"true\" rel=\"prev\""));
+    }
+
+    #[test]
+    fn a_worker_on_an_old_job_is_told_the_size_of_the_coinbase() {
+        let note = on_old_jobs_note(
+            900,
+            &OnOldJobs {
+                since: 600,
+                coinbase_size: Some(6_255),
+            },
+        );
+        assert!(note.contains("moved on 5 min ago"));
+        assert!(note.contains("6255 bytes"));
+        assert!(note.contains("max-coinbase="));
+    }
+
+    #[test]
+    fn a_worker_that_is_not_shown_the_coinbase_is_told_nothing_of_it() {
+        let note = on_old_jobs_note(
+            900,
+            &OnOldJobs {
+                since: 600,
+                coinbase_size: None,
+            },
+        );
+        assert!(note.contains("moved on 5 min ago"));
+        assert!(!note.contains("coinbase"));
     }
 
     #[test]

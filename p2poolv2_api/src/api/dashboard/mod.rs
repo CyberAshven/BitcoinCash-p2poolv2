@@ -514,6 +514,7 @@ pub(crate) async fn local_miners(state: &AppState) -> Vec<MinerRow> {
                         .workers
                         .get(&(address.clone(), name.clone()))
                         .map(|stat| stat.hashrate),
+                    on_old_jobs: worker.on_old_jobs,
                 })
                 .collect();
             workers.sort_by(|left, right| left.name.cmp(&right.name));

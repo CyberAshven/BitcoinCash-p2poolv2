@@ -44,6 +44,7 @@ use crate::api::endpoints::share::{BitcoinHeaderOutput, ShareLookupOutput, WeakS
 use crate::api::endpoints::share_address::describe_share_address;
 use bitcoin::BlockHash;
 use bitcoin::hashes::Hash;
+use p2poolv2_lib::accounting::stats::worker::OnOldJobs;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
 use p2poolv2_lib::node::trusted_share::{
@@ -412,6 +413,10 @@ fn worker(active: bool) -> WorkerRow {
         best_share: 5,
         last_share_at: 900,
         hashrate: None,
+        on_old_jobs: (!active).then_some(OnOldJobs {
+            since: 700,
+            coinbase_size: Some(6_255),
+        }),
     }
 }
 
