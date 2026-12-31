@@ -12,7 +12,9 @@
 //!
 //! Each acceptance also snapshots the block effort metric (work since the
 //! previous find and the network difficulty at that moment) into the
-//! AcceptedBlockEffort column family, keyed by the accepted blockhash.
+//! AcceptedBlockEffort column family, keyed by the accepted blockhash. Beside
+//! it goes the height of the confirmed share chain, where the work of the
+//! next round begins.
 //!
 //! An accepted block that later leaves BCHN's best chain, orphaned by a
 //! Bitcoin Cash reorganisation, moves to the OrphanedFoundBlocks column
@@ -34,6 +36,10 @@ use std::collections::HashMap;
 
 /// Size of the big endian bitcoin height prefix in a block record key.
 const HEIGHT_KEY_PREFIX_LENGTH: usize = 8;
+
+/// Follows the blockhash in the AcceptedBlockEffort key of the share chain's
+/// height at the effort reset.
+const RESET_HEIGHT_KEY_SUFFIX: u8 = b'h';
 
 /// A Bitcoin Cash block candidate, accepted only after BCHN verification.
 ///
@@ -206,6 +212,15 @@ pub(super) fn found_block_key(bitcoin_height: u64, bitcoin_blockhash: &BlockHash
 /// makes.
 fn effort_key(bitcoin_blockhash: &BlockHash) -> Vec<u8> {
     encode::serialize(bitcoin_blockhash)
+}
+
+/// The AcceptedBlockEffort key of the share chain's height at the reset. It is
+/// an entry of its own and no field of the snapshot, so a node that returns to
+/// a version without it still reads the snapshots.
+fn effort_reset_height_key(bitcoin_blockhash: &BlockHash) -> Vec<u8> {
+    let mut key = effort_key(bitcoin_blockhash);
+    key.push(RESET_HEIGHT_KEY_SUFFIX);
+    key
 }
 
 impl Encodable for EffortSnapshot {
@@ -440,9 +455,10 @@ impl Store {
     }
 
     /// Keep the effort snapshot taken when a find reset the block effort
-    /// metric, written right after [`Self::record_accepted_found_block`]
-    /// inserts the accepted block. The snapshot is an annotation: if it
-    /// cannot be written the accepted block still stands, without effort.
+    /// metric, and the height of the confirmed share chain at that moment,
+    /// written right after [`Self::record_accepted_found_block`] inserts the
+    /// accepted block. Both are annotations: if they cannot be written the
+    /// accepted block still stands, without effort.
     pub(crate) fn set_accepted_found_block_effort(
         &self,
         bitcoin_blockhash: &BlockHash,
@@ -458,25 +474,48 @@ impl Store {
             effort_key(bitcoin_blockhash),
             encode::serialize(&snapshot),
         );
+        match self.get_top_confirmed_height() {
+            Ok(height) => batch.put_cf(
+                &column_family,
+                effort_reset_height_key(bitcoin_blockhash),
+                encode::serialize(&height),
+            ),
+            // No share chain yet, so there is no height to keep.
+            Err(StoreError::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
         self.commit_batch(batch)?;
         Ok(())
     }
 
     /// The effort snapshot kept for an accepted block, `None` when the
     /// block was accepted before snapshots were kept or its snapshot failed
-    /// to write. Read-write and read-only opens both open the effort column
-    /// family; a store without one reads as having no snapshots.
+    /// to write.
     pub fn get_accepted_found_block_effort(
         &self,
         bitcoin_blockhash: &BlockHash,
     ) -> Result<Option<EffortSnapshot>, StoreError> {
+        self.get_effort_entry(effort_key(bitcoin_blockhash))
+    }
+
+    /// The height of the confirmed share chain when an accepted block reset
+    /// the block effort metric, `None` for a block without a snapshot or one
+    /// accepted before this height was kept.
+    pub fn get_effort_reset_height(
+        &self,
+        bitcoin_blockhash: &BlockHash,
+    ) -> Result<Option<u32>, StoreError> {
+        self.get_effort_entry(effort_reset_height_key(bitcoin_blockhash))
+    }
+
+    /// Decode the AcceptedBlockEffort entry at `key`. Read-write and read-only
+    /// opens both open the column family; a store without one reads as having
+    /// no entries.
+    fn get_effort_entry<T: Decodable>(&self, key: Vec<u8>) -> Result<Option<T>, StoreError> {
         let Some(column_family) = self.db.cf_handle(&ColumnFamily::AcceptedBlockEffort) else {
             return Ok(None);
         };
-        match self
-            .db
-            .get_pinned_cf(&column_family, effort_key(bitcoin_blockhash))?
-        {
+        match self.db.get_pinned_cf(&column_family, key)? {
             Some(value) => Ok(Some(encode::deserialize(&value)?)),
             None => Ok(None),
         }
