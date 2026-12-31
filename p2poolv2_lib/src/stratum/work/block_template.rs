@@ -148,6 +148,17 @@ impl TryFrom<TemplateTransaction> for Transaction {
 }
 
 impl BlockTemplate {
+    /// Whether `newer` differs from this template only in what the mempool
+    /// changes: the transactions, what they pay, and the time.
+    pub fn only_transactions_changed(&self, newer: &Self) -> bool {
+        self.previousblockhash == newer.previousblockhash
+            && self.bits == newer.bits
+            && self.height == newer.height
+            && self.version == newer.version
+            && self.sizelimit == newer.sizelimit
+            && self.sigoplimit == newer.sigoplimit
+    }
+
     /// Check that every rule the template marks required (`!` prefix) is one
     /// P2Poolv2 implements (`bitcoindrpc::SUPPORTED_RULES`, the same list it
     /// declares in `getblocktemplate`).
@@ -661,6 +672,34 @@ mod tests {
 
     /// A node's template carries no mark, so it allows any time, as on
     /// mainnet.
+    #[test]
+    fn a_template_with_other_transactions_changed_only_in_them() {
+        let template: BlockTemplate = serde_json::from_str(BCHN_TEMPLATE).unwrap();
+        let mut newer = template.clone();
+        newer.transactions.push(bch_template_transaction(1));
+        newer.coinbasevalue += 1_000;
+        newer.curtime += 10;
+        assert!(template.only_transactions_changed(&newer));
+    }
+
+    #[test]
+    fn a_template_of_another_block_changed_in_more_than_its_transactions() {
+        let template: BlockTemplate = serde_json::from_str(BCHN_TEMPLATE).unwrap();
+        let changes: [fn(&mut BlockTemplate); 6] = [
+            |newer| newer.previousblockhash = "00".repeat(32),
+            |newer| newer.bits = "1d00ffff".to_string(),
+            |newer| newer.height += 1,
+            |newer| newer.version += 1,
+            |newer| newer.sizelimit += 1,
+            |newer| newer.sigoplimit += 1,
+        ];
+        for change in changes {
+            let mut newer = template.clone();
+            change(&mut newer);
+            assert!(!template.only_transactions_changed(&newer));
+        }
+    }
+
     #[test]
     fn a_template_without_a_mark_allows_any_time() {
         let template: BlockTemplate = serde_json::from_str(BCHN_TEMPLATE).unwrap();

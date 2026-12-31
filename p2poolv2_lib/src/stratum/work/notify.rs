@@ -45,6 +45,9 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, error, info, warn};
 
+mod refresh;
+use refresh::Refresh;
+
 /// Session-level context for building notify messages.
 ///
 /// Groups parameters that remain constant across the notifier loop.
@@ -641,6 +644,10 @@ fn publish_prepared_notify_checked(
 /// connections close on that withdrawal, rather than leaving miners hashing a
 /// stale previousblockhash. The worker stays available for the next template or
 /// a rebuild of the latest template, and recovery always clears previous jobs.
+///
+/// A template that only brings new transactions waits for the next job, or for
+/// `REFRESH_INTERVAL` after the last one (`Refresh`).
+///
 /// Returns when the command channel or all template receivers have closed.
 ///
 /// On Bitcoin Cash `share_transaction_pool` supplies the share transactions
@@ -698,8 +705,24 @@ pub async fn start_notify(
 
     let mut latest_template: Option<Arc<BlockTemplate>> = None;
     let mut work_available = false;
+    let mut refresh = Refresh::default();
 
-    while let Some(cmd) = notifier_rx.recv().await {
+    loop {
+        let cmd = tokio::select! {
+            cmd = notifier_rx.recv() => match cmd {
+                Some(cmd) => cmd,
+                None => return,
+            },
+            () = refresh.due() => match &latest_template {
+                Some(template) => NotifyCmd::SendToAll {
+                    template: Arc::clone(template),
+                },
+                None => {
+                    refresh.withdrawn();
+                    continue;
+                }
+            },
+        };
         match cmd {
             NotifyCmd::SendToAll { template } => {
                 // New bits on the same parent, as a test network's
@@ -709,7 +732,19 @@ pub async fn start_notify(
                     || latest_template.as_ref().unwrap().previousblockhash
                         != template.previousblockhash
                     || latest_template.as_ref().unwrap().bits != template.bits;
+                let only_transactions = latest_template
+                    .as_ref()
+                    .is_some_and(|latest| latest.only_transactions_changed(&template));
                 latest_template = Some(Arc::clone(&template));
+                // After a deep split this publish withdraws the work instead.
+                if !clean_jobs
+                    && only_transactions
+                    && !trusted_share::is_deep_split_stopped()
+                    && refresh.holds(template.coinbasevalue)
+                {
+                    debug!("Only new transactions: they go out with the next job");
+                    continue;
+                }
 
                 match publish_prepared_notify(
                     &template,
@@ -717,7 +752,10 @@ pub async fn start_notify(
                     &mut notify_context,
                     &template_tx,
                 ) {
-                    Ok(published) => work_available = published,
+                    Ok(published) => {
+                        work_available = published;
+                        refresh.given(template.coinbasevalue);
+                    }
                     Err(error) => {
                         error!("Failed to publish notify, shutting down: {error}");
                         return;
@@ -732,7 +770,10 @@ pub async fn start_notify(
                 );
                 latest_template = Some(Arc::clone(&template));
                 match publish_prepared_notify(&template, true, &mut notify_context, &template_tx) {
-                    Ok(published) => work_available = published,
+                    Ok(published) => {
+                        work_available = published;
+                        refresh.given(template.coinbasevalue);
+                    }
                     Err(error) => {
                         error!("Failed to publish notify, shutting down: {error}");
                         return;
@@ -744,7 +785,10 @@ pub async fn start_notify(
                     debug!("NewNotify: sending notify with latest template");
                     match publish_prepared_notify(template, true, &mut notify_context, &template_tx)
                     {
-                        Ok(published) => work_available = published,
+                        Ok(published) => {
+                            work_available = published;
+                            refresh.given(template.coinbasevalue);
+                        }
                         Err(error) => {
                             error!("Failed to publish new notify, shutting down: {error}");
                             return;
@@ -757,6 +801,7 @@ pub async fn start_notify(
             NotifyCmd::Withdraw => {
                 let deep_split_stopped = trusted_share::is_deep_split_stopped();
                 let had_template = latest_template.take().is_some();
+                refresh.withdrawn();
                 if deep_split_stopped && (work_available || had_template) {
                     warn!(
                         "Withdrawing mining work: paused after a deep share-chain split; set [network] trusted_share and restart"
@@ -790,6 +835,7 @@ pub async fn start_notify(
 
 #[cfg(test)]
 mod tests {
+    use super::refresh::REFRESH_INTERVAL;
     use super::*;
     use crate::accounting::OutputPair;
     use crate::accounting::payout::payout_distribution::MockPayoutDistribution;
@@ -1471,6 +1517,7 @@ mod tests {
         assert_eq!(notify.params.nbits, "1d00ffff");
         assert!(notify.params.clean_jobs);
 
+        limit.coinbasevalue += limit.coinbasevalue / 100;
         notify_tx
             .send(NotifyCmd::SendToAll {
                 template: Arc::new(limit),
@@ -1491,13 +1538,17 @@ mod tests {
         task_handle.await.unwrap();
     }
 
-    /// The poller's withdrawal, once the node has given no template for a
-    /// minute, withdraws the published work. A new share cannot republish
-    /// the old template, and the node's next template brings work back with
-    /// clean jobs.
-    #[tokio::test]
-    async fn test_start_notify_withdraws_work_until_the_node_gives_a_template() {
-        let (template_tx, mut template_rx) = watch::channel(None);
+    /// The published work, as a miner's connection sees it.
+    type PublishedWork = watch::Receiver<Option<Arc<PreparedNotifyParams>>>;
+
+    /// A notifier on a share chain of nothing but its genesis, paying one
+    /// miner.
+    fn start_test_notifier() -> (
+        mpsc::Sender<NotifyCmd>,
+        PublishedWork,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (template_tx, template_rx) = watch::channel(None);
         let (notify_tx, notify_rx) = mpsc::channel(10);
         let mut chain_store_handle = ChainStoreHandle::default();
         let genesis = genesis_for_tests();
@@ -1555,6 +1606,117 @@ mod tests {
             )
             .await;
         });
+        (notify_tx, template_rx, task_handle)
+    }
+
+    fn regtest_template() -> BlockTemplate {
+        serde_json::from_str(include_str!(
+            "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+        ))
+        .unwrap()
+    }
+
+    async fn send_template(notify_tx: &mpsc::Sender<NotifyCmd>, template: &BlockTemplate) {
+        notify_tx
+            .send(NotifyCmd::SendToAll {
+                template: Arc::new(template.clone()),
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The parent and the value of the next work within `wait`, `None` when
+    /// none came.
+    async fn next_work(
+        template_rx: &mut PublishedWork,
+        wait: std::time::Duration,
+    ) -> Option<(String, u64)> {
+        tokio::time::timeout(wait, template_rx.changed())
+            .await
+            .ok()?
+            .unwrap();
+        let prepared = template_rx.borrow_and_update().clone().unwrap();
+        let template = prepared.template();
+        Some((template.previousblockhash.clone(), template.coinbasevalue))
+    }
+
+    /// A device can lose a second to every new job, so new transactions
+    /// alone wait for the interval.
+    #[tokio::test(start_paused = true)]
+    async fn new_transactions_alone_go_out_after_the_interval() {
+        let (notify_tx, mut template_rx, _notifier) = start_test_notifier();
+        let mut template = regtest_template();
+        send_template(&notify_tx, &template).await;
+        assert!(
+            next_work(&mut template_rx, REFRESH_INTERVAL)
+                .await
+                .is_some()
+        );
+        let second = std::time::Duration::from_secs(1);
+
+        template.coinbasevalue += 1;
+        send_template(&notify_tx, &template).await;
+
+        assert_eq!(
+            next_work(&mut template_rx, REFRESH_INTERVAL - second).await,
+            None
+        );
+        let (_, value) = next_work(&mut template_rx, second * 2).await.unwrap();
+        assert_eq!(value, template.coinbasevalue);
+    }
+
+    /// The next share's job carries the transactions that waited, and none
+    /// follows for them.
+    #[tokio::test(start_paused = true)]
+    async fn the_job_on_a_new_share_takes_the_waiting_transactions_along() {
+        let (notify_tx, mut template_rx, _notifier) = start_test_notifier();
+        let mut template = regtest_template();
+        send_template(&notify_tx, &template).await;
+        assert!(
+            next_work(&mut template_rx, REFRESH_INTERVAL)
+                .await
+                .is_some()
+        );
+        template.coinbasevalue += 1;
+        send_template(&notify_tx, &template).await;
+
+        notify_tx.send(NotifyCmd::NewNotify).await.unwrap();
+
+        let (_, value) = next_work(&mut template_rx, REFRESH_INTERVAL / 2)
+            .await
+            .unwrap();
+        assert_eq!(value, template.coinbasevalue);
+        assert_eq!(
+            next_work(&mut template_rx, REFRESH_INTERVAL * 3).await,
+            None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_block_goes_out_at_once() {
+        let (notify_tx, mut template_rx, _notifier) = start_test_notifier();
+        let mut template = regtest_template();
+        send_template(&notify_tx, &template).await;
+        assert!(
+            next_work(&mut template_rx, REFRESH_INTERVAL)
+                .await
+                .is_some()
+        );
+
+        template.previousblockhash = "11".repeat(32);
+        send_template(&notify_tx, &template).await;
+
+        let next = next_work(&mut template_rx, std::time::Duration::from_secs(1)).await;
+        assert_eq!(next.unwrap().0, template.previousblockhash);
+    }
+
+    /// The poller's withdrawal, once the node has given no template for a
+    /// minute, withdraws the published work. A new share cannot republish
+    /// the old template, and the node's next template brings work back with
+    /// clean jobs.
+    #[tokio::test]
+    async fn test_start_notify_withdraws_work_until_the_node_gives_a_template() {
+        let (notify_tx, mut template_rx, task_handle) = start_test_notifier();
         let template: BlockTemplate = serde_json::from_str(include_str!(
             "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
         ))

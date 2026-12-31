@@ -61,6 +61,14 @@ when a block was announced and the template still builds on the old parent
 (Knuth announces a block before its templates do); the regular poll then stays
 ten seconds after the announcement.
 
+A template that only brings new transactions does not make a job of its own at
+once. Some devices lose time to every new job: an Avalon Nano 3 hands in
+nothing for a second after each. The next share, some ten seconds later,
+gives the miners a job with the newest template anyway, so the transactions
+wait for it, for at most a minute (`stratum/work/notify/refresh.rs`). A new
+block, new nBits, or a template worth 1% more than the miners' job goes out at
+once.
+
 - With `node_p2p_address` it also fetches one when BCHN announces a block on
   its P2P port, as jtoomim's p2pool did (`stratum/node_p2p_listener.rs`):
   the node connects as a peer that relays no transactions, answers pings
