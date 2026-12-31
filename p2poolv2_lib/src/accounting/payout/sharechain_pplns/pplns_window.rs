@@ -1262,6 +1262,13 @@ pub struct MinerCredits {
     /// which is never drawn. A share owner has the level of the payee its own
     /// newest credited entry pays.
     pub payout_level: Option<u8>,
+    /// The weight of the slice that is drawn at `payout_level`, zero without
+    /// a level. For a payout address its own `weight`. For a share owner the
+    /// weight of the payee that gives its level, because the coinbase draws
+    /// the whole slice of a payout script, whoever's shares earned it; its
+    /// own `weight` when that is more, as right after it moved to another
+    /// payout address.
+    pub drawn_weight: u128,
 }
 
 impl MinerCredits {
@@ -1304,6 +1311,15 @@ impl MinerCredits {
     /// share or listing a credit the payee did not mine.
     fn add_cut(&mut self, weight: u128) {
         self.weight = self.weight.saturating_add(weight);
+    }
+
+    /// Give this share owner the payout level of `payee`, which its newest
+    /// credited entry pays, and the weight that is drawn at it.
+    fn set_payout_level_of(&mut self, payee: &MinerCredits) {
+        if payee.payout_level.is_some() {
+            self.payout_level = payee.payout_level;
+            self.drawn_weight = payee.drawn_weight.max(self.weight);
+        }
     }
 }
 
@@ -1989,8 +2005,9 @@ impl PplnsWindow {
         if self.payout_levels {
             set_payout_levels(&mut by_payout_key, &payout_levels);
             for (owner_credits, newest) in by_owner_key.iter_mut().zip(owner_newest) {
-                owner_credits.payout_level =
-                    newest.and_then(|(_, payee)| by_payout_key[payee].payout_level);
+                if let Some((_, payee)) = newest {
+                    owner_credits.set_payout_level_of(&by_payout_key[payee]);
+                }
             }
         }
         window_credits.by_payout_address = credited_by_value(payees.names, by_payout_key);
@@ -3429,18 +3446,20 @@ fn credited_by_value<'a, T: Clone + Eq + hash::Hash + 'a>(
     by_value
 }
 
-/// Give each miner's credits the payout level of its newest credited entry
-/// in the walk `levels` noted, unless a cut in the window pays it, in which
-/// case it is never drawn and has no level.
+/// Give each payee's credits the payout level of its newest credited entry
+/// in the walk `levels` noted, and its weight as the one drawn at it, unless a
+/// cut in the window pays it, in which case it is never drawn and has no
+/// level.
 fn set_payout_levels(credits_by_key: &mut [MinerCredits], levels: &PayeeLevels) {
     for (index, (miner_credits, newest)) in
         credits_by_key.iter_mut().zip(&levels.newest).enumerate()
     {
-        miner_credits.payout_level = if levels.never_drawn[index] {
-            None
-        } else {
-            (*newest).map(|newest| newest.level)
-        };
+        if !levels.never_drawn[index]
+            && let Some(newest) = newest
+        {
+            miner_credits.payout_level = Some(newest.level);
+            miner_credits.drawn_weight = miner_credits.weight;
+        }
     }
 }
 
@@ -7731,8 +7750,149 @@ mod tests {
             .unwrap();
 
         assert_eq!(credits.by_payout_address[&recipient].payout_level, None);
+        assert_eq!(credits.by_payout_address[&recipient].drawn_weight, 0);
         assert_eq!(credits.by_share_owner[&recipient_owner].payout_level, None);
+        assert_eq!(credits.by_share_owner[&recipient_owner].drawn_weight, 0);
         assert_eq!(credits.by_share_owner[&other_owner].payout_level, Some(4));
+    }
+
+    /// The coinbase draws one slice for a payout script, so each of the two
+    /// owners that mine to it has the script's whole weight drawn.
+    #[test]
+    fn test_window_credits_draw_the_whole_script_for_two_owners_of_one_payout_address() {
+        let mut window = PplnsWindow::new(Network::Regtest).for_chain(Chain::BitcoinCash);
+        let shared = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([1; 20]),
+            Network::Testnet,
+        ));
+        let first_owner = ShareOwner::CashP2pkh([0x11; 20]);
+        let second_owner = ShareOwner::CashP2pkh([0x22; 20]);
+        let anchor = BlockHash::from_byte_array([2; 32]);
+        let mut newer =
+            window.build_confirmed_entry(anchor, 1, shared.clone(), first_owner, 3, vec![]);
+        newer.payout_level = 4;
+        let mut older = window.build_confirmed_entry(
+            BlockHash::from_byte_array([1; 32]),
+            0,
+            shared.clone(),
+            second_owner,
+            2,
+            vec![],
+        );
+        older.payout_level = 5;
+        window.confirmed_entries.push_back(newer);
+        window.confirmed_entries.push_back(older);
+
+        let credits = window
+            .get_window_credits_from_start_hash(
+                anchor,
+                100_u128.into(),
+                &MockChainStoreHandle::default(),
+                10,
+            )
+            .unwrap();
+
+        assert_eq!(credits.by_payout_address[&shared].weight, 50);
+        assert_eq!(credits.by_payout_address[&shared].drawn_weight, 50);
+        assert_eq!(credits.by_share_owner[&first_owner].weight, 30);
+        assert_eq!(credits.by_share_owner[&first_owner].drawn_weight, 50);
+        assert_eq!(credits.by_share_owner[&second_owner].weight, 20);
+        assert_eq!(credits.by_share_owner[&second_owner].drawn_weight, 50);
+    }
+
+    /// An owner with a payout address of its own has its own weight drawn,
+    /// not that of the other payees in the window.
+    #[test]
+    fn test_window_credits_draw_its_own_weight_for_an_owner_alone_on_its_payout_address() {
+        let mut window = PplnsWindow::new(Network::Regtest).for_chain(Chain::BitcoinCash);
+        let owner = ShareOwner::CashP2pkh([0x11; 20]);
+        let other_owner = ShareOwner::CashP2pkh([0x22; 20]);
+        let anchor = BlockHash::from_byte_array([2; 32]);
+        let mut newer = window.build_confirmed_entry(
+            anchor,
+            1,
+            PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([1; 20]),
+                Network::Testnet,
+            )),
+            owner,
+            3,
+            vec![],
+        );
+        newer.payout_level = 4;
+        let mut older = window.build_confirmed_entry(
+            BlockHash::from_byte_array([1; 32]),
+            0,
+            PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([2; 20]),
+                Network::Testnet,
+            )),
+            other_owner,
+            2,
+            vec![],
+        );
+        older.payout_level = 5;
+        window.confirmed_entries.push_back(newer);
+        window.confirmed_entries.push_back(older);
+
+        let credits = window
+            .get_window_credits_from_start_hash(
+                anchor,
+                100_u128.into(),
+                &MockChainStoreHandle::default(),
+                10,
+            )
+            .unwrap();
+
+        assert_eq!(credits.by_share_owner[&owner].weight, 30);
+        assert_eq!(credits.by_share_owner[&owner].drawn_weight, 30);
+        assert_eq!(credits.by_share_owner[&other_owner].weight, 20);
+        assert_eq!(credits.by_share_owner[&other_owner].drawn_weight, 20);
+    }
+
+    /// An owner that just moved to a new payout address has only its newest
+    /// share there. Its own weight is what the new address will be drawn with.
+    #[test]
+    fn test_window_credits_draw_its_own_weight_for_an_owner_that_just_moved() {
+        let mut window = PplnsWindow::new(Network::Regtest).for_chain(Chain::BitcoinCash);
+        let new_address = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([1; 20]),
+            Network::Testnet,
+        ));
+        let old_address = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([2; 20]),
+            Network::Testnet,
+        ));
+        let owner = ShareOwner::CashP2pkh([0x11; 20]);
+        let anchor = BlockHash::from_byte_array([2; 32]);
+        let mut newer =
+            window.build_confirmed_entry(anchor, 1, new_address.clone(), owner, 2, vec![]);
+        newer.payout_level = 4;
+        let mut older = window.build_confirmed_entry(
+            BlockHash::from_byte_array([1; 32]),
+            0,
+            old_address,
+            owner,
+            3,
+            vec![],
+        );
+        older.payout_level = 5;
+        window.confirmed_entries.push_back(newer);
+        window.confirmed_entries.push_back(older);
+
+        let credits = window
+            .get_window_credits_from_start_hash(
+                anchor,
+                100_u128.into(),
+                &MockChainStoreHandle::default(),
+                10,
+            )
+            .unwrap();
+
+        assert_eq!(credits.by_payout_address[&new_address].drawn_weight, 20);
+        assert_eq!(credits.by_share_owner[&owner].payout_level, Some(4));
+        assert_eq!(credits.by_share_owner[&owner].weight, 50);
+        assert_eq!(credits.by_share_owner[&owner].drawn_weight, 50);
     }
 
     /// A share owner that moved to another payout address has the level of

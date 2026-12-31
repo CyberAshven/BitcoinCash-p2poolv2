@@ -266,6 +266,9 @@ An address with nothing in the window gets zero counts and an empty
 | `share_fraction`  | `number` | `share_count` / `window.share_count`: its share of the window     |
 | `payout_fraction` | `number` | `weight` / `window.weight`: its fraction of the next block's PPLNS payout |
 | `payout_level`, `payout_level_satoshis` | `number` | Bitcoin Cash: the level its slice of a block is drawn at, and the smallest payment at that level. A share chain address has the level of the payout address its newest entry pays. `null` on Bitcoin, with nothing in the window, and when that payout address receives a donation or fee, which is never drawn |
+| `expected_income_a_month` | `number` | Estimated satoshis a month from its own weight, at the pool's recent block rate. `null` without a template or a pool hashrate |
+| `expected_payments_a_month` | `number` | Estimated payments a month at `payout_level`, at most one a block. The coinbase draws the whole slice of a payout address, so a share chain address has the payments of the payout address that gives its level, also when others mine to it. `null` without a level, a template or a pool hashrate |
+| `monthly_swing`   | `number` | Estimated distance of a month's income from its mean, as a fraction of it; the same slice decides whether the draw adds to it |
 | `shares`          | `array`  | Shares and uncles it earns weight from, newest first, at most `limit` |
 
 Each `shares` entry has `blockhash`, `height` (an uncle is credited at the

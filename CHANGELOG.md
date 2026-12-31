@@ -1168,6 +1168,11 @@ genesis re-pin.
   month and the swing of the draw to a miner whose payout address receives a
   donation or fee. Such an address is never drawn. The share address now gives
   the level of the payout address its newest entry pays.
+- `/miner` asked by a share address gives the payments a month, and the draw's
+  part of the monthly swing, of the payout address its newest entry pays. The
+  coinbase draws that address as a whole, so two share addresses that mine to one
+  payout address each showed too few payments and too large a swing. Income and
+  `payout_fraction` stay those of the share address.
 - `/payouts` spells and sorts the payees once for each new share instead of on
   every request.
 - On a phone the dashboard no longer runs off the side: the time range buttons

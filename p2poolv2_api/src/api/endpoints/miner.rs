@@ -166,7 +166,10 @@ pub struct MinerResponse {
     /// `payout_level`: the pool's blocks a month, from its recent hashrate
     /// and the current template's target, times the share of a block's draw
     /// its slice of the template's coinbase value wins on average, at most
-    /// one a block. Null without a level, a template or a pool hashrate.
+    /// one a block. The coinbase draws the whole slice of a payout address,
+    /// so a share chain address has the payments of the payout address that
+    /// gives its level, also when others mine to it. Null without a level, a
+    /// template or a pool hashrate.
     pub expected_payments_a_month: Option<f64>,
     /// An estimate of the satoshis a month this address can expect: its
     /// slice of the template's coinbase value, `payout_fraction` of it, on
@@ -183,11 +186,11 @@ pub struct MinerResponse {
     pub recent_window: Option<(usize, u64)>,
     /// An estimate of how far a month's income strays from its mean, as a
     /// fraction of it: `sqrt(1 / credits a month + 1 / pool blocks a month)`,
-    /// with `1 / payments a month` added under the root when its slice of a
-    /// block is below its payout level and the draw pays it. Its credits a
-    /// month are its shares, uncles and weak shares in the window over the
-    /// window's time span. Null without credits, a window span, a template or
-    /// a pool hashrate.
+    /// with `1 / payments a month` added under the root when the slice of a
+    /// block that `expected_payments_a_month` goes by is below its payout
+    /// level and the draw pays it. Its credits a month are its shares, uncles
+    /// and weak shares in the window over the window's time span. Null without
+    /// credits, a window span, a template or a pool hashrate.
     pub monthly_swing: Option<f64>,
     /// This address's shares and uncles, newest first, at most `limit`.
     pub shares: Vec<MinerShare>,
@@ -831,13 +834,14 @@ fn build_response(
         .map(|credit| miner_share(credit, app_config.cash_network))
         .collect();
     let payout_fraction = fraction(miner_credits.weight, window_credits.window_weight);
+    let drawn_fraction = fraction(miner_credits.drawn_weight, window_credits.window_weight);
     let expected_payments_a_month =
         miner_credits
             .payout_level
             .zip(pool_blocks)
             .map(|(level, pool_blocks)| {
                 expected_payments_a_month(
-                    payout_fraction * pool_blocks.coinbase_value as f64,
+                    drawn_fraction * pool_blocks.coinbase_value as f64,
                     level,
                     pool_blocks.blocks_per_second,
                 )
@@ -852,7 +856,7 @@ fn build_response(
         pool_blocks
             .zip(window_span_seconds)
             .and_then(|(pool_blocks, span_seconds)| {
-                miner_monthly_swing(miner_credits, payout_fraction, pool_blocks, span_seconds)
+                miner_monthly_swing(miner_credits, drawn_fraction, pool_blocks, span_seconds)
             });
 
     MinerResponse {
@@ -881,19 +885,20 @@ fn build_response(
     }
 }
 
-/// The monthly swing of a miner with `miner_credits` and `payout_fraction`
-/// of a window spanning `span_seconds`, on the pool's `pool_blocks`
+/// The monthly swing of a miner with `miner_credits` of a window spanning
+/// `span_seconds`, on the pool's `pool_blocks`
 /// ([`MinerResponse::monthly_swing`]). The draw adds its own swing only when
-/// the miner's slice of a block is below its payout level.
+/// the slice of a block that is drawn, `drawn_fraction` of it, is below the
+/// miner's payout level.
 fn miner_monthly_swing(
     miner_credits: &MinerCredits,
-    payout_fraction: f64,
+    drawn_fraction: f64,
     pool_blocks: PoolBlocks,
     span_seconds: u32,
 ) -> Option<f64> {
     let credits =
         miner_credits.share_count + miner_credits.uncle_count + miner_credits.weak_share_count;
-    let amount_per_block = payout_fraction * pool_blocks.coinbase_value as f64;
+    let amount_per_block = drawn_fraction * pool_blocks.coinbase_value as f64;
     let draw_payments_a_month = miner_credits
         .payout_level
         .filter(|level| amount_per_block < level_amount(*level) as f64)
@@ -1954,6 +1959,7 @@ mod tests {
                     weight: 1,
                     credits: Vec::new(),
                     payout_level: Some(5),
+                    drawn_weight: 1,
                 },
             )]),
             weight_scale: 1,
@@ -2011,6 +2017,7 @@ mod tests {
                     weight: 1,
                     credits: Vec::new(),
                     payout_level: Some(5),
+                    drawn_weight: 1,
                 },
             )]),
             weight_scale: 1,
@@ -2044,6 +2051,215 @@ mod tests {
         assert!((swing - expected_swing).abs() < 1e-12, "{swing}");
     }
 
+    /// 5,000 satoshis a block of its own on a payout address that is drawn
+    /// with 10,000: the income is the owner's, the draw's payments and swing
+    /// are those of the payout address.
+    #[test]
+    fn a_share_address_has_the_payments_of_the_payout_address_it_shares() {
+        let owner = ShareOwner::CashP2pkh([0x55; 20]);
+        let window_credits = WindowCredits {
+            anchor_height: 200,
+            newest_height: Some(100),
+            oldest_height: Some(0),
+            window_share_count: 101,
+            window_weight: 1_000_000,
+            weight_scale: 1,
+            by_payout_address: HashMap::new(),
+            by_share_owner: HashMap::from([(
+                owner,
+                MinerCredits {
+                    share_count: 2,
+                    uncle_count: 1,
+                    weak_share_count: 7,
+                    weight: 5_000,
+                    credits: Vec::new(),
+                    payout_level: Some(5),
+                    drawn_weight: 10_000,
+                },
+            )]),
+        };
+        let app_config = AppConfig {
+            network: Network::Regtest,
+            cash_network: Some(BchShareNetwork::Regtest),
+            cors_allowed: false,
+        };
+
+        let response = build_response(
+            &MinerAddress::ShareOwner(owner),
+            BlockHash::all_zeros(),
+            &window_credits,
+            10,
+            &app_config,
+            Some(PoolBlocks {
+                coinbase_value: 1_000_000,
+                blocks_per_second: ONE_BLOCK_A_DAY,
+            }),
+            Some(86_400),
+        );
+
+        assert_eq!(response.payout_fraction, 0.005);
+        let income = response.expected_income_a_month.unwrap();
+        assert!((income - 150_000.0).abs() < 1e-3, "{income}");
+        let payments = response.expected_payments_a_month.unwrap();
+        assert!((payments - 300_000.0 / 17_472.0).abs() < 1e-9, "{payments}");
+        let swing = response.monthly_swing.unwrap();
+        let expected_swing = (1.0 / 300.0 + 1.0 / 30.0 + 17_472.0 / 300_000.0_f64).sqrt();
+        assert!((swing - expected_swing).abs() < 1e-12, "{swing}");
+    }
+
+    #[test]
+    fn a_shared_slice_one_satoshi_below_the_level_is_drawn() {
+        let owner = ShareOwner::CashP2pkh([0x55; 20]);
+        let window_credits = WindowCredits {
+            anchor_height: 200,
+            newest_height: Some(100),
+            oldest_height: Some(0),
+            window_share_count: 101,
+            window_weight: 1_000_000,
+            weight_scale: 1,
+            by_payout_address: HashMap::new(),
+            by_share_owner: HashMap::from([(
+                owner,
+                MinerCredits {
+                    share_count: 2,
+                    uncle_count: 1,
+                    weak_share_count: 7,
+                    weight: 5_000,
+                    credits: Vec::new(),
+                    payout_level: Some(5),
+                    drawn_weight: 17_471,
+                },
+            )]),
+        };
+        let app_config = AppConfig {
+            network: Network::Regtest,
+            cash_network: Some(BchShareNetwork::Regtest),
+            cors_allowed: false,
+        };
+
+        let response = build_response(
+            &MinerAddress::ShareOwner(owner),
+            BlockHash::all_zeros(),
+            &window_credits,
+            10,
+            &app_config,
+            Some(PoolBlocks {
+                coinbase_value: 1_000_000,
+                blocks_per_second: ONE_BLOCK_A_DAY,
+            }),
+            Some(86_400),
+        );
+
+        let payments = response.expected_payments_a_month.unwrap();
+        assert!(
+            (payments - 30.0 * 17_471.0 / 17_472.0).abs() < 1e-9,
+            "{payments}"
+        );
+        let swing = response.monthly_swing.unwrap();
+        let expected_swing = (1.0 / 300.0 + 1.0 / 30.0 + 17_472.0 / (30.0 * 17_471.0_f64)).sqrt();
+        assert!((swing - expected_swing).abs() < 1e-12, "{swing}");
+    }
+
+    #[test]
+    fn a_shared_slice_at_the_level_is_paid_every_block() {
+        let owner = ShareOwner::CashP2pkh([0x55; 20]);
+        let window_credits = WindowCredits {
+            anchor_height: 200,
+            newest_height: Some(100),
+            oldest_height: Some(0),
+            window_share_count: 101,
+            window_weight: 1_000_000,
+            weight_scale: 1,
+            by_payout_address: HashMap::new(),
+            by_share_owner: HashMap::from([(
+                owner,
+                MinerCredits {
+                    share_count: 2,
+                    uncle_count: 1,
+                    weak_share_count: 7,
+                    weight: 5_000,
+                    credits: Vec::new(),
+                    payout_level: Some(5),
+                    drawn_weight: 17_472,
+                },
+            )]),
+        };
+        let app_config = AppConfig {
+            network: Network::Regtest,
+            cash_network: Some(BchShareNetwork::Regtest),
+            cors_allowed: false,
+        };
+
+        let response = build_response(
+            &MinerAddress::ShareOwner(owner),
+            BlockHash::all_zeros(),
+            &window_credits,
+            10,
+            &app_config,
+            Some(PoolBlocks {
+                coinbase_value: 1_000_000,
+                blocks_per_second: ONE_BLOCK_A_DAY,
+            }),
+            Some(86_400),
+        );
+
+        let payments = response.expected_payments_a_month.unwrap();
+        assert!((payments - 30.0).abs() < 1e-9, "{payments}");
+        let swing = response.monthly_swing.unwrap();
+        let expected_swing = (1.0 / 300.0 + 1.0 / 30.0_f64).sqrt();
+        assert!((swing - expected_swing).abs() < 1e-12, "{swing}");
+    }
+
+    #[test]
+    fn a_shared_slice_one_satoshi_above_the_level_is_paid_every_block() {
+        let owner = ShareOwner::CashP2pkh([0x55; 20]);
+        let window_credits = WindowCredits {
+            anchor_height: 200,
+            newest_height: Some(100),
+            oldest_height: Some(0),
+            window_share_count: 101,
+            window_weight: 1_000_000,
+            weight_scale: 1,
+            by_payout_address: HashMap::new(),
+            by_share_owner: HashMap::from([(
+                owner,
+                MinerCredits {
+                    share_count: 2,
+                    uncle_count: 1,
+                    weak_share_count: 7,
+                    weight: 5_000,
+                    credits: Vec::new(),
+                    payout_level: Some(5),
+                    drawn_weight: 17_473,
+                },
+            )]),
+        };
+        let app_config = AppConfig {
+            network: Network::Regtest,
+            cash_network: Some(BchShareNetwork::Regtest),
+            cors_allowed: false,
+        };
+
+        let response = build_response(
+            &MinerAddress::ShareOwner(owner),
+            BlockHash::all_zeros(),
+            &window_credits,
+            10,
+            &app_config,
+            Some(PoolBlocks {
+                coinbase_value: 1_000_000,
+                blocks_per_second: ONE_BLOCK_A_DAY,
+            }),
+            Some(86_400),
+        );
+
+        let payments = response.expected_payments_a_month.unwrap();
+        assert!((payments - 30.0).abs() < 1e-9, "{payments}");
+        let swing = response.monthly_swing.unwrap();
+        let expected_swing = (1.0 / 300.0 + 1.0 / 30.0_f64).sqrt();
+        assert!((swing - expected_swing).abs() < 1e-12, "{swing}");
+    }
+
     #[test]
     fn a_miner_without_a_window_span_has_income_but_no_swing() {
         let payout = PayoutAddress::from(Address::p2pkh(
@@ -2065,6 +2281,7 @@ mod tests {
                     weight: 1,
                     credits: Vec::new(),
                     payout_level: Some(5),
+                    drawn_weight: 1,
                 },
             )]),
             weight_scale: 1,
