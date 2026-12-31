@@ -1419,6 +1419,14 @@ genesis re-pin.
   and wallets on the other address family could not connect. An address
   that fails to bind is logged and skipped; the server stops only when none
   binds (upstream `p2poolv2` #903; Stratum V2 is this fork's own).
+- A node that runs out of open files no longer fills its disk with one line.
+  Every accept on the Stratum V2 port then fails at once while the miner that
+  asked keeps waiting, and the node tried again without a pause: 1.4 GB of
+  `Stratum V2 accept failed` in 14 seconds. It now waits 100 ms after a failed
+  accept, as the Electrum server did, and takes the miner once files are free
+  again. The compose files for Docker and Umbrel set the limit to 65,536 files,
+  as the systemd units do: Docker 29 and later give a container 1,024. No
+  share-chain rule, message or store change.
 - `network.max_requests_per_second = 0` is refused when the config loads. It
   used to pass, and the per-peer rate limiter then panicked on the first
   peer connection (upstream `p2poolv2` #895).

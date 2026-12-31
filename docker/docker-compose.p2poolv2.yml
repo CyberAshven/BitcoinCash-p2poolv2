@@ -70,6 +70,13 @@ services:
         exec /usr/local/bin/p2poolv2 "$$@"
       - p2poolv2
     network_mode: host
+    # LimitNOFILE of p2poolv2@.service. Docker 29 and later give a container
+    # 1,024 files, which the miners, the peers, the web port and the store
+    # would have to share.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     volumes:
       - p2poolv2_data:/p2poolv2
       - ../${P2POOL_CONFIG:-config-docker.sample.toml}:/etc/p2poolv2/config.toml:ro
