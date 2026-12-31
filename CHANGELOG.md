@@ -1214,7 +1214,7 @@ genesis re-pin.
   tickets only while it is of use. It goes when the wallet ends it, does not
   answer or owns no shares here; before, every further ticket waited five
   minutes for such a wallet until the node was restarted. It stays when the
-  user declines one signature, for which WalletConnect had to pair again. A
+  wallet refuses one request, for which WalletConnect had to pair again. A
   WalletConnect session on another network, or without the methods the node
   needs, is refused at the wallet too, not on the page alone.
 - A WalletConnect wallet that sends faster than the node reads no longer fills
