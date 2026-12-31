@@ -451,7 +451,10 @@ node holds no transactions and the service is off.
   addresses 0-99 on each path, hashes their compressed public keys, and
   matches one with share work in the last week. WalletConnect HD answers
   `bch_getAddresses` and `bch_signMessage` over a pure-Rust WalletConnect v2
-  session, and its relay keeps a request while the wallet is offline. A
+  session, and its relay keeps a request while the wallet is offline.
+  Cashonize shares only the address its user picks while pairing. That has to
+  be the one that owns the shares, and an address without coins is in the list
+  only once its option "Hide zero balances" is off. A
   visitor's connection ends after its one signature, in the wallet too. An
   operator's pairing stays in memory for later tickets, also when the wallet
   refuses one of them, until the node stops or the wallet ends it, does not

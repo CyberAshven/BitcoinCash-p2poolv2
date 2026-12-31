@@ -71,7 +71,8 @@ found, so a miner whose first shares are newer types the two addresses in.
 After a start the instance connects no wallet here until it has counted the
 week. That takes a few minutes, and longer in a pool that finds few shares;
 the two addresses can be typed in at any time. A wallet that names one address
-gets it for both. With WizardConnect the instance learns every receiving and
+gets it for both; Cashonize names the one its user picks while pairing over
+WalletConnect. With WizardConnect the instance learns every receiving and
 change address of the wallet, later ones too, so on an instance that should
 not know them the two addresses are better typed in. The buttons are there
 while the instance's out-of-band service is on.
