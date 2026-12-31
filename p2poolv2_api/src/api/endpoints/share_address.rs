@@ -37,8 +37,9 @@ const OWN_WALLET_NOTE: &str = "The owner has to be an address of a wallet whose 
      own shares you can sell.";
 
 /// Said when the payout address has the owner's key.
-const ONE_KEY_NOTE: &str = "One key receives your payouts and owns your shares. A fresh receiving \
-     address of the same wallet as the owner keeps the two apart.";
+const ONE_KEY_NOTE: &str = "One key receives your payouts and owns your shares, so spending either \
+     shows its public key. A fresh receiving address of the same wallet as the owner keeps the two \
+     apart.";
 
 /// Query parameters of `GET /share_address`.
 #[derive(Deserialize)]

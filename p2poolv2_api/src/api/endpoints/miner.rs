@@ -321,9 +321,9 @@ impl MinerWindowSource {
         }
     }
 
-    /// Who holds the payout right of each share the window caches, as of the
-    /// share at `anchor`. Built once per anchor on a blocking thread, as
-    /// `snapshot_at` builds its own.
+    /// Who holds the payout right of each share from `anchor` down to the
+    /// oldest one the window caches. Built once per anchor on a blocking
+    /// thread, as `snapshot_at` builds its own.
     pub(crate) async fn share_rights_at(
         &self,
         anchor: BlockHash,

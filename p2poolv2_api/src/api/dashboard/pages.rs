@@ -2321,7 +2321,8 @@ fn share_address_form(form: &ShareAddressForm, payout_example: &str) -> Html {
                             "Password: " code { (login.password) }
                             @if let Some(short_password) = login.short_password {
                                 br;
-                                "Short form: " code { (short_password) }
+                                "Short form, for firmware that cuts a password: "
+                                code { (short_password) }
                             }
                         }
                         li {

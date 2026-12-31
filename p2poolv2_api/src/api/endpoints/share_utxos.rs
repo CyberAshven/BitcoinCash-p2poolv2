@@ -26,7 +26,7 @@ use axum::{
     extract::{Query, State},
     response::Response,
 };
-use bitcoin::OutPoint;
+use bitcoin::{BlockHash, OutPoint};
 use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::{
     ChainDepths, ShareRightRecord, ShareRightsSnapshot,
 };
@@ -196,14 +196,7 @@ pub(crate) async fn share_utxos(
 
     let chain_store_handle = state.chain_store_handle.clone();
     let tip = run_store_read(&state.store_reads, move || {
-        chain_store_handle
-            .get_chain_tip()
-            .map_err(|error| match error {
-                StoreError::NotFound(_) => {
-                    ApiError::NotFound("No confirmed chain tip found".to_string())
-                }
-                error => read_error(error),
-            })
+        confirmed_tip(&chain_store_handle)
     })
     .await?;
     let rights = window_source
@@ -222,10 +215,24 @@ fn read_error(error: StoreError) -> ApiError {
     ApiError::ServerError(format!("Failed to read the share chain: {error}"))
 }
 
+/// Said when the share chain moved between two reads, and while a share is
+/// confirmed by its header before the node has its body.
 fn chain_changed() -> ApiError {
     ApiError::ServiceUnavailable(
-        "The share chain changed while it was read, retry shortly".to_string(),
+        "The share chain changed or is still loading, retry shortly".to_string(),
     )
+}
+
+/// The confirmed tip now. The store reads the height of the tip and then the
+/// share there, and a reorganisation to fewer shares in between leaves none
+/// at that height.
+fn confirmed_tip(chain_store_handle: &ChainStoreHandle) -> Result<BlockHash, ApiError> {
+    chain_store_handle
+        .get_chain_tip()
+        .map_err(|error| match error {
+            StoreError::NotFound(_) => chain_changed(),
+            error => read_error(error),
+        })
 }
 
 /// The answer to `lookup` at the tip `rights` were read at. The outputs are
@@ -239,7 +246,7 @@ fn answer_at(
     app_config: &AppConfig,
 ) -> Result<ShareUtxosResponse, ApiError> {
     let (total, outputs) = look_up(lookup, rights, chain_store_handle, app_config)?;
-    if chain_store_handle.get_chain_tip().map_err(read_error)? != rights.anchor {
+    if confirmed_tip(chain_store_handle)? != rights.anchor {
         return Err(chain_changed());
     }
     Ok(ShareUtxosResponse {
@@ -279,7 +286,8 @@ fn look_up(
                 .filter(|right| right.holder == *holder)
                 .collect();
             //* Every right sits on an output of the chain it was read from. One
-            //* that is missing means the chain was reorganised in between.
+            //* that is missing means that the chain was reorganised in between
+            //* or that the share's body is still on its way.
             let outputs = held
                 .iter()
                 .filter(|right| right.share_height <= *newest_height)
@@ -294,7 +302,9 @@ fn look_up(
                 .iter()
                 .find(|right| right.outpoint == *outpoint);
             let output = output_at(*outpoint, right)?.ok_or_else(|| {
-                ApiError::NotFound(format!("No confirmed share has the output {outpoint}"))
+                ApiError::NotFound(format!(
+                    "No confirmed share on this node has the output {outpoint}"
+                ))
             })?;
             Ok((1, vec![output]))
         }
@@ -657,14 +667,16 @@ mod tests {
         assert_eq!(below_it["outputs"], json!([]));
     }
 
-    /// The store confirms a share before the window caches it. Who asks in
-    /// between gets the whole list too: it is kept for as long as that share
-    /// is the tip.
+    /// The store confirms shares before the window caches them. Who asks in
+    /// between gets the whole list too: it is kept for as long as the newest
+    /// of them is the tip.
     #[tokio::test]
-    async fn test_a_share_is_listed_before_the_window_caches_it() {
+    async fn test_shares_are_listed_before_the_window_caches_them() {
         let (state, shares, _temp_dir) = build_test_state().await;
         let fifth = mined_by(MINER, &shares[4], 5).build();
         confirm_test_block(&state.chain_store_handle, &fifth).await;
+        let sixth = mined_by(MINER, &fifth, 6).build();
+        confirm_test_block(&state.chain_store_handle, &sixth).await;
 
         let answer = response_json(
             share_utxos(State(state), Query(address_query(share_address(MINER))))
@@ -673,17 +685,27 @@ mod tests {
         )
         .await;
 
-        assert_eq!(answer["chain_tip_height"], 5);
-        assert_eq!(answer["total"], 3);
+        assert_eq!(answer["chain_tip_height"], 6);
+        assert_eq!(answer["total"], 4);
         let newest = &answer["outputs"][0];
-        assert_eq!(newest["outpoint"], coinbase_outpoint(&fifth).to_string());
-        assert_eq!(newest["height"], 5);
+        assert_eq!(newest["outpoint"], coinbase_outpoint(&sixth).to_string());
+        assert_eq!(newest["height"], 6);
         assert_eq!(
             newest["payout_right"]["share_hash"],
+            sixth.block_hash().to_string()
+        );
+        assert_eq!(newest["payout_right"]["share_height"], 6);
+        assert_eq!(newest["payout_right"]["holder"], share_address(MINER));
+        let next = &answer["outputs"][1];
+        assert_eq!(next["outpoint"], coinbase_outpoint(&fifth).to_string());
+        assert_eq!(next["height"], 5);
+        assert_eq!(
+            next["payout_right"]["share_hash"],
             fifth.block_hash().to_string()
         );
-        assert_eq!(newest["payout_right"]["share_height"], 5);
-        assert_eq!(newest["payout_right"]["holder"], share_address(MINER));
+        assert_eq!(next["payout_right"]["share_height"], 5);
+        assert_eq!(answer["outputs"][2]["payout_right"]["share_height"], 4);
+        assert_eq!(answer["outputs"][3]["payout_right"]["share_height"], 2);
     }
 
     /// Share 5 sells share 4. The right of the tip before, on the output that
@@ -716,6 +738,22 @@ mod tests {
 
         assert!(!before.unwrap().outputs[0].spent);
         assert!(matches!(after, Err(ApiError::ServiceUnavailable(_))));
+    }
+
+    /// Between the height of the tip and the share there the chain can lose
+    /// that height. The store then answers as one without any share does, and
+    /// the wallet has to ask again.
+    #[tokio::test]
+    async fn test_a_tip_that_is_gone_is_asked_for_again() {
+        let (state, shares, _temp_dir) = build_test_state().await;
+        let (without_shares, _empty_dir) =
+            setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Regtest).await;
+
+        let there = confirmed_tip(&state.chain_store_handle);
+        let gone = confirmed_tip(&without_shares);
+
+        assert_eq!(there.unwrap(), shares[4].block_hash());
+        assert!(matches!(gone, Err(ApiError::ServiceUnavailable(_))));
     }
 
     /// The change of a sale has no payout right, so only its outpoint finds

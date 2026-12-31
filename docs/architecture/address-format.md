@@ -470,8 +470,10 @@ payout address has to be P2PKH, and leaving `p2p=` out never means it.
 Never use it with an exchange's deposit address: the exchange has the key, so
 the shares would be the exchange's to sell. The node cannot tell such an
 address from one of a miner's own wallet. One key also ties what a miner is
-paid to what it owns: a second receiving address for the shares keeps the two
-apart, and the payout address can then be of any type.
+paid to what it owns, and spending either shows the public key of both, which
+a quantum computer could one day turn into the private key. A second receiving
+address for the shares keeps the two apart, and the payout address can then be
+of any type.
 
 ### Which pool a share is on
 

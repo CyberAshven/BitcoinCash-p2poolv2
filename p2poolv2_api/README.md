@@ -444,6 +444,10 @@ The owner is never filled in from the payout address.
 password field and for a Stratum V2 channel. `short_password` is `p2p=self`
 when the payout address has the owner's key, otherwise `null`.
 
+The login is for a node that takes the owner from it. One whose operator set
+`miner_address` refuses any other owner
+([Miner options](../docs/miner-options.md#options)).
+
 An address that cannot be used gets `400`, with the reason in `error`.
 
 ### GET /share_utxos
@@ -470,6 +474,9 @@ found block can still pay. An output without a right, such as the change of a
 sale, is found by its outpoint alone, since the node keeps no list of outputs
 by script.
 
+Whoever runs the node can tell which addresses are asked for together. A
+wallet that keeps its addresses apart asks its own node.
+
 For the next page, ask again with `to` one below the last `share_height`. The
 pages fit together while `chain_tip_blockhash` stays the same.
 
@@ -491,9 +498,9 @@ Each output:
 | `height`                 | `number`       | Height of the confirmed share that carries it |
 | `units`                  | `number`       | The share units in it; a share mines 100,000,000 |
 | `script_pubkey`          | `string`       | The script that spends it (hex)           |
-| `coinbase_root_height`   | `number\|null` | Height of the oldest share the units were mined in |
+| `coinbase_root_height`   | `number\|null` | Height of the oldest share the units were mined in; `null` when the node does not know it |
 | `first_spendable_height` | `number\|null` | The first share that may spend it, for an output a miner was paid with; `null` for any other |
-| `last_spendable_height`  | `number\|null` | The last share that may spend it before it expires. A sale does not extend it |
+| `last_spendable_height`  | `number\|null` | The last share that may spend it before it expires. A sale does not extend it. `null` without a known root: no share may spend it |
 | `spent`                  | `boolean`      | Whether a confirmed share has spent it    |
 | `spendable`              | `boolean`      | Whether the next share could carry a transaction that spends it |
 | `htlc_locked`            | `boolean`      | Whether it is locked in a sale: its script is P2SH32, which on the share chain only the trading contract can spend |
@@ -534,10 +541,11 @@ is worth is not in the answer: it depends on the blocks the pool will find.
 
 - `400` -- neither `address` nor `outpoint`, or both; one that is malformed or
   for another network; `limit` out of range.
-- `404` -- no confirmed share has the outpoint, or the node has no payout
-  rights.
-- `503` -- as for `/miner`, or the share chain changed while it was read. Ask
-  again.
+- `404` -- no confirmed share on this node has the outpoint, or the node has
+  no payout rights. A node prunes shares long after their outputs expired, and
+  during its first sync it does not have all of them yet.
+- `503` -- as for `/miner`, or the share chain changed while it was read or is
+  still loading. Ask again.
 
 ### GET /hashrate
 
