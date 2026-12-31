@@ -120,15 +120,18 @@ count in red at zero.
 - Message rates are capped per peer (`max_*_per_second`).
 - The web port (API and dashboard) takes its connections from the same number
   of open files as the miners, the peers and the share store. It takes at most
-  one for every twenty files the node may open: 3,276 at the 65,536 files the
-  node asks the system for when it starts. Further clients wait in the
-  system's queue until a connection closes. A connection closes when the head
-  of a request is not complete 35 seconds after the connection opened or the
-  last answer left, or when a request's body stands still that long. A
-  WebSocket and a request being answered keep their place, and so does a
-  client that does not read its answer. All visitors share the limit, so one
-  of them can still keep the others off the web port, though not the miners
-  and peers off the node.
+  one for every twenty files the node may open, and never more than 3,276, the
+  number for the 65,536 files that the node asks the system for when it
+  starts. Further clients wait in the system's queue until a connection
+  closes. A connection closes when the head of a request is not complete 35
+  seconds after the connection opened or the last answer left, or when a
+  request's body stands still that long. A WebSocket and a request being
+  answered keep their place, and so does a client that does not read its
+  answer. All visitors share the limit, so one of them can still keep the
+  others off the web port, though not the miners and peers off the node. The
+  container's health check asks the same port and fails then as well. Docker
+  only shows that, but a supervisor that restarts unhealthy containers would
+  cut off the miners.
 - Shares whose parent is unknown wait in memory, at most 1,024 blocks and
   32 MiB, each for at most 10 minutes, oldest out first. At the low share
   target ceiling they are cheap, so a flood can push out honest shares

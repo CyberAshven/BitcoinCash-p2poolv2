@@ -20,8 +20,8 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{Semaphore, watch};
-use tokio::time::Instant;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::time::{Instant, timeout_at};
 use tokio_util::io::InspectReader;
 use tower_http::timeout::RequestBodyTimeout;
 use tracing::{info, trace, warn};
@@ -32,8 +32,8 @@ use tracing::{info, trace, warn};
 /// keeps its connection, instead of asking just as it closes.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 
-/// A web port without a free place says so in the log at most this often.
-const FULL_WARNING_INTERVAL: Duration = Duration::from_secs(60);
+/// A warning whose cause lasts goes into the log this often.
+const WARNING_INTERVAL: Duration = Duration::from_secs(60);
 
 /// How many connections the web port serves at once in a process that may
 /// open `open_files` files: a twentieth of them, counting [`OPEN_FILES`] at
@@ -54,27 +54,62 @@ pub(crate) async fn serve(
     connection_limit: usize,
     stop: watch::Receiver<bool>,
 ) {
-    let places = Arc::new(Semaphore::new(connection_limit));
+    let mut places = Places::new(connection_limit);
     let mut next_warning = Instant::now();
     while let Some(accepted) = tokio::select! {
-        accepted = accept(&mut listeners, &places) => Some(accepted),
+        accepted = accept(&mut listeners, &mut places) => Some(accepted),
         () = stopped(stop.clone()) => None,
     } {
         match accepted {
             Ok(stream) => {
                 tokio::spawn(serve_connection(stream, app.clone(), stopped(stop.clone())));
             }
-            Err(error) => warn!("API server accept failed: {error}"),
-        }
-        if places.available_permits() == 0 && next_warning <= Instant::now() {
-            warn!(
-                "API server has {connection_limit} connections, as many as it serves at once; \
-                 others wait until one closes"
-            );
-            next_warning = Instant::now() + FULL_WARNING_INTERVAL;
+            Err(error) => {
+                if next_warning <= Instant::now() {
+                    warn!("API server accept failed: {error}");
+                    next_warning = Instant::now() + WARNING_INTERVAL;
+                }
+            }
         }
     }
     info!("API server stopped listening");
+}
+
+/// The places for connections. One that is taken is free again when its
+/// permit drops.
+struct Places {
+    free: Arc<Semaphore>,
+    total: usize,
+    next_warning: Instant,
+}
+
+impl Places {
+    fn new(total: usize) -> Self {
+        Self {
+            free: Arc::new(Semaphore::new(total)),
+            total,
+            next_warning: Instant::now(),
+        }
+    }
+
+    /// Take a place as soon as one is free. For as long as none is, the log
+    /// says so every [`WARNING_INTERVAL`].
+    async fn take(&mut self) -> io::Result<OwnedSemaphorePermit> {
+        loop {
+            if self.free.available_permits() == 0 && self.next_warning <= Instant::now() {
+                warn!(
+                    "API server has {} connections, as many as it serves at once; \
+                     others wait until one closes",
+                    self.total
+                );
+                self.next_warning = Instant::now() + WARNING_INTERVAL;
+            }
+            let place = Arc::clone(&self.free).acquire_owned();
+            if let Ok(place) = timeout_at(self.next_warning, place).await {
+                return place.map_err(io::Error::other);
+            }
+        }
+    }
 }
 
 /// Accept a connection once one of `places` is free.
@@ -83,12 +118,9 @@ pub(crate) async fn serve(
 /// WebSocket, and the place is free again only when that closes it.
 async fn accept(
     listeners: &mut TcpListenerSet,
-    places: &Arc<Semaphore>,
+    places: &mut Places,
 ) -> io::Result<impl AsyncRead + AsyncWrite + Send + Unpin + use<>> {
-    let place = Arc::clone(places)
-        .acquire_owned()
-        .await
-        .map_err(io::Error::other)?;
+    let place = places.take().await?;
     let (stream, _) = listeners.accept().await?;
     Ok(InspectReader::new(stream, move |_: &[u8]| {
         let _ = &place;

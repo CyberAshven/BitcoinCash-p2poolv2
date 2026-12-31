@@ -104,7 +104,7 @@ async fn a_stopped_server_takes_no_connection() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test(start_paused = true)]
-async fn a_failed_accept_gives_its_place_back() {
+async fn failing_accepts_go_on_and_are_logged_once_a_minute() {
     let (_stop_sender, stop_receiver) = watch::channel(false);
     let (log, _guard) = TestLog::capture();
     let serving = serve(
@@ -114,8 +114,8 @@ async fn a_failed_accept_gives_its_place_back() {
         stop_receiver,
     );
 
-    //* Without its place the second accept would wait for ever.
-    timeout(ACCEPT_ERROR_DELAY + MILLISECOND, serving)
+    //* If the first one kept its place, no accept and no line would follow.
+    timeout(WARNING_INTERVAL + ACCEPT_ERROR_DELAY * 2, serving)
         .await
         .unwrap_err();
 
@@ -164,7 +164,7 @@ async fn a_full_port_says_so_once_a_minute() {
 
     //* Full again after it.
     pause();
-    advance(FULL_WARNING_INTERVAL).await;
+    advance(WARNING_INTERVAL).await;
     resume();
     let mut third = TcpStream::connect(address).await.unwrap();
     third
@@ -175,6 +175,24 @@ async fn a_full_port_says_so_once_a_minute() {
     assert_eq!(
         log.text().matches("API server has 1 connections").count(),
         2
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_port_that_stays_full_says_so_every_minute() {
+    let (log, _guard) = TestLog::capture();
+    let mut places = Places::new(1);
+    let _taken = places.take().await.unwrap();
+
+    timeout(WARNING_INTERVAL * 5 / 2, places.take())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        log.text().matches("API server has 1 connections").count(),
+        3,
+        "{}",
+        log.text()
     );
 }
 
@@ -338,6 +356,21 @@ async fn a_stop_closes_a_silent_connection_at_once() {
 
     serve_connection(server, Router::new(), sleep(MILLISECOND)).await;
 
+    assert_eq!(started.elapsed(), MILLISECOND);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_closes_a_connection_that_rests_after_an_answer_at_once() {
+    let started = Instant::now();
+    let (mut client, server) = duplex(1_024);
+    let app = Router::new().route("/", get("answer"));
+    client.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+
+    serve_connection(server, app, sleep(MILLISECOND)).await;
+
+    let mut status = [0; 15];
+    client.read_exact(&mut status).await.unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200 OK");
     assert_eq!(started.elapsed(), MILLISECOND);
 }
 

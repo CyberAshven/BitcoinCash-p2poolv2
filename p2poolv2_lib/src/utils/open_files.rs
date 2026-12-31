@@ -54,8 +54,9 @@ mod tests {
         assert_eq!(open_file_limit(), Some(hard_limit));
 
         //* A system that allows one file less gives what it has.
-        setrlimit(Resource::NOFILE, 1_024, OPEN_FILES - 1).unwrap();
-        assert_eq!(raise_open_file_limit().unwrap(), OPEN_FILES - 1);
-        assert_eq!(open_file_limit(), Some(OPEN_FILES - 1));
+        let fewer_files = hard_limit.min(OPEN_FILES - 1);
+        setrlimit(Resource::NOFILE, 1_024, fewer_files).unwrap();
+        assert_eq!(raise_open_file_limit().unwrap(), fewer_files);
+        assert_eq!(open_file_limit(), Some(fewer_files));
     }
 }
