@@ -12,7 +12,7 @@ use p2poolv2_safa::claimer::wins::{
 };
 use p2poolv2_safa::{SplitCommitment, Vault, hash256, split_preimage, verify_transaction};
 use serde_json::{Value, json};
-use test_utils::{deployed_covenant, retired_covenant};
+use test_utils::{TEST_EMISSION, covenant, deployed_covenant, retired_covenant};
 
 const LIVE_WIN: &[u8] = include_bytes!("../test_data/tsafa-live-win-2026-12-31.jsonl");
 const SECOND_WIN: &[u8] = include_bytes!("../test_data/tsafa-live-win-2026-12-31-second.jsonl");
@@ -439,9 +439,50 @@ fn a_win_of_thread_1_builds_its_first_claim_on_chipnet() {
     );
 }
 
-/// A win commits to the `lock_hash` it was mined for. This one was mined for
-/// the retired deployment of 2026-10-29, so it claims no vault of the covenant
-/// `safa.cash` compiles to now.
+/// A win commits to the `lock_hash` it was mined for. The tests' covenant
+/// differs from the deployed one in its emission constants alone, and with
+/// them in its `lock_hash`: the live win claims no vault of it.
+#[test]
+fn a_win_cannot_claim_a_vault_of_a_covenant_with_another_lock_hash() {
+    let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
+    let deployment = json!({
+        "network": "chipnet", "threads": 4,
+        "supply_per_thread": TEST_EMISSION.supply_per_thread.to_string(),
+        "first_reward": TEST_EMISSION.first_reward.to_string(),
+        "category": CATEGORY_DISPLAY,
+    });
+    let vault = Vault {
+        category: hex::decode(CATEGORY_DISPLAY).unwrap(),
+        value: 2_000_000,
+        token_amount: TEST_EMISSION.supply_per_thread,
+        commitment: hex::decode("000000002e130600ffff001d").unwrap(),
+    };
+    assert_ne!(covenant().lock_hash, deployed_covenant().lock_hash);
+    let refused = build_win_claim(
+        &covenant(),
+        &deployment,
+        &win,
+        &VaultPoint {
+            txid: GENESIS_TXID.into(),
+            vout: 0,
+        },
+        &vault,
+        &[PAYOUT_SCRIPT.into()],
+        &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()],
+        1,
+    );
+    let Err(ClaimError::Invalid(message)) = refused else {
+        panic!("the win was taken: {refused:?}");
+    };
+    assert!(
+        message.starts_with("the covenant refuses this claim"),
+        "{message}"
+    );
+}
+
+/// The retired deployment of 2026-10-29 has another `lock_hash`, a longer
+/// state and another target rule. A win mined for it claims no vault of the
+/// covenant `safa.cash` compiles to now.
 #[test]
 fn a_win_of_the_retired_deployment_cannot_claim_a_vault_of_this_covenant() {
     let win = parse_win(RETIRED_WIN, RETIRED_CATEGORY_WIRE)
