@@ -196,30 +196,36 @@ pub async fn verify_bitcoin_cash_block(
 /// again after the waits of `poll` and logging progress, instead of failing
 /// immediately.
 ///
-/// The RPC client is built once and reused across polls. Once the node has
-/// said that it is syncing, its address and login are known to be right, so
-/// an error that may pass ([`BitcoindRpcError::is_transient`]), as while the
-/// node restarts, is waited out in the same way. Any other error is returned
-/// right away, and so is every error of the first question. If a shutdown is
-/// signalled via `shutdown_rx` while waiting, this returns early with
-/// `PreflightError::ShutdownRequested` instead of sleeping out the full
-/// interval.
+/// A shutdown signalled via `shutdown_rx` ends the wait at once with
+/// `PreflightError::ShutdownRequested`, also while a question is open: a node
+/// that hangs can leave one open for half a minute.
 pub async fn wait_for_bitcoin_node_synced(
     bitcoinrpc_config: &BitcoinRpcConfig,
     poll: SyncPoll,
     mut shutdown_rx: watch::Receiver<ShutdownReason>,
 ) -> Result<(), PreflightError> {
-    let bitcoind = BitcoindRpcClient::new(
-        &bitcoinrpc_config.url,
-        &bitcoinrpc_config.username,
-        &bitcoinrpc_config.password,
-    )
-    .map_err(PreflightError::Rpc)?;
+    let bitcoind = rpc_client(bitcoinrpc_config)?;
+    tokio::select! {
+        synced = ask_until_synced(&bitcoind, poll) => synced,
+        _ = shutdown_rx.changed() => Err(PreflightError::ShutdownRequested),
+    }
+}
 
+/// Ask `bitcoind` until it has synced, with the waits of `poll` in between.
+///
+/// Once the node has said that it is syncing, its address and login are known
+/// to be right, so an error that may pass
+/// ([`BitcoindRpcError::is_transient`]), as while the node restarts, is waited
+/// out in the same way. Any other error is returned right away, and so is
+/// every error of the first question.
+async fn ask_until_synced(
+    bitcoind: &BitcoindRpcClient,
+    poll: SyncPoll,
+) -> Result<(), PreflightError> {
     let mut wait = poll.initial;
     let mut has_answered = false;
     loop {
-        match check_synced(&bitcoind).await {
+        match check_synced(bitcoind).await {
             Ok(()) => return Ok(()),
             Err(PreflightError::NotSynced) => {
                 has_answered = true;
@@ -236,12 +242,7 @@ pub async fn wait_for_bitcoin_node_synced(
             }
             Err(e) => return Err(e),
         }
-        tokio::select! {
-            _ = tokio::time::sleep(wait) => {},
-            _ = shutdown_rx.changed() => {
-                return Err(PreflightError::ShutdownRequested);
-            }
-        }
+        tokio::time::sleep(wait).await;
         wait = poll.after(wait);
     }
 }
@@ -252,7 +253,7 @@ mod tests {
     use base64::Engine;
     use std::time::Instant;
     use wiremock::{
-        Mock, MockServer, ResponseTemplate,
+        Mock, MockServer, Request, ResponseTemplate,
         matchers::{body_partial_json, header, method, path},
     };
 
@@ -482,6 +483,33 @@ mod tests {
         let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, fast_poll, shutdown_rx).await;
 
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    /// The node takes the question and does not answer. The stop comes then,
+    /// long before the client gives the question up.
+    #[tokio::test]
+    async fn a_stop_ends_the_wait_while_a_question_is_open() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        let (shutdown_tx, shutdown_rx) = watch::channel(ShutdownReason::None);
+        Mock::given(method("POST"))
+            .respond_with(move |_: &Request| {
+                shutdown_tx.send(ShutdownReason::Signal).unwrap();
+                ResponseTemplate::new(200).set_delay(Duration::from_secs(60))
+            })
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            wait_for_bitcoin_node_synced(&bitcoinrpc_config, SYNC_POLL, shutdown_rx),
+        )
+        .await;
+
+        assert!(
+            matches!(result, Ok(Err(PreflightError::ShutdownRequested))),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]
