@@ -85,4 +85,8 @@ pub struct OutOfBandHandles {
     pub service: service::OutOfBandHandle,
     /// The service and then the pool: what is sent here is announced.
     pub notes: notes::NotesHandle,
+    /// The Tor proxy through which this node reaches the relays that miners'
+    /// wallets use, or `None` to reach them directly
+    /// ([`crate::node::relay_socket::wallet_relay_proxy`]).
+    pub wallet_relay_proxy: Option<String>,
 }

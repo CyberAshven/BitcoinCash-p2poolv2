@@ -1200,6 +1200,23 @@ genesis re-pin.
 
 ### Fixed
 
+- "Sign with WizardConnect" and "Sign with WalletConnect" say what became of
+  the transaction, as a pasted signature does. One whose check takes longer,
+  which the node keeps and checks again, was called a signing that did not
+  complete, and one that the pool was not told of was called handed to the
+  pool.
+- A WizardConnect or WalletConnect connection of the dashboard ends in the
+  wallet too. A visitor's wallet went on showing the finished connection as
+  active: WizardConnect got no goodbye, or one that was cut off, and
+  WalletConnect no deleted session. An operator's pairing is kept for later
+  tickets only while it is of use. It goes when the wallet ends it, does not
+  answer or owns no shares here; before, every further ticket waited five
+  minutes for such a wallet until the node was restarted. It stays when the
+  user declines one signature, for which WalletConnect had to pair again. A
+  WalletConnect session on another network, or without the methods the node
+  needs, is refused at the wallet too, not on the page alone.
+- A WalletConnect wallet that sends faster than the node reads no longer fills
+  the node's memory: at most 16 of its messages wait, and the rest are dropped.
 - A node that syncs no longer drops honest peers over an uncle at the height of
   a trusted share. The node refuses that uncle, and every honest peer serves it.
   When a page of headers ended with it, or held it and brought nothing new, the
@@ -1715,6 +1732,18 @@ genesis re-pin.
 
 ### Security
 
+- A node that hides its IP address reaches the relays of the dashboard's
+  wallet connections through Tor. "Sign with WizardConnect", "Sign with
+  WalletConnect" and "Sign with CashConnect" connected to them directly, also
+  with `onion_only`, `proxy_clearnet` or an `onlynet` without clearnet, so the
+  relay saw the node's IP address beside the key that the page had just shown
+  to a visitor. `docs/p2p-network.md` has the rule.
+- The secret in a WizardConnect pairing link is random. It was the first eight
+  bytes of the private key that the node makes for one connection, so the link
+  showed a quarter of that key. No key of a wallet or of shares was involved.
+- A visitor who signs in a connected wallet no longer reads the id of another
+  transaction that spends the same coin. The page keeps it from a visitor who
+  pastes the signature, because that transaction may be on its way in private.
 - A link can no longer take the operator's API login out of the web app
   (`p2poolv2_web`). `?api=` in the page URL chooses the node the app reads,
   and the app sent the login saved in that tab to whatever address stood
