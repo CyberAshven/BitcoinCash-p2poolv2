@@ -234,10 +234,11 @@ counts. The node notices a miner that still hands in work on an old job two
 minutes after the chain moved on. It logs a warning with the size of the
 newest coinbase, and the Miners page shows the same under the worker. Each
 mining channel is watched on its own. When several of them have one worker
-name, the note stays until the last one has caught up or closed; the node
-closes a channel whose device is gone after 15 minutes without work. Several
-devices that a proxy puts on one channel look like one miner: as long as one
-of them follows the jobs, the node does not notice another that does not.
+name, the note stays until the last one has caught up or closed. A channel
+whose device is gone closes with its connection, which the node ends after 15
+minutes without work. Several devices that a proxy puts on one channel look
+like one miner: as long as one of them follows the jobs, the node does not
+notice another that does not.
 
 `max-coinbase=` names the longest coinbase the device can read, in bytes:
 
