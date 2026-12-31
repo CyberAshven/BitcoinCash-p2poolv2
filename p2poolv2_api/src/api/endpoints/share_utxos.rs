@@ -123,9 +123,10 @@ pub struct PayoutRight {
     /// string: its exact work, or its parent's weak work when it was mined at
     /// the minimum difficulty.
     pub credited_work: String,
-    /// Whether a block found by the next share would pay for this one: it is
-    /// mature, and not past the end of the window.
-    pub in_pplns_window: bool,
+    /// Whether a block found by the next share would pay for this one. It
+    /// would not while this share is immature, once the window has moved past
+    /// it, or when its Bitcoin Cash block is not on the chain.
+    pub paid_by_window: bool,
 }
 
 /// What a request looks for.
@@ -340,7 +341,7 @@ fn payout_right(right: &ShareRightRecord, app_config: &AppConfig) -> PayoutRight
         holder: to_address_string(&right.holder, app_config.network, app_config.cash_network),
         payout_address: payout_address_string(&right.payout_address, app_config.cash_network),
         credited_work: right.credited_work.to_string(),
-        in_pplns_window: right.in_pplns_window,
+        paid_by_window: right.paid_by_window,
     }
 }
 
@@ -568,7 +569,7 @@ mod tests {
                     "holder": share_address(BUYER),
                     "payout_address": wallet_address(BUYER),
                     "credited_work": rights.records[3].credited_work.to_string(),
-                    "in_pplns_window": false,
+                    "paid_by_window": false,
                 },
             }])
         );

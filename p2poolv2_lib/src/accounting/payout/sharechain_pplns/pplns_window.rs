@@ -68,9 +68,10 @@ pub struct ShareRightRecord {
     /// The work the window credits the share with: its exact work, or its
     /// parent's weak work when it was mined at the minimum (`weak_credit`).
     pub credited_work: u128,
-    /// Whether the window that the share after the anchor pays reaches this
-    /// share: not among the newest, still immature ones, nor below its end.
-    pub in_pplns_window: bool,
+    /// Whether the window that the share after the anchor pays credits this
+    /// share: the window reaches it, and its work and any block it found are
+    /// on the paying chain (`ResolvedWindow::pays_share`).
+    pub paid_by_window: bool,
 }
 
 /// The payout right of every confirmed share the window caches at or below
@@ -1950,7 +1951,7 @@ impl PplnsWindow {
     }
 
     /// Who holds the payout right of every confirmed share cached at or below
-    /// `start_hash`, where that right is and whether the window reaches it.
+    /// `start_hash`, where that right is and whether the window pays for it.
     /// Bitcoin Cash only: Bitcoin has no payout rights, so its snapshot lists
     /// none.
     ///
@@ -2012,8 +2013,9 @@ impl PplnsWindow {
                     holder,
                     payout_address,
                     credited_work: entry.difficulty,
-                    in_pplns_window: window_heights
-                        .is_some_and(|(newest, oldest)| (oldest..=newest).contains(&entry.height)),
+                    paid_by_window: window_heights
+                        .is_some_and(|(newest, oldest)| (oldest..=newest).contains(&entry.height))
+                        && resolved.pays_share(&entry.blockhash, &entry.bch_prev),
                 })
             })
             .collect();
@@ -6954,7 +6956,7 @@ mod tests {
             holder: seller,
             payout_address: sold.miner_bitcoin_address.clone(),
             credited_work: work_to_u128(sold.get_work()),
-            in_pplns_window: true,
+            paid_by_window: true,
         };
         let transfer = ShareTransaction(Transaction {
             version: transaction::Version::TWO,
@@ -7062,7 +7064,7 @@ mod tests {
     /// window credits count them. With one immature share and a window of
     /// three, that is the second to the fourth newest.
     #[test]
-    fn test_share_rights_snapshot_marks_the_shares_the_window_reaches() {
+    fn test_share_rights_snapshot_marks_the_shares_the_window_pays() {
         let (headers, tip_hash) = build_test_chain(8, &[PUBKEY_G, PUBKEY_2G]);
         let mut store = MockChainStoreHandle::default();
         store.expect_get_chain_tip().returning(move || Ok(tip_hash));
@@ -7096,7 +7098,7 @@ mod tests {
         let marked: Vec<(u32, bool)> = snapshot
             .records
             .iter()
-            .map(|record| (record.share_height, record.in_pplns_window))
+            .map(|record| (record.share_height, record.paid_by_window))
             .collect();
         assert_eq!(
             marked,
@@ -7859,7 +7861,7 @@ mod tests {
     /// A block on c3 pays the shares on c3, on n4 after it and on the
     /// sibling s2, but not the share on f3, two blocks off the chain, nor
     /// genesis on the all-zero hash beside them (its payee is a NUMS key).
-    /// The window credits agree.
+    /// The window credits and the payout rights agree.
     #[test]
     fn test_bch_window_pays_only_work_on_the_paying_chain_or_one_block_off() {
         let tree = bch_tree();
@@ -7895,6 +7897,14 @@ mod tests {
                 .by_payout_address
                 .contains_key(&headers[4].miner_bitcoin_address)
         );
+        let paid_rights: Vec<bool> = window
+            .share_rights_snapshot(headers[0].block_hash(), paying_block, &store)
+            .unwrap()
+            .records
+            .iter()
+            .map(|record| record.paid_by_window)
+            .collect();
+        assert_eq!(paid_rights, [true, true, false, true, false]);
     }
 
     /// Genesis, the share on the all-zero hash, is never paid: alone in the
@@ -8059,6 +8069,14 @@ mod tests {
                 })
                 .collect();
             assert_eq!(paid, credited, "the window credits agree");
+            let paid_rights: Vec<bool> = window
+                .share_rights_snapshot(headers[0].block_hash(), paying_block, &store)
+                .unwrap()
+                .records
+                .iter()
+                .map(|record| record.paid_by_window)
+                .collect();
+            assert_eq!(paid, paid_rights, "the payout rights agree");
             paid
         };
 

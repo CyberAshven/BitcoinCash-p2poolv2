@@ -501,10 +501,13 @@ The payout right:
 | `holder`          | `string`  | Share address of who holds the right now        |
 | `payout_address`  | `string`  | The address a found block pays for the share    |
 | `credited_work`   | `string`  | The work the payout window credits it with: its exact work, or its parent's weak work when it was mined at the minimum difficulty (decimal) |
-| `in_pplns_window` | `boolean` | Whether a block found by the next share would pay for it |
+| `paid_by_window`  | `boolean` | Whether a block found by the next share would pay for it. False while the share is immature, once the window has moved past it, and when its Bitcoin Cash block [is not on the chain](../docs/sharechain/current-chain.md) |
 
 A right can sit on a spent output: the transaction that spent it had no output
 to move the right to. Its holder is still paid.
+
+Uncles and weak shares are paid too, but have no output on the share chain, so
+they are not listed. [`/miner`](#get-miner) counts them.
 
 The three heights have the names the Electrum server gives them. What a share
 is worth is not in the answer: it depends on the blocks the pool will find.
