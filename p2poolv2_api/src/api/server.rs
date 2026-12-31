@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::api::auth::{auth_middleware, is_operator, operator_middleware};
+use crate::api::connections::{connection_limit, serve};
 use crate::api::dashboard;
 use crate::api::dashboard::share_series_cache::ShareSeriesCache;
 use crate::api::endpoints;
@@ -33,20 +34,20 @@ use p2poolv2_lib::shares::band::BAND_CAP_UNIT;
 use p2poolv2_lib::shares::share_block::ShareHeader;
 use p2poolv2_lib::shares::weak::WEAK_RATIO_UNIT;
 use p2poolv2_lib::stratum::work::tracker::{JobTracker, parse_coinbase};
-use p2poolv2_lib::utils::tcp_listener::bind_tcp_listeners;
+use p2poolv2_lib::utils::open_files::{OPEN_FILES, open_file_limit};
+use p2poolv2_lib::utils::tcp_listener::TcpListenerSet;
 use p2poolv2_lib::{
     accounting::stats::metrics::MetricsHandle, config::ApiConfig,
     shares::chain::chain_store_handle::ChainStoreHandle, store::found_block::FoundBlock,
 };
 use serde::Deserialize;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
@@ -361,7 +362,9 @@ pub(crate) fn build_router_with_history(
 /// resolved and the server listens on every address it resolves to,
 /// all on the same port. Addresses that fail to bind are logged as
 /// warnings; startup fails only if no address could be bound. Sending
-/// on (or dropping) the returned channel stops every listener.
+/// on (or dropping) the returned channel stops every listener. The
+/// connections it serves at once and the time a request may take to arrive
+/// are limited (see `connections::serve`).
 ///
 /// `pplns_window` is the node's share chain PPLNS window, or `None` when the
 /// node does not pay from it; `/miner` reads it. `sv2_port` is the port the
@@ -463,11 +466,11 @@ pub async fn start_api_server(
     }
     let app = build_router_with_history(app_state, app_config, history, web);
 
-    let (listeners, actual_port) =
-        bind_tcp_listeners(&config.hostname, config.port, "API server").await?;
+    let listeners = TcpListenerSet::bind(&config.hostname, config.port, "API server").await?;
+    let actual_port = listeners.port();
     let has_login = config.auth_user.is_some() && config.auth_token.is_some();
     if !config.public_dashboard {
-        warn_listeners_without_login(&listeners, has_login, network)?;
+        warn_listeners_without_login(&listeners.local_addrs()?, has_login, network);
     } else if !has_login {
         info!(
             "This public node has no login, so its own routes, such as /metrics and /blocked_ips, \
@@ -476,7 +479,11 @@ pub async fn start_api_server(
         );
     }
 
-    //* Fan the single shutdown signal out to every listener.
+    // Where the system sets no limit, as many as a node asks for elsewhere.
+    let connection_limit = connection_limit(open_file_limit().unwrap_or(OPEN_FILES));
+    info!("API server serves up to {connection_limit} connections at once");
+
+    //* Fan the single shutdown signal out to the listeners and every connection.
     let (stop_sender, stop_receiver) = watch::channel(false);
     tokio::spawn(async move {
         let _ = shutdown_rx.await;
@@ -485,9 +492,7 @@ pub async fn start_api_server(
         let _ = stop_sender.send(true);
     });
 
-    for listener in listeners {
-        tokio::spawn(serve_listener(listener, app.clone(), stop_receiver.clone()));
-    }
+    tokio::spawn(serve(listeners, app, connection_limit, stop_receiver));
     Ok((shutdown_tx, actual_port))
 }
 
@@ -505,18 +510,17 @@ fn serves_other_hosts_without_login(
     !address.is_loopback() && !has_login && network != bitcoin::Network::Regtest
 }
 
-/// Log a warning for each listener that answers other computers with no
-/// login (see [`serves_other_hosts_without_login`]). `has_login` is
-/// whether both `auth_user` and `auth_token` are set, which is what
-/// [`auth_middleware`] needs before it checks a request. The node still
+/// Log a warning for each of the server's `local_addresses` that answers
+/// other computers with no login (see [`serves_other_hosts_without_login`]).
+/// `has_login` is whether both `auth_user` and `auth_token` are set, which is
+/// what [`auth_middleware`] needs before it checks a request. The node still
 /// starts: a firewall or a proxy with its own login may stand in front.
 fn warn_listeners_without_login(
-    listeners: &[TcpListener],
+    local_addresses: &[SocketAddr],
     has_login: bool,
     network: bitcoin::Network,
-) -> Result<(), io::Error> {
-    for listener in listeners {
-        let local_address = listener.local_addr()?;
+) {
+    for local_address in local_addresses {
         if serves_other_hosts_without_login(local_address.ip(), has_login, network) {
             warn!(
                 "API server on {local_address} has no login: anyone who reaches it can use every \
@@ -526,27 +530,6 @@ fn warn_listeners_without_login(
             );
         }
     }
-    Ok(())
-}
-
-/// Serve the router on one listener until the stop signal is set.
-async fn serve_listener(
-    listener: TcpListener,
-    app: Router,
-    mut stop_receiver: watch::Receiver<bool>,
-) -> Result<(), ApiError> {
-    let local_address = listener
-        .local_addr()
-        .map_err(|error| ApiError::ServerError(error.to_string()))?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let _ = stop_receiver.wait_for(|stopped| *stopped).await;
-        })
-        .await
-        .map_err(|error| ApiError::ServerError(error.to_string()))?;
-
-    info!("API server stopped listening on {local_address}");
-    Ok(())
 }
 
 async fn health_check() -> String {

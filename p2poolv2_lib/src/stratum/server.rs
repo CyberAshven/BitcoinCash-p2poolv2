@@ -24,6 +24,7 @@ use crate::stratum::sv2::{self, PoolTransactionCache, Sv2Mining};
 use crate::stratum::tls::StratumTlsConfig;
 use crate::stratum::work::prepared_notify::PreparedNotifyParams;
 use crate::stratum::work::tracker::JobTracker;
+use crate::utils::open_files::open_file_limit;
 use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -558,10 +559,9 @@ impl StratumServer {
 ///
 /// Computes 90% of the soft NOFILE limit. Falls back to 1024 if the limit
 /// cannot be queried, including platforms without POSIX resource limits.
-#[cfg(unix)]
 fn default_max_connections() -> u32 {
-    match rlimit::getrlimit(rlimit::Resource::NOFILE) {
-        Ok((soft_limit, _hard_limit)) => {
+    match open_file_limit() {
+        Some(soft_limit) => {
             let limit = (soft_limit as f64 * 0.9) as u32;
             info!(
                 "Default max_connections: {} (90% of OS fd limit {})",
@@ -569,7 +569,7 @@ fn default_max_connections() -> u32 {
             );
             limit
         }
-        Err(_) => {
+        None => {
             let fallback = 1024;
             info!(
                 "Could not query OS fd limit, default max_connections: {}",
@@ -578,11 +578,6 @@ fn default_max_connections() -> u32 {
             fallback
         }
     }
-}
-
-#[cfg(not(unix))]
-fn default_max_connections() -> u32 {
-    1024
 }
 
 /// A context for the Stratum server easing the number of parameters passed around.

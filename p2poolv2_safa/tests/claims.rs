@@ -481,11 +481,11 @@ chipnet_claim!(
 // block after it, and refuses one on blocks 332,452 and 332,460, whose
 // nBits it finds more than eight times too easy: the band is the only
 // check those claims fail.
-macro_rules! deployed_claim {
+macro_rules! retired_claim {
     ($name:ident,$height:expr,$accepted:expr) => {
         #[test]
         fn $name() {
-            let mut options = chipnet_block_claim(deployed_covenant(), $height);
+            let mut options = chipnet_block_claim(retired_covenant(), $height);
             options.state.ref_bits = Some(options.bits);
             // Ten blocks since the state, each eased as a ten-minute block,
             // in the leaf and in the next state.
@@ -513,23 +513,23 @@ macro_rules! deployed_claim {
         }
     };
 }
-deployed_claim!(
-    deployed_covenant_takes_a_claim_on_the_last_ten_minute_block,
+retired_claim!(
+    retired_covenant_takes_a_claim_on_the_last_ten_minute_block,
     332_450,
     true
 );
-deployed_claim!(
-    deployed_covenant_takes_a_minimum_difficulty_claim_after_the_switch,
+retired_claim!(
+    retired_covenant_takes_a_minimum_difficulty_claim_after_the_switch,
     332_451,
     true
 );
-deployed_claim!(
-    deployed_covenant_refuses_a_claim_on_the_first_asert_one_minute_block,
+retired_claim!(
+    retired_covenant_refuses_a_claim_on_the_first_asert_one_minute_block,
     332_452,
     false
 );
-deployed_claim!(
-    deployed_covenant_refuses_a_claim_on_a_later_one_minute_block,
+retired_claim!(
+    retired_covenant_refuses_a_claim_on_a_later_one_minute_block,
     332_460,
     false
 );

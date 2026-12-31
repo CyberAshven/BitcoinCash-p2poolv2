@@ -1011,10 +1011,10 @@ pub(crate) fn stopped_test_metrics_handle() -> MetricsHandle {
 /// approach: the share rows are the source of truth, and no counter is
 /// written for the metric.
 ///
-/// Height metadata missing for the genesis share or an accepted found
-/// block is an error rather than a wider window: counting back past a
-/// found block would overstate effort, and the caller decides whether to
-/// fail or to start at zero.
+/// Height metadata missing for the genesis share or the newest found block
+/// is an error rather than a wider window: counting back past a found block
+/// would overstate effort, and the caller decides whether to fail or to
+/// start at zero.
 pub fn work_since_last_block_from_chain(
     chain_store_handle: &ChainStoreHandle,
 ) -> Result<f64, StoreError> {
@@ -1045,6 +1045,11 @@ pub fn work_since_last_block_from_chain(
 /// Bitcoin Cash reorganisation later orphaned still counts: the live
 /// counter reset when BCHN accepted it and is not wound back when it is
 /// orphaned, so a restart starts the window where the running node had.
+///
+/// A found block whose share height cannot be read is passed over when one
+/// at a greater Bitcoin Cash height has its share: that one was found later,
+/// so the window starts above both. Otherwise the block may be the newest,
+/// and its error is returned.
 fn effort_anchor_height(chain_store_handle: &ChainStoreHandle) -> Result<u32, StoreError> {
     let genesis_hash = chain_store_handle
         .get_genesis_blockhash()
@@ -1052,12 +1057,25 @@ fn effort_anchor_height(chain_store_handle: &ChainStoreHandle) -> Result<u32, St
     let mut anchor_height = share_confirmed_height(chain_store_handle, &genesis_hash)?;
     let accepted = chain_store_handle.get_found_blocks()?;
     let orphaned = chain_store_handle.get_orphaned_found_blocks()?;
+    //* Bitcoin Cash heights: of the newest found block with its share, and of each without.
+    let mut newest_with_share = None;
+    let mut without_share = Vec::new();
     for found_block in accepted.into_iter().chain(orphaned) {
-        let found_height =
-            share_confirmed_height(chain_store_handle, &found_block.share_blockhash)?;
-        anchor_height = anchor_height.max(found_height);
+        match share_confirmed_height(chain_store_handle, &found_block.share_blockhash) {
+            Ok(share_height) => {
+                anchor_height = anchor_height.max(share_height);
+                newest_with_share = newest_with_share.max(Some(found_block.bitcoin_height));
+            }
+            Err(error) => without_share.push((found_block.bitcoin_height, error)),
+        }
     }
-    Ok(anchor_height)
+    match without_share
+        .into_iter()
+        .find(|(bitcoin_height, _)| newest_with_share <= Some(*bitcoin_height))
+    {
+        Some((_, error)) => Err(error),
+        None => Ok(anchor_height),
+    }
 }
 
 /// The confirmed height of `share_hash` from its stored metadata.
@@ -1674,6 +1692,196 @@ mod tests {
         assert!(store.record_accepted_found_block(&found_block).unwrap());
         assert!(store.record_orphaned_found_block(&found_block).unwrap());
         assert!(chain_store_handle.get_found_blocks().unwrap().is_empty());
+
+        let expected: f64 = blocks
+            .iter()
+            .skip(3)
+            .map(|block| bitcoin::Target::from_compact(block.header.bits).difficulty_float())
+            .sum();
+        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+
+        assert_eq!(work, expected);
+    }
+
+    /// An old found block without a share (its hash met a minimum-difficulty
+    /// target and was too weak for a share) does not cost the effort: a later
+    /// one has its share, and the window starts above that.
+    #[tokio::test]
+    async fn test_effort_seed_passes_over_a_missing_share_one_height_below_the_newest_found_block()
+    {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 4).await;
+        let missing = FoundBlock {
+            bitcoin_height: 900_000,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([1u8; 32]),
+            share_blockhash: bitcoin::BlockHash::from_byte_array([0xee; 32]),
+            bitcoin_time: 1_700_000_001,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let newest = FoundBlock {
+            bitcoin_height: 900_001,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([2u8; 32]),
+            share_blockhash: blocks[2].block_hash(),
+            bitcoin_time: 1_700_000_002,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let store = chain_store_handle.store_handle().store();
+        assert!(store.record_accepted_found_block(&missing).unwrap());
+        assert!(store.record_accepted_found_block(&newest).unwrap());
+
+        let expected: f64 = blocks
+            .iter()
+            .skip(3)
+            .map(|block| bitcoin::Target::from_compact(block.header.bits).difficulty_float())
+            .sum();
+        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+
+        assert_eq!(work, expected);
+    }
+
+    /// Two found blocks at one Bitcoin Cash height do not say which came first,
+    /// so the missing share may be the later one.
+    #[tokio::test]
+    async fn test_effort_seed_errors_on_a_missing_share_at_the_height_of_the_newest_found_block() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 4).await;
+        let missing = FoundBlock {
+            bitcoin_height: 900_000,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([1u8; 32]),
+            share_blockhash: bitcoin::BlockHash::from_byte_array([0xee; 32]),
+            bitcoin_time: 1_700_000_001,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let known = FoundBlock {
+            bitcoin_height: 900_000,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([2u8; 32]),
+            share_blockhash: blocks[2].block_hash(),
+            bitcoin_time: 1_700_000_002,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let store = chain_store_handle.store_handle().store();
+        assert!(store.record_accepted_found_block(&missing).unwrap());
+        assert!(store.record_accepted_found_block(&known).unwrap());
+
+        let result = work_since_last_block_from_chain(&chain_store_handle);
+
+        assert!(matches!(result, Err(StoreError::NotFound(_))), "{result:?}");
+    }
+
+    /// Without the share of the newest found block the window would reach back
+    /// into the round that block ended.
+    #[tokio::test]
+    async fn test_effort_seed_errors_on_a_missing_share_of_the_newest_found_block() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 4).await;
+        let known = FoundBlock {
+            bitcoin_height: 900_000,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([1u8; 32]),
+            share_blockhash: blocks[2].block_hash(),
+            bitcoin_time: 1_700_000_001,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let missing = FoundBlock {
+            bitcoin_height: 900_001,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([2u8; 32]),
+            share_blockhash: bitcoin::BlockHash::from_byte_array([0xee; 32]),
+            bitcoin_time: 1_700_000_002,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let store = chain_store_handle.store_handle().store();
+        assert!(store.record_accepted_found_block(&known).unwrap());
+        assert!(store.record_accepted_found_block(&missing).unwrap());
+
+        let result = work_since_last_block_from_chain(&chain_store_handle);
+
+        assert!(matches!(result, Err(StoreError::NotFound(_))), "{result:?}");
+    }
+
+    /// The only found block has no share, so nothing says where its round ended.
+    #[tokio::test]
+    async fn test_effort_seed_errors_when_no_found_block_has_its_share() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let _blocks = build_confirmed_test_chain(&chain_store_handle, 4).await;
+        let missing = FoundBlock {
+            bitcoin_height: 900_000,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([1u8; 32]),
+            share_blockhash: bitcoin::BlockHash::from_byte_array([0xee; 32]),
+            bitcoin_time: 1_700_000_001,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let store = chain_store_handle.store_handle().store();
+        assert!(store.record_accepted_found_block(&missing).unwrap());
+
+        let result = work_since_last_block_from_chain(&chain_store_handle);
+
+        assert!(matches!(result, Err(StoreError::NotFound(_))), "{result:?}");
+    }
+
+    /// An orphaned block reset the running counter too, so as the newest one it
+    /// must have its share as an accepted one must.
+    #[tokio::test]
+    async fn test_effort_seed_errors_on_a_missing_share_of_a_newest_orphaned_found_block() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 4).await;
+        let known = FoundBlock {
+            bitcoin_height: 900_000,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([1u8; 32]),
+            share_blockhash: blocks[2].block_hash(),
+            bitcoin_time: 1_700_000_001,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let missing = FoundBlock {
+            bitcoin_height: 900_001,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([2u8; 32]),
+            share_blockhash: bitcoin::BlockHash::from_byte_array([0xee; 32]),
+            bitcoin_time: 1_700_000_002,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let store = chain_store_handle.store_handle().store();
+        assert!(store.record_accepted_found_block(&known).unwrap());
+        assert!(store.record_accepted_found_block(&missing).unwrap());
+        assert!(store.record_orphaned_found_block(&missing).unwrap());
+
+        let result = work_since_last_block_from_chain(&chain_store_handle);
+
+        assert!(matches!(result, Err(StoreError::NotFound(_))), "{result:?}");
+    }
+
+    /// An orphaned block with its share anchors the window above an older
+    /// accepted block without one.
+    #[tokio::test]
+    async fn test_effort_seed_passes_over_a_missing_share_below_a_newest_orphaned_found_block() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 4).await;
+        let missing = FoundBlock {
+            bitcoin_height: 900_000,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([1u8; 32]),
+            share_blockhash: bitcoin::BlockHash::from_byte_array([0xee; 32]),
+            bitcoin_time: 1_700_000_001,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let newest = FoundBlock {
+            bitcoin_height: 900_001,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([2u8; 32]),
+            share_blockhash: blocks[2].block_hash(),
+            bitcoin_time: 1_700_000_002,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let store = chain_store_handle.store_handle().store();
+        assert!(store.record_accepted_found_block(&missing).unwrap());
+        assert!(store.record_accepted_found_block(&newest).unwrap());
+        assert!(store.record_orphaned_found_block(&newest).unwrap());
 
         let expected: f64 = blocks
             .iter()

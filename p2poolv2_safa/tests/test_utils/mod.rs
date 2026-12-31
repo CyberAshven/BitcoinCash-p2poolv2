@@ -43,10 +43,34 @@ pub const TEST_EMISSION: Emission = Emission {
 pub fn covenant() -> Covenant {
     safa::create_covenant("chipnet", 4, TEST_EMISSION).unwrap()
 }
-/// The covenant the chipnet tSAFA vaults were created with on 2026-10-29,
-/// read back from its recorded redeem script. It counts every block as ten
-/// minutes; the live wins were mined for its `lock_hash`.
+/// The covenant of the chipnet tSAFA vaults created on 2026-12-31, read back
+/// from its recorded redeem script. The live win was mined for its
+/// `lock_hash`.
 pub fn deployed_covenant() -> Covenant {
+    let record = cli::fixture("tsafa-chipnet-deployed-2026-12-31.json");
+    let deployment = &record["deployment"];
+    safa::covenant_from_redeem_script(
+        deployment["network"].as_str().unwrap(),
+        deployment["threads"].as_u64().unwrap() as u32,
+        Economics::Halving(Emission {
+            supply_per_thread: deployment["supply_per_thread"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+            first_reward: deployment["first_reward"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+        }),
+        hex::decode(record["params"]["redeem_script"].as_str().unwrap()).unwrap(),
+    )
+}
+/// The covenant the retired chipnet tSAFA vaults were created with on
+/// 2026-10-29, read back from its recorded redeem script. It counts every
+/// block as ten minutes.
+pub fn retired_covenant() -> Covenant {
     let record = cli::fixture("tsafa-chipnet-deployed-2026-10-29.json");
     let deployment = &record["deployment"];
     safa::covenant_from_redeem_script(
@@ -62,12 +86,12 @@ pub fn deployed_covenant() -> Covenant {
         hex::decode(record["params"]["redeem_script"].as_str().unwrap()).unwrap(),
     )
 }
-/// The deployed covenant's functions: its redeem script up to its main body,
+/// The retired covenant's functions: its redeem script up to its main body,
 /// which starts after the last function's `<20> OP_DEFINE` with
 /// `OP_INPUTINDEX OP_OUTPUTBYTECODE OP_INPUTINDEX OP_UTXOBYTECODE
 /// OP_EQUALVERIFY`.
-pub fn deployed_library() -> Vec<u8> {
-    let script = deployed_covenant().redeem_script;
+pub fn retired_library() -> Vec<u8> {
+    let script = retired_covenant().redeem_script;
     let boundary = [0x01, 0x14, 0x89, 0xc0, 0xcd, 0xc0, 0xc7, 0x88];
     let starts: Vec<usize> = script
         .windows(boundary.len())

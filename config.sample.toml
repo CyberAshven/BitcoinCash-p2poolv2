@@ -348,7 +348,8 @@ version_mask = "1fffe000"
 # different tags, or none, still accept the shares of one another.
 # pool_signature = "Example Pool"
 # node_label = "node1"
-# Maximum concurrent stratum connections (default: 90% of OS file descriptor limit)
+# Maximum concurrent stratum connections (default: 90% of the files the node
+# may open at once; it raises that limit to 65536 at start if the system lets it)
 # max_connections = 1000
 
 [bitcoinrpc]

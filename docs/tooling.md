@@ -171,7 +171,7 @@ cargo stratum-load --pool 127.0.0.1:3336 --pool-pid "$(pidof p2poolv2_sim)" \
 ASIC. It takes the ASIC's Stratum V1 connection and opens one Stratum V2
 extended channel for each miner of its list, on one or more nodes. Each miner
 has a payout address and a share address of its own. The ASIC mines the jobs
-of the miners in turn, half a second each, and a miner's part of the turns is
+of the miners in turn, three seconds each, and a miner's part of the turns is
 its part of the hashrate. The nodes see miners of the sizes you give:
 
 ```sh

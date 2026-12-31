@@ -859,38 +859,32 @@ async fn test_marked_script_credentials_get_no_challenge() {
     assert!(!response.headers().contains_key("www-authenticate"));
 }
 
-/// Start a real HTTP server on a random port and return (base_url, shutdown_tx).
+/// Start a real HTTP server on a random port and return (base_url, stop_sender).
 ///
 /// WebSocket upgrade tests need a real TCP connection because axum's
 /// WebSocketUpgrade extractor rejects non-upgradeable requests with 426.
-async fn start_test_server(state: Arc<AppState>) -> (String, oneshot::Sender<()>) {
+async fn start_test_server(state: Arc<AppState>) -> (String, watch::Sender<bool>) {
     start_test_server_with_web(state, WebOptions::default()).await
 }
 
 async fn start_test_server_with_web(
     state: Arc<AppState>,
     web: WebOptions,
-) -> (String, oneshot::Sender<()>) {
+) -> (String, watch::Sender<bool>) {
     let app = build_router_with_history(
         state.clone(),
         state.app_config.clone(),
         Arc::new(dashboard::history::HashrateHistory::default()),
         web,
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let listeners = TcpListenerSet::bind("127.0.0.1", 0, "Test server")
+        .await
+        .unwrap();
+    let base_url = format!("http://{}", listeners.first_local_addr().unwrap());
+    let (stop_sender, stop_receiver) = watch::channel(false);
+    tokio::spawn(serve(listeners, app, 10, stop_receiver));
 
-    tokio::spawn(async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-            .unwrap();
-    });
-
-    (format!("http://{addr}"), shutdown_tx)
+    (base_url, stop_sender)
 }
 
 #[tokio::test]
