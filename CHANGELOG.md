@@ -1654,6 +1654,19 @@ genesis re-pin.
   the sharechain chart are read one at a time, and such a read goes on when
   its client hangs up, so asking again starts no second one. From upstream
   p2poolv2, extended to the pages and endpoints only this fork has.
+- Visitors of the web port (API and dashboard) can no longer take the open
+  files that the miners, the peers and the share store need. It had no limit:
+  on a node that may open 1,024 files, about 920 open connections left the
+  next miner without an answer. It now takes at most one connection for every
+  twenty files, and never more than the 3,276 for 65,536 files. More visitors
+  wait until a connection closes, and the log says once a minute that the port
+  is full. A connection whose next request has not arrived after 35 seconds
+  closes, and so does one whose request stops half way; both used to stay
+  open. A WebSocket and an answer in progress are not cut.
+- The node raises its limit of open files to 65,536 when it starts, or as far
+  as the system lets it, and logs the number. A shell and a plain `docker run`
+  start it with 1,024, which allowed at most 921 miners. Such a node now takes
+  up to 58,982; set `max_connections` if its memory allows fewer.
 - On a public node (`public_dashboard`) with no login configured, the node's
   own routes answered everyone: `/metrics`, `/blocked_ips`, with which a
   stranger could cut off its peers, `/jd_prepare` and `/share_transaction`.

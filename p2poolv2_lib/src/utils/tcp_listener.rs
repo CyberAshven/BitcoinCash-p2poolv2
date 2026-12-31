@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::{future::poll_fn, io, net::SocketAddr, task::Poll, time::Duration};
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(any(test, feature = "test-utils"), target_os = "linux"))]
 use std::{net, os::fd::AsFd};
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(any(test, feature = "test-utils"), target_os = "linux"))]
 use tokio::net::TcpSocket;
 use tokio::net::{TcpListener, TcpStream, lookup_host};
 use tokio::time::{Instant, sleep_until};
@@ -48,6 +48,11 @@ impl TcpListenerSet {
     /// Return the address of the first bound listener.
     pub fn first_local_addr(&self) -> io::Result<SocketAddr> {
         self.listeners[0].local_addr()
+    }
+
+    /// Return the address of every bound listener.
+    pub fn local_addrs(&self) -> io::Result<Vec<SocketAddr>> {
+        self.listeners.iter().map(TcpListener::local_addr).collect()
     }
 
     /// Accept a connection from any bound address.
@@ -174,11 +179,11 @@ async fn bind_addresses(
     Ok((listeners, bound_port))
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(any(test, feature = "test-utils"), target_os = "linux"))]
 impl TcpListenerSet {
     /// A set whose every accept fails at once, as on a process with no file
     /// descriptor left: its one socket is bound but does not listen.
-    pub(crate) fn refusing_accepts() -> Self {
+    pub fn refusing_accepts() -> Self {
         let socket = TcpSocket::new_v4().unwrap();
         socket.bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
         let descriptor = socket.as_fd().try_clone_to_owned().unwrap();
