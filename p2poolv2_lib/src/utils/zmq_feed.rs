@@ -17,12 +17,12 @@
 //! it, as the template task has with its poll.
 
 use std::fmt;
-use std::io::{self, BufReader, ErrorKind, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::str::FromStr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tracing::{debug, info, warn};
 
 /// How patient a follower is with its node.
@@ -36,8 +36,15 @@ struct Pace {
     /// as long, up to `longest_pause`.
     first_pause: Duration,
     longest_pause: Duration,
-    /// A connection that stood this long ended the outage before it.
+    /// An outage is over when a connection has stood this long, or when the
+    /// node has sent something.
     recovered_after: Duration,
+}
+
+impl Pace {
+    fn after(self, pause: Duration) -> Duration {
+        (pause * 2).min(self.longest_pause)
+    }
 }
 
 const PACE: Pace = Pace {
@@ -54,8 +61,10 @@ const MAX_MESSAGE_BYTES: u64 = 8 * 1024 * 1024;
 /// The most parts one message may have. A node sends three.
 const MAX_PARTS: usize = 8;
 
-/// The length of the greeting with which both sides begin.
+/// The length of the greeting with which both sides begin, and of its first
+/// part, up to the version. An older ZeroMQ sends little more than that.
 const GREETING_BYTES: usize = 64;
+const VERSION_END: usize = 11;
 
 /// The only mechanism without keys, padded to the greeting's 20 bytes.
 const NULL_MECHANISM: &[u8; 20] = b"NULL\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
@@ -92,43 +101,46 @@ fn follow_here(
     mut on_body: impl FnMut(Vec<u8>) -> bool,
 ) {
     let mut pause = pace.first_pause;
-    let mut warned = false;
+    let mut outage = false;
     loop {
-        let (stood, error) = match Connection::open(endpoint, topic, pace.patience) {
-            Err(error) => (Duration::ZERO, error),
-            Ok(mut connection) => {
-                info!("Following the node's {topic} feed at {endpoint}");
-                let since = Instant::now();
-                match connection.pass_on(&mut on_body) {
-                    Ok(()) => return,
-                    Err(error) => (since.elapsed(), error),
-                }
+        let opened = Connection::open(endpoint, topic, pace.patience);
+        let followed = opened.and_then(|mut connection| {
+            // Whoever hangs up again and again does not end an outage.
+            if outage {
+                connection.prove(pace.recovered_after)?;
             }
+            info!("Following the node's {topic} feed at {endpoint}");
+            (pause, outage) = (pace.first_pause, false);
+            connection.pass_on(&mut on_body)
+        });
+        let Err(error) = followed else {
+            return;
         };
-        if stood >= pace.recovered_after {
-            (pause, warned) = (pace.first_pause, false);
-        }
         let reason = reason(&error);
         // One warning for each outage, however long it lasts.
-        if warned {
+        if outage {
             debug!("Still no {topic} feed at {endpoint}: {reason}");
         } else {
             warn!("No {topic} feed at {endpoint} ({reason}); trying until it is there");
-            warned = true;
+            outage = true;
         }
         std::thread::sleep(pause);
-        pause = (pause * 2).min(pace.longest_pause);
+        pause = pace.after(pause);
     }
 }
 
 /// Why there is no feed, for the log.
 fn reason(error: &io::Error) -> String {
     match error.kind() {
-        // The first is what a read that ran out of time gives on Unix.
-        ErrorKind::WouldBlock | ErrorKind::TimedOut => "it does not answer".to_string(),
+        _ if ran_out_of_time(error) => "it does not answer".to_string(),
         ErrorKind::UnexpectedEof => "the connection ended".to_string(),
         _ => error.to_string(),
     }
+}
+
+/// Unix gives the first kind for it, Windows the second.
+fn ran_out_of_time(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
 }
 
 /// Where a node publishes.
@@ -155,7 +167,9 @@ impl FromStr for Endpoint {
         }
         #[cfg(unix)]
         if let Some(path) = address.strip_prefix("ipc://")
+            // libzmq takes `@NAME` for a socket without a file.
             && !path.is_empty()
+            && !path.starts_with('@')
         {
             return Ok(Self::Ipc(path.to_string()));
         }
@@ -195,29 +209,6 @@ impl Socket for UnixStream {
     }
 }
 
-impl Endpoint {
-    fn connect(&self, patience: Duration) -> io::Result<Box<dyn Socket>> {
-        match self {
-            Self::Tcp(host_and_port) => {
-                let mut failure = io::Error::new(ErrorKind::NotFound, "the name has no address");
-                for address in host_and_port.to_socket_addrs()? {
-                    match TcpStream::connect_timeout(&address, patience) {
-                        Ok(stream) => {
-                            // As libzmq does: the subscription goes out at once.
-                            stream.set_nodelay(true)?;
-                            return Ok(Box::new(stream));
-                        }
-                        Err(error) => failure = error,
-                    }
-                }
-                Err(failure)
-            }
-            #[cfg(unix)]
-            Self::Ipc(path) => Ok(Box::new(UnixStream::connect(path)?)),
-        }
-    }
-}
-
 /// One frame: part of a message, or a command.
 struct Frame {
     flags: u8,
@@ -231,13 +222,57 @@ struct Connection<'a> {
 }
 
 impl<'a> Connection<'a> {
-    /// Connect, greet the node and subscribe to `topic`.
     fn open(endpoint: &Endpoint, topic: &'a str, patience: Duration) -> io::Result<Self> {
-        let mut socket = BufReader::new(endpoint.connect(patience)?);
-        socket.get_ref().set_patience(Some(patience))?;
+        match endpoint {
+            Endpoint::Tcp(host_and_port) => Self::over_tcp(host_and_port, topic, patience),
+            #[cfg(unix)]
+            Endpoint::Ipc(path) => Self::over(UnixStream::connect(path)?, topic, patience),
+        }
+    }
+
+    /// The first of `addresses` with a publisher. A name can lead to several,
+    /// and what answers at one of them need not be the node.
+    fn over_tcp(
+        addresses: impl ToSocketAddrs,
+        topic: &'a str,
+        patience: Duration,
+    ) -> io::Result<Self> {
+        let mut failure = io::Error::new(ErrorKind::NotFound, "the name has no address");
+        for address in addresses.to_socket_addrs()? {
+            let opened = TcpStream::connect_timeout(&address, patience).and_then(|stream| {
+                // As libzmq does: the subscription goes out at once.
+                stream.set_nodelay(true)?;
+                Self::over(stream, topic, patience)
+            });
+            match opened {
+                Ok(connection) => return Ok(connection),
+                Err(error) => failure = error,
+            }
+        }
+        Err(failure)
+    }
+
+    /// Greet the node and subscribe to `topic`.
+    fn over(socket: impl Socket + 'static, topic: &'a str, patience: Duration) -> io::Result<Self> {
+        socket.set_patience(Some(patience))?;
+        let mut socket = BufReader::new(Box::new(socket) as Box<dyn Socket>);
         subscribe(&mut socket, topic)?;
         socket.get_ref().set_patience(None)?;
         Ok(Self { socket, topic })
+    }
+
+    /// Wait until the connection has stood for `time`, or the node has sent
+    /// something. An error means that it ended before.
+    fn prove(&mut self, time: Duration) -> io::Result<()> {
+        self.socket.get_ref().set_patience(Some(time))?;
+        loop {
+            match self.socket.fill_buf() {
+                Ok([]) => return Err(ErrorKind::UnexpectedEof.into()),
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) if !ran_out_of_time(&error) => return Err(error),
+                _ => return self.socket.get_ref().set_patience(None),
+            }
+        }
     }
 
     /// Pass each body to `on_body` until that returns `false`.
@@ -266,6 +301,7 @@ impl<'a> Connection<'a> {
         loop {
             let Frame { flags, body } = read_frame(&mut self.socket)?;
             if flags & COMMAND != 0 {
+                self.answer(&body)?;
                 continue;
             }
             bytes += body.len() as u64;
@@ -278,14 +314,29 @@ impl<'a> Connection<'a> {
             }
         }
     }
+
+    /// Answer a PING. No node sends one today, but a publisher that does hangs
+    /// up when nobody answers.
+    fn answer(&mut self, command: &[u8]) -> io::Result<()> {
+        // Two bytes say how long it waits. The rest it wants to hear again.
+        let Some([_, _, context @ ..]) = command.strip_prefix(b"\x04PING") else {
+            return Ok(());
+        };
+        let pong = [&b"\x04PONG"[..], context].concat();
+        self.socket.get_mut().write_all(&frame(COMMAND, &pong))
+    }
 }
 
 /// Greet the node and subscribe to `topic`.
 fn subscribe(socket: &mut BufReader<Box<dyn Socket>>, topic: &str) -> io::Result<()> {
     socket.get_mut().write_all(&greeting())?;
     let mut theirs = [0; GREETING_BYTES];
-    socket.read_exact(&mut theirs)?;
-    check_greeting(&theirs)?;
+    socket.read_exact(&mut theirs[..VERSION_END])?;
+    check_version(&theirs)?;
+    socket.read_exact(&mut theirs[VERSION_END..])?;
+    if theirs[12..32] != NULL_MECHANISM[..] {
+        return Err(not_a_feed("it asks for a key"));
+    }
 
     let ready = b"\x05READY\x0bSocket-Type\x00\x00\x00\x03SUB";
     socket.get_mut().write_all(&frame(COMMAND, ready))?;
@@ -305,15 +356,12 @@ fn greeting() -> [u8; GREETING_BYTES] {
     greeting
 }
 
-fn check_greeting(theirs: &[u8; GREETING_BYTES]) -> io::Result<()> {
-    if theirs[0] != 0xff || theirs[9] & 1 != 1 {
+fn check_version(greeting: &[u8]) -> io::Result<()> {
+    if greeting[0] != 0xff || greeting[9] & 1 != 1 {
         return Err(not_a_feed("it does not greet as ZeroMQ does"));
     }
-    if theirs[10] < 3 {
+    if greeting[10] < 3 {
         return Err(not_a_feed("its ZeroMQ is older than version 4"));
-    }
-    if theirs[12..32] != NULL_MECHANISM[..] {
-        return Err(not_a_feed("it asks for a key"));
     }
     Ok(())
 }
@@ -328,9 +376,10 @@ fn check_ready(answer: &Frame) -> io::Result<()> {
     if answer.flags & COMMAND == 0 || !answer.body.starts_with(b"\x05READY") {
         return Err(not_a_feed("it refuses the subscription"));
     }
+    // The name of a property counts in any case.
     let is = |socket_type: &[u8]| {
         let mut properties = answer.body.windows(socket_type.len());
-        properties.any(|property| property == socket_type)
+        properties.any(|property| property.eq_ignore_ascii_case(socket_type))
     };
     // A proxy in front of a node is of the second type.
     if is(b"\x0bSocket-Type\x00\x00\x00\x03PUB") || is(b"\x0bSocket-Type\x00\x00\x00\x04XPUB") {
