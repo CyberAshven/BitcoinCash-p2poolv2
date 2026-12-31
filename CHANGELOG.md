@@ -45,6 +45,15 @@ genesis re-pin.
     `AllocateMiningJobToken` identity.
   - Until version 3 is active the option has no effect, and the node warns once
     when a miner gets a coinbase longer than it can read.
+- The node says when a miner works on an old job (#428). A device that cannot
+  read a job goes on with the last one it could, and nothing showed it: its
+  work was accepted for a while, soon counted for nothing and was then
+  refused, and the figure for refused shares stayed at 0. Two minutes after
+  the chain moved on the node logs a warning, and the Miners page and
+  `/miners` (`on_old_jobs`) show it with the worker until it takes up a new
+  job. Where `max-coinbase=` can help, they name the size of the newest
+  coinbase. `shares_rejected_total` now counts every refused submission, not only
+  one below the miner's difficulty.
 - What wallets need to show and own shares, stage 1 of #175. No share-chain
   rule or store format change:
   - `GET /chain_info` says which share chain the node is on: `base_chain`,
@@ -1279,8 +1288,12 @@ genesis re-pin.
   for it for up to 70 seconds, and no longer ends right after its start with
   `Address already in use`. It still ends when the port is taken after that, and
   at once when a server answers on it. The Electrum server waits in the same
-  way. The default ports of both, 46884 and 50001, lie in the range from which
-  Linux takes the ports of outgoing connections.
+  way and goes on trying after that. The default ports of both, 46884 and 50001,
+  lie in the range from which Linux takes the ports of outgoing connections.
+- `nix build` can build the node again. The flake handed the crates Rust and
+  Cargo files and the genesis blocks only, so the build stopped at the first
+  other file that a crate includes. It hands over all committed files now, and a
+  workflow builds the package every week and when the flake changes.
 - `/miner` and `/payouts` count payout addresses that lock with one script as
   one payee, as the coinbase does. A hand-made share can name a script under
   another network class; `/payouts` then listed the same address twice, each

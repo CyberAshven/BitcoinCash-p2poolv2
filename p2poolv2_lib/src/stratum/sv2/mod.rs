@@ -32,6 +32,7 @@ pub mod large_templates;
 mod live_tests;
 mod mining;
 mod noise;
+mod old_jobs;
 pub mod payout_outputs;
 pub mod preparation;
 mod printable;

@@ -79,7 +79,7 @@ series count bounded:
 |---|---|---|---|
 | `shares_accepted_total` | counter | actor | Accepted share count |
 | `accepted_difficulty_total` | counter | actor | Sum of accepted share difficulty |
-| `shares_rejected_total` | counter | actor | Rejected share count |
+| `shares_rejected_total` | counter | actor | Submissions the node refused, for any reason: below the channel's target, stale, duplicate, or with a wrong job, time or version |
 | `stale_shares_dropped_total` | counter | actor (emission worker) | Found shares dropped before reaching the share chain (see below) |
 | `best_share` / `best_share_ever` | gauge | actor | Highest true difficulty (session / all-time) |
 | `pool_difficulty` | gauge | scrape-time fill from job tracker | Current pool share difficulty (the newest prepared notify's ASERT target); 0.0 until the first notify |
