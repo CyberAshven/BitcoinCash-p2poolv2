@@ -5,6 +5,11 @@
 p2poolv2_nginx_rate_limit: "10r/s"
 p2poolv2_nginx_rate_burst: 20
 
+# The connections one visitor can keep at a time. An open page of the dashboard
+# uses a few. All visitors share the places of the node's web port, and only
+# nginx can tell them apart.
+p2poolv2_nginx_connections_each: 20
+
 # The largest request passed on. The page "Get a transaction mined" takes 2.5 MB
 # from a visitor: a transaction of 1 MB in hex, and room for more.
 p2poolv2_nginx_max_body_size: "3m"

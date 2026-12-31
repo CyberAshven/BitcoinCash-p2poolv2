@@ -1,6 +1,7 @@
 # P2Poolv2 nginx config (HTTP only, for bootstrap) -- managed by Ansible
 
 limit_req_zone $binary_remote_addr zone=p2poolv2_api:10m rate={{ p2poolv2_nginx_rate_limit }};
+limit_conn_zone $binary_remote_addr zone=p2poolv2_visitors:10m;
 
 server {
     listen 80;
@@ -14,6 +15,8 @@ server {
     location / {
         limit_req zone=p2poolv2_api burst={{ p2poolv2_nginx_rate_burst }} nodelay;
         limit_req_status 429;
+        limit_conn p2poolv2_visitors {{ p2poolv2_nginx_connections_each }};
+        limit_conn_status 429;
         client_max_body_size {{ p2poolv2_nginx_max_body_size }};
 
         # The node takes whoever has its login for its operator, so a visitor's

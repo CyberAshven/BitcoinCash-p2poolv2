@@ -459,6 +459,10 @@ genesis re-pin.
   (`p2poolv2_nginx_max_body_size`), and no longer adds the API login to
   requests for `/out_of_band`, `/out_of_band/quote` and
   `/dashboard/transaction`, which sign for the operator's miner.
+- The nginx role gives one visitor at most 20 connections at a time
+  (`p2poolv2_nginx_connections_each`) and answers further ones with 429. All
+  visitors share the places of the node's web port, so one of them could keep
+  the others out.
 - What the pool earned with out-of-band transactions, on the dashboard's
   overview, in the web app and in the terminal app. The node keeps in its
   store each of them that it saw mined, and counts those in the pool's blocks.
