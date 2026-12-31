@@ -819,6 +819,11 @@ genesis re-pin.
 
 ### Changed
 
+- A template that only brings new transactions waits for the job on the next
+  share, for at most a minute, and no longer makes a job of its own every ten
+  seconds. An Avalon Nano 3 hands in nothing for a second after each new job;
+  on the live chipnet pool these jobs took about 9% of its time. A new block,
+  new nBits or a template worth 1% more still goes out at once.
 - Release builds check the integer arithmetic of the workspace crates for
   overflow (`overflow-checks = true`); dependencies keep the release default.
   With `panic = "abort"` an overflow stops the node instead of going on with a

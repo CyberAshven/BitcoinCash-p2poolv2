@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
-use crate::constants::{BCH_BLOCK_INTERVAL_SECONDS, TEMPLATE_POLL_SECONDS};
+use crate::constants::BCH_BLOCK_INTERVAL_SECONDS;
 
 #[test]
 fn a_v1_job_carries_the_coinbase_twice_over_in_hex() {
@@ -30,17 +30,17 @@ fn a_v2_standard_job_does_not_grow_with_the_coinbase() {
 }
 
 #[test]
-fn miners_get_a_job_for_each_share_template_poll_and_block() {
+fn miners_get_a_job_for_each_share_and_block() {
     let jobs = stratum_jobs_per_second(10.0);
-    let expected = 0.1 + 1.0 / TEMPLATE_POLL_SECONDS + 1.0 / BCH_BLOCK_INTERVAL_SECONDS;
+    let expected = 0.1 + 1.0 / BCH_BLOCK_INTERVAL_SECONDS;
     assert!((jobs - expected).abs() < 1e-12, "jobs {jobs}");
 }
 
 #[test]
-fn miners_get_a_job_about_every_4_6_seconds_at_ten_second_shares() {
-    // A share and a template poll every 10 s and a block every minute.
+fn miners_get_a_job_about_every_8_6_seconds_at_ten_second_shares() {
+    // A share every 10 s and a block every minute.
     let seconds = 1.0 / stratum_jobs_per_second(10.0);
-    assert!((seconds - 4.6).abs() < 0.05, "seconds {seconds}");
+    assert!((seconds - 8.6).abs() < 0.05, "seconds {seconds}");
 }
 
 #[test]
