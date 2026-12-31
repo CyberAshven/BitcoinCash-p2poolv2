@@ -1501,6 +1501,11 @@ genesis re-pin.
   longer makes the node panic after it has opened its store and waited for
   its Bitcoin node. The node now refuses to start at once and logs the
   reason as an error.
+- A node that starts while its Bitcoin node says "syncing" for a moment goes
+  on within seconds. It asked again only after 300 seconds, so one such
+  answer, which a synced Knuth gives now and then, left a restarted pool
+  without work for five minutes. It now asks again after 1, 2, 4 seconds and
+  so on, and once a minute during a long sync.
 - A read-only store open (`p2poolv2_cli --db-path`, `verify_chain`) opens
   every column family with its own options. It had reopened them with
   default options, without the merge operators of the height, child, txid
