@@ -339,8 +339,13 @@ impl<'a> Connection<'a> {
             return Ok(());
         };
         let context = &context[..context.len().min(16)];
-        let pong = [&b"\x04PONG"[..], context].concat();
-        self.socket.get_mut().write_all(&frame(COMMAND, &pong))
+        let pong = frame(COMMAND, &[&b"\x04PONG"[..], context].concat());
+        // The socket takes less than all only when its time has run out.
+        // `write_all` would wait that long again for the rest.
+        if self.socket.get_mut().write(&pong)? < pong.len() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        Ok(())
     }
 }
 

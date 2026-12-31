@@ -247,6 +247,41 @@ fn whoever_takes_no_answers_is_left() {
     assert_eq!(reason(&error), "it does not answer");
 }
 
+/// A socket that takes all but one byte of what it is given.
+struct AlmostFull;
+
+impl Read for AlmostFull {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Ok(0)
+    }
+}
+
+impl Write for AlmostFull {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Ok(bytes.len() - 1)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Socket for AlmostFull {
+    fn set_patience(&self, _: Option<Duration>) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_rest_of_an_answer_is_not_waited_for_again() {
+    let mut connection = Connection {
+        socket: BufReader::new(Box::new(AlmostFull)),
+        topic: "hashblock",
+    };
+    let error = connection.answer(b"\x04PING\x00\x00").unwrap_err();
+    assert_eq!(reason(&error), "it does not answer");
+}
+
 #[test]
 fn a_body_of_any_length_arrives() {
     for length in [0, 1, 255, 256, 257, 65_536, 1_000_000] {
