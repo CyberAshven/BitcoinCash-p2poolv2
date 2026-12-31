@@ -38,7 +38,9 @@ with these differences:
 5. **Scripts.** Only P2PKH spends, signed with `SIGHASH_FORKID` by ECDSA or
    Bitcoin Cash Schnorr, and the share-trading contract behind P2SH32 are
    accepted. Spending anything else, including P2SH20, multisig and
-   token-prefixed outputs, is refused: stricter than Bitcoin Cash.
+   token-prefixed outputs, is refused: stricter than Bitcoin Cash. Share
+   version 4, which no node asks for yet, also accepts a line of text signed in
+   a wallet ([Moving shares by signing a line of text](signed-lines.md)).
 6. **Outputs** must be P2PKH or P2SH32 and at or above BCHN's dust threshold
    (546 units for P2PKH).
 7. **Finality.** A transaction must be final at its share's height, so the
@@ -101,8 +103,9 @@ script rules, so a Bitcoin Cash signature (`SIGHASH_FORKID`, Bitcoin Cash
 Schnorr) would fail there. Bitcoin Cash share transactions are checked by
 this fork's own interpreter (`p2poolv2_lib/src/shares/bch_script.rs`), and the
 trade contract is built in `shares/bch_htlc.rs`. Changing what that
-interpreter accepts is a share-chain rule change and moves the `trade-htlc`
-tag in the protocol strings.
+interpreter accepts is a share-chain rule change: it moves the `trade-htlc`
+tag in the protocol strings, or takes a new share version, as the signed
+lines do.
 
 Nodes keep a bounded pool of signed share transactions, relay them and mine
 them in the shares they build; `p2poolv2_cli transactions submit` or

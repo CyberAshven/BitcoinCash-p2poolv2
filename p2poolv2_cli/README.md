@@ -201,8 +201,27 @@ hidden prompt and never taken on the command line; the secret is read the
 same way. A mainnet key is refused on chipnet or regtest and the other way
 round. Fees default to 1 satoshi per byte on Bitcoin Cash and 0 on the
 share chain (`--fee-rate`). Outputs below BCHN's dust threshold (546 for
-P2PKH, 576 for a contract) are refused. Share-chain transactions are not
-relayed or mined by nodes yet; see the status section of the design.
+P2PKH, 576 for a contract) are refused. `transactions submit` hands a
+share-chain transaction to a node, which relays and mines it.
+
+`bch-trade line` does the share chain's part without the key: the owner's
+wallet signs a line of text with "Sign message"
+(`docs/sharechain/signed-lines.md`). The share chain does not accept such a
+transaction yet, because no node asks for share version 4.
+
+```sh
+# Prints the line and the address to sign it with.
+p2poolv2_cli bch-trade line give --network chipnet --coin <txid>:<vout>:<units> \
+  --from tp2pool:q<owner> --to tp2pool:q<new owner>
+
+# The same with the wallet's signature: prints the transaction.
+p2poolv2_cli bch-trade line give --network chipnet --coin <txid>:<vout>:<units> \
+  --from tp2pool:q<owner> --to tp2pool:q<new owner> --signature <base64>
+```
+
+`lock`, `claim` and `take-back` take the contract as `--redeem-script`, and
+`claim` the secret as above. `--coin` repeats for more shares, `--fee` burns
+share units, and `--genesis` names a share chain other than the network's own.
 
 ### out-of-band
 

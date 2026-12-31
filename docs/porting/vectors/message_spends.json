@@ -1,5 +1,5 @@
 {
-  "description": "Bitcoin Cash share transactions that a wallet signs as a line of text (docs/porting/spec/05-validation.md). Every entry is asserted by a test of its own in p2poolv2_lib/src/shares/bch_message_spend/tests.rs. The transactions and lines were written by a program apart from the reference implementation; addresses, key hashes and signatures are made by the code of Electron Cash 4.4.5.",
+  "description": "Bitcoin Cash share transactions that a wallet signs as a line of text (docs/sharechain/signed-lines.md). Every entry is asserted by a test of its own in p2poolv2_lib/src/shares/bch_message_spend/tests.rs. The transactions and lines were written by a program apart from the reference implementation; addresses, key hashes and signatures are made by the code of Electron Cash 4.4.5.",
   "source_commit": "dcead1d1d29b336076c77b1a3ee93d591a95a230",
   "fields": {
     "<entry>.network": "The network named on the line; its genesis share hash is in genesis.json.",
