@@ -190,8 +190,10 @@ key spends (`cargo asic-split --help` gives the script). `--device-difficulty`
 is the difficulty of what the ASIC sends. Set it below that of a weak share,
 or weak shares are missed and small miners are paid for only part of their
 work. An Avalon Nano 3 (firmware `25103101`) finds next to nothing below 32;
-the weak difficulty is above that in a pool of more than about 3.5 TH/s where
-nobody asks for easier weak shares. The log has a line for each miner, each
+the weak difficulty is above that in a pool of more than about 3.5 TH/s when
+every miner is at the minimum and nobody asks for easier weak shares.
+Heavier jobs of larger miners lower it: with the list above a chipnet pool
+would have needed about 10 TH/s. The log has a line for each miner, each
 turn and each hash the ASIC found, to compare with what the share chain
 paid.
 
