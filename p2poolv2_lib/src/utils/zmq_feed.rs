@@ -22,7 +22,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::str::FromStr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 /// How patient a follower is with its node.
@@ -33,7 +33,8 @@ struct Pace {
     /// for any time.
     patience: Duration,
     /// The pause before the first new attempt. Each further one waits twice
-    /// as long, up to `longest_pause`.
+    /// as long, up to `longest_pause`. They begin anew after an attempt that
+    /// lasted for `recovered_after`.
     first_pause: Duration,
     longest_pause: Duration,
     /// An outage is over when a connection has stood this long, or when the
@@ -103,6 +104,7 @@ fn follow_here(
     let mut pause = pace.first_pause;
     let mut outage = false;
     loop {
+        let since = Instant::now();
         let opened = Connection::open(endpoint, topic, pace.patience);
         let followed = opened.and_then(|mut connection| {
             // Whoever hangs up again and again does not end an outage.
@@ -110,7 +112,7 @@ fn follow_here(
                 connection.prove(pace.recovered_after)?;
             }
             info!("Following the node's {topic} feed at {endpoint}");
-            (pause, outage) = (pace.first_pause, false);
+            outage = false;
             connection.pass_on(&mut on_body)
         });
         let Err(error) = followed else {
@@ -123,6 +125,11 @@ fn follow_here(
         } else {
             warn!("No {topic} feed at {endpoint} ({reason}); trying until it is there");
             outage = true;
+        }
+        // Only an attempt that lasted begins the pauses anew, so a node that
+        // says something and hangs up is not asked any faster.
+        if since.elapsed() >= pace.recovered_after {
+            pause = pace.first_pause;
         }
         std::thread::sleep(pause);
         pause = pace.after(pause);
@@ -191,21 +198,21 @@ impl fmt::Display for Endpoint {
 
 /// What the two kinds of connection have in common.
 trait Socket: Read + Write {
+    /// How long a read may wait. For a write the limit always stands: we say
+    /// little, and a publisher that does not take it is left.
     fn set_patience(&self, patience: Option<Duration>) -> io::Result<()>;
 }
 
 impl Socket for TcpStream {
     fn set_patience(&self, patience: Option<Duration>) -> io::Result<()> {
-        self.set_read_timeout(patience)?;
-        self.set_write_timeout(patience)
+        self.set_read_timeout(patience)
     }
 }
 
 #[cfg(unix)]
 impl Socket for UnixStream {
     fn set_patience(&self, patience: Option<Duration>) -> io::Result<()> {
-        self.set_read_timeout(patience)?;
-        self.set_write_timeout(patience)
+        self.set_read_timeout(patience)
     }
 }
 
@@ -226,7 +233,11 @@ impl<'a> Connection<'a> {
         match endpoint {
             Endpoint::Tcp(host_and_port) => Self::over_tcp(host_and_port, topic, patience),
             #[cfg(unix)]
-            Endpoint::Ipc(path) => Self::over(UnixStream::connect(path)?, topic, patience),
+            Endpoint::Ipc(path) => {
+                let stream = UnixStream::connect(path)?;
+                stream.set_write_timeout(Some(patience))?;
+                Self::over(stream, topic, patience)
+            }
         }
     }
 
@@ -242,6 +253,7 @@ impl<'a> Connection<'a> {
             let opened = TcpStream::connect_timeout(&address, patience).and_then(|stream| {
                 // As libzmq does: the subscription goes out at once.
                 stream.set_nodelay(true)?;
+                stream.set_write_timeout(Some(patience))?;
                 Self::over(stream, topic, patience)
             });
             match opened {
@@ -263,6 +275,9 @@ impl<'a> Connection<'a> {
 
     /// Wait until the connection has stood for `time`, or the node has sent
     /// something. An error means that it ended before.
+    ///
+    /// Windows can lose what arrives in the very moment the time runs out.
+    /// That is as if the outage had lasted longer.
     fn prove(&mut self, time: Duration) -> io::Result<()> {
         self.socket.get_ref().set_patience(Some(time))?;
         loop {
@@ -318,10 +333,12 @@ impl<'a> Connection<'a> {
     /// Answer a PING. No node sends one today, but a publisher that does hangs
     /// up when nobody answers.
     fn answer(&mut self, command: &[u8]) -> io::Result<()> {
-        // Two bytes say how long it waits. The rest it wants to hear again.
+        // Two bytes say how long it waits. The rest it wants to hear again,
+        // of which the protocol allows 16 bytes.
         let Some([_, _, context @ ..]) = command.strip_prefix(b"\x04PING") else {
             return Ok(());
         };
+        let context = &context[..context.len().min(16)];
         let pong = [&b"\x04PONG"[..], context].concat();
         self.socket.get_mut().write_all(&frame(COMMAND, &pong))
     }
