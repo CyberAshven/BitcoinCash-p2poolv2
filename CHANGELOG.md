@@ -106,7 +106,7 @@ genesis re-pin.
   store format change.
 - Trusted share checkpoints on Bitcoin Cash (part of #374): each release can
   pin a recent confirmed share (`BUILTIN_TRUSTED_SHARE_CHIPNET` is set to
-  chipnet height 73,044), operators can set `[network] trusted_share =
+  chipnet height 107,595), operators can set `[network] trusted_share =
   "HEIGHT:HASH"`, and both apply during header organisation without skipping
   validation or marking conflicting shares invalid. Startup stops if an
   existing store disagrees with a trusted share, logs and banners warn a

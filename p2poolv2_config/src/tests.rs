@@ -2382,13 +2382,13 @@ fn network_trusted_share_matches_release_constants() {
         .trusted_share()
         .unwrap()
         .unwrap();
-    assert_eq!(chipnet.height, 73_044);
+    assert_eq!(chipnet.height, 107_595);
     assert_eq!(
         chipnet.hash.to_string(),
-        "5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff"
+        "142f6156eab3e7189166a995581a1c2cb5af7ebe8656d21892b6dfb184d17d9b"
     );
     assert_eq!(chipnet.source, TrustedShareSource::BuiltIn);
-    assert_eq!(chipnet.time, Some(1_798_284_596));
+    assert_eq!(chipnet.time, Some(1_798_629_466));
     assert_eq!(BitcoinCashNetwork::Scalenet.trusted_share().unwrap(), None);
     assert_eq!(BitcoinCashNetwork::Regtest.trusted_share().unwrap(), None);
 
@@ -2430,13 +2430,13 @@ fn trusted_share_parse_accepts_valid_and_rejects_malformed() {
 #[test]
 fn resolve_trusted_shares_merges_deduplicates_and_rejects_conflicts() {
     let other_hash = "00000000000000000000000000000000000000000000000000000000000000aa";
-    let chipnet_hash = "5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff";
+    let chipnet = BUILTIN_TRUSTED_SHARE_CHIPNET.unwrap();
 
     let built_in_only =
         resolve_trusted_shares(Chain::BitcoinCash, Some(BitcoinCashNetwork::Chipnet), None)
             .unwrap();
     assert_eq!(built_in_only.len(), 1);
-    assert_eq!(built_in_only[0].height, 73_044);
+    assert_eq!(built_in_only[0].height, chipnet.height);
 
     let config_only = resolve_trusted_shares(
         Chain::BitcoinCash,
@@ -2456,25 +2456,30 @@ fn resolve_trusted_shares_merges_deduplicates_and_rejects_conflicts() {
     .unwrap();
     assert_eq!(both.len(), 2);
     assert_eq!(both[0].height, 500);
-    assert_eq!(both[1].height, 73_044);
+    assert_eq!(both[1].height, chipnet.height);
 
     let same = resolve_trusted_shares(
         Chain::BitcoinCash,
         Some(BitcoinCashNetwork::Chipnet),
-        Some(&format!("73044:{chipnet_hash}")),
+        Some(&format!("{}:{}", chipnet.height, chipnet.hash)),
     )
     .unwrap();
     assert_eq!(same.len(), 1);
     assert_eq!(same[0].source, TrustedShareSource::BuiltIn);
-    assert_eq!(same[0].time, Some(1_798_284_596));
+    assert_eq!(same[0].time, Some(chipnet.time));
 
     let conflict = resolve_trusted_shares(
         Chain::BitcoinCash,
         Some(BitcoinCashNetwork::Chipnet),
-        Some(&format!("73044:{other_hash}")),
+        Some(&format!("{}:{other_hash}", chipnet.height)),
     );
     assert!(conflict.is_err());
-    assert!(conflict.unwrap_err().message.contains("73044"));
+    assert!(
+        conflict
+            .unwrap_err()
+            .message
+            .contains(&chipnet.height.to_string())
+    );
 
     let bitcoin_config =
         resolve_trusted_shares(Chain::Bitcoin, None, Some(&format!("500:{other_hash}"))).unwrap();
