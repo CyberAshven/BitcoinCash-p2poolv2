@@ -45,8 +45,8 @@ from read-only questions to a synced chipnet node.
 
 | Behaviour | BCHN | BCHD | Knuth |
 |---|---|---|---|
-| `getblocktemplatelight` | Yes | No (method not found) | Yes, with `merkle`, but P2Pool cannot use it while `getmininginfo` has no `miningblocksizelimit` |
-| `getblocktemplate` | Answers the same whatever the capabilities | Acts on the capabilities: asking for `coinbasetxn` gives no `coinbasevalue`, so the pool asks for `coinbasevalue` (BIP 22) | Yes, with `coinbasevalue`. `-32603` while its chain catches up with its headers |
+| `getblocktemplatelight` | Yes | No (method not found) | Yes, with `merkle` since 1.6.0, but P2Pool cannot use it while `getmininginfo` has no `miningblocksizelimit` |
+| `getblocktemplate` | Answers the same whatever the capabilities | Acts on the capabilities: asking for `coinbasetxn` gives no `coinbasevalue`, so the pool asks for `coinbasevalue` (BIP 22) | Yes, since 1.6.0, with `coinbasevalue`. `-32603` while its chain catches up with its headers |
 | `getmininginfo` `miningblocksizelimit` | Yes | No | No |
 | `getblockchaininfo` `initialblockdownload` | Yes | No: a template request answers -10 while downloading, -9 without peers | Yes. A synced node can say `true` for a moment |
 | Network names in `chain` | `main`, `chip`, `regtest` | `mainnet`, `chipnet`, `regtest` | `chip` on chipnet, the others not checked |
@@ -69,8 +69,9 @@ does not sync is checked for this first.
 
 - `docs/bch-quickstart.md`: running the pool on BCHN or BCHD.
 - `docs/bch-btc-assumptions-audit.md`, item A6: light templates.
-- The doc comments on `LightFallback` in `stratum/work/gbt.rs` and on
-  `is_method_not_found` in `bitcoindrpc/src/lib.rs`.
+- The doc comments on `LightFallback` in `stratum/work/gbt.rs`, on
+  `is_method_not_found` in `bitcoindrpc/src/lib.rs` and on `HEIGHT_PAST_TIP`
+  in `p2poolv2_node/src/preflight.rs`.
 
 A newly found difference goes into the table above and into the doc
 comment of the code that handles it.
