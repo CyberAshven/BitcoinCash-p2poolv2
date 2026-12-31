@@ -9,7 +9,6 @@ use super::*;
 use crate::test_utils::TestLog;
 use std::net::{Shutdown, SocketAddr};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Instant;
 
 const SOON: Duration = Duration::from_secs(10);
 
@@ -213,13 +212,39 @@ fn a_ping_is_answered() {
     subscriber
         .write_all(&frame(COMMAND, b"\x04PING\x00"))
         .unwrap();
-    for context in [&b"abc"[..], b""] {
+    let mut answer_to = |context: &[u8]| {
         let ping = [b"\x04PING\x00\x0a", context].concat();
         subscriber.write_all(&frame(COMMAND, &ping)).unwrap();
         let answer = read_frame(&mut subscriber).unwrap();
         assert_eq!(answer.flags, COMMAND);
-        assert_eq!(answer.body, [b"\x04PONG", context].concat());
-    }
+        answer.body
+    };
+    assert_eq!(answer_to(b"abc"), b"\x04PONGabc");
+    assert_eq!(answer_to(b""), b"\x04PONG");
+    // No more than the protocol allows.
+    assert_eq!(answer_to(b"0123456789abcdef"), b"\x04PONG0123456789abcdef");
+    assert_eq!(answer_to(b"0123456789abcdefg"), b"\x04PONG0123456789abcdef");
+}
+
+#[test]
+fn whoever_takes_no_answers_is_left() {
+    let patience = Duration::from_secs(1);
+    let node = TestNode::start();
+    let endpoint: Endpoint = node.address().parse().unwrap();
+    std::thread::spawn(move || {
+        let mut subscriber = node.subscriber("hashblock");
+        // Long answers, so that the buffers in between are full sooner.
+        let ping = frame(COMMAND, b"\x04PING\x00\x000123456789abcdef");
+        let pings = ping.repeat(1000);
+        while subscriber.write_all(&pings).is_ok() {}
+    });
+    let (tx, left) = channel();
+    std::thread::spawn(move || {
+        let mut connection = Connection::open(&endpoint, "hashblock", patience).unwrap();
+        tx.send(connection.next_body().unwrap_err())
+    });
+    let error = left.recv_timeout(3 * SOON).unwrap();
+    assert_eq!(reason(&error), "it does not answer");
 }
 
 #[test]
@@ -386,16 +411,21 @@ fn the_pauses_grow_up_to_a_second() {
 fn each_attempt_waits_longer_than_the_one_before() {
     let pace = Pace {
         longest_pause: SOON,
+        recovered_after: SOON,
         ..QUICK
     };
     let node = TestNode::start();
     let endpoint: Endpoint = node.address().parse().unwrap();
-    std::thread::spawn(move || follow_here(&endpoint, "hashblock", pace, |_| false));
+    std::thread::spawn(move || follow_here(&endpoint, "hashblock", pace, |_| true));
     let first = node.connection();
     let since = Instant::now();
     drop(first);
+    // Also when the node says something before it hangs up.
     for _ in 0..7 {
-        node.connection();
+        let mut subscriber = node.subscriber("hashblock");
+        subscriber
+            .write_all(&message("hashblock", &[7; 32]))
+            .unwrap();
     }
     // Seven pauses: 1, 2, 4, 8, 16, 32 and 64 ms.
     assert!(since.elapsed() >= Duration::from_millis(127));
@@ -416,6 +446,7 @@ fn after_a_feed_that_ran_the_pauses_begin_anew() {
             subscriber
                 .write_all(&message("hashblock", &[7; 32]))
                 .unwrap();
+            std::thread::sleep(QUICK.recovered_after);
         }
     });
     let (tx, heard) = channel();

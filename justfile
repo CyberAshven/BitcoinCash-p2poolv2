@@ -38,15 +38,15 @@ debug-test package="p2poolv2_tests" testname="":
 # Generates coverage report, without the *_regtest_test.rs tests, which need
 # a regtest node
 cov:
-    cargo llvm-cov --ignore-filename-regex '_regtest_test\.rs$' --lcov
+    cargo llvm-cov nextest --ignore-filename-regex '_regtest_test\.rs$' --lcov
 
 # Generates HTML coverage report
 cov-html:
-    cargo llvm-cov --ignore-filename-regex '_regtest_test\.rs$' --html
+    cargo llvm-cov nextest --ignore-filename-regex '_regtest_test\.rs$' --html
 
 # Opens the generated coverage report in the browser
 cov-open:
-    cargo llvm-cov --ignore-filename-regex '_regtest_test\.rs$' --open
+    cargo llvm-cov nextest --ignore-filename-regex '_regtest_test\.rs$' --open
 
 # Build entire workspace or a specific package
 build package="":
