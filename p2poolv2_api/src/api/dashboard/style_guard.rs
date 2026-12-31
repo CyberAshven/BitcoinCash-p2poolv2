@@ -514,6 +514,7 @@ fn miner_report(shares: Vec<MinerShare>) -> MinerResponse {
             oldest_height: Some(0),
             share_count: 30,
             weight: "300".to_string(),
+            weight_scale: 1,
         },
         share_count: shares.len(),
         uncle_count: 1,

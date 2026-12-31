@@ -99,11 +99,14 @@ fee payees follow the same direct/tree and dust rules as any miner.
 The API's window credits (`/miner`, `/miners` and `/payouts`) split each
 share and uncle by these cuts too, matching the distribution: a miner's
 `weight` is the payee part it keeps, and donation and fee recipients are
-listed with their cut weight, no share count and no payout level. The exact
-payout weight snapshot used for job preparation includes the cuts. A
-share-chain rule: its protocol tag segment is `cuts-per-share`
-(`BCH_PER_SHARE_CUTS_RULE_TAG`), set into the rule batch's tag with the
-others.
+listed with their cut weight, no share count and no payout level. They count
+addresses that lock with one script as one payee, as the coinbase does. A
+miner asked for by its share address has the payout level of the payout
+address its newest entry pays, so it has none when that address receives a
+donation or fee. The exact payout weight snapshot used for job preparation
+includes the cuts. A share-chain rule: its protocol tag segment is
+`cuts-per-share` (`BCH_PER_SHARE_CUTS_RULE_TAG`), set into the rule batch's
+tag with the others.
 
 ## Invariants
 
