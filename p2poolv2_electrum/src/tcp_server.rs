@@ -19,12 +19,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
 /// Accept failures in a row before the instance gives up and returns, so
-/// the caller can rebind a fresh listener.
+/// the caller can rebind a fresh listener. [`TcpListenerSet::accept`] pauses
+/// between two of them.
 const MAX_CONSECUTIVE_ACCEPT_ERRORS: u32 = 10;
-
-/// Pause after an accept failure, so a persistent error such as fd
-/// exhaustion does not spin the accept loop.
-const ACCEPT_ERROR_DELAY: Duration = Duration::from_millis(100);
 
 /// How long open connections get to close once the server stops, before
 /// their tasks are aborted.
@@ -154,8 +151,6 @@ async fn accept_loop(
                     error!("Electrum server accept failed: {accept_error}");
                     if consecutive_accept_errors >= MAX_CONSECUTIVE_ACCEPT_ERRORS {
                         outcome = Some(Err(ElectrumServerError::Accept(accept_error)));
-                    } else {
-                        tokio::time::sleep(ACCEPT_ERROR_DELAY).await;
                     }
                 }
             },

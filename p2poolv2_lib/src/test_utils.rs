@@ -16,11 +16,11 @@ use p2poolv2_wallet::payout_address::PayoutAddress;
 use std::net::Ipv6Addr;
 #[cfg(any(test, feature = "test-utils"))]
 use std::sync::Arc;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use std::sync::Mutex;
 #[cfg(any(test, feature = "test-utils"))]
 use tempfile::{TempDir, tempdir};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use tracing::subscriber::DefaultGuard;
 
 // Imports for TestShareBlockBuilder and related helpers (available with test-utils feature)
@@ -3603,11 +3603,11 @@ pub const TRADE_SECRET: [u8; 32] = [0x42; 32];
 /// What tracing writes while a test holds the guard of [`TestLog::capture`],
 /// for tests that read the log. The capture covers the test's own thread,
 /// which runs every task of a `#[tokio::test]`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 #[derive(Clone, Default)]
 pub struct TestLog(Arc<Mutex<Vec<u8>>>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 impl TestLog {
     /// Capture what this thread logs until the returned guard drops.
     pub fn capture() -> (Self, DefaultGuard) {
@@ -3626,7 +3626,7 @@ impl TestLog {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 impl std::io::Write for TestLog {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0.lock().unwrap().extend_from_slice(bytes);

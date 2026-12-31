@@ -27,6 +27,13 @@ services:
     restart: on-failure
     # Lets the share store close cleanly on stop.
     stop_grace_period: 1m
+    # LimitNOFILE of p2poolv2@.service. Docker 29 and later give a container
+    # 1,024 files, which the miners, the peers, the web port and the store
+    # would have to share.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     ports:
       - "3345:3345"
       - "6890:6890"

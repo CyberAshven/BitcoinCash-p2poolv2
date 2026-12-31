@@ -99,7 +99,8 @@ pub async fn bind(hostname: &str, port: u16) -> Result<TcpListenerSet, std::io::
 /// specification allows only between local roles. `anchor_weights` is the
 /// share-chain window a `VerifyPayoutOutputs` request is recomputed from;
 /// `None` when this node does not pay from that window. A failed accept is
-/// logged and the listener keeps serving, as the SV1 server does.
+/// logged and the listener keeps serving, after the pause
+/// [`TcpListenerSet::accept`] makes.
 ///
 /// Each connection holds a permit from `connection_limit`, the semaphore the
 /// SV1 server takes its own permits from, so the two ports share one

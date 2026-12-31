@@ -23,8 +23,8 @@ percentblockmaxsize=100
   Docker dev stack does, `docker/README.adoc`) or connect a second BCHN.
 - A new regtest chain holds only the 2011 genesis block, so BCHN reports
   `initialblockdownload` and P2Poolv2 waits (`Bitcoin node still syncing,
-  checking again in 300s`). Mine one block first:
-  `bitcoin-cli -regtest generatetoaddress 1 <bchreg: address>`.
+  checking again in 1s`, then after longer waits, up to a minute). Mine one
+  block first: `bitcoin-cli -regtest generatetoaddress 1 <bchreg: address>`.
 - `percentblockmaxsize=100` is recommended. BCHN fills templates only to
   `-percentblockmaxsize` of the block size limit: 50% on mainnet by
   default, the whole limit on the chipnet preview. When the mempool holds
