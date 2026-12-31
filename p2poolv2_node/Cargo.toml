@@ -21,10 +21,8 @@ path = "src/lib.rs"
 [dependencies]
 tokio = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 clap = { workspace = true }
 config = { workspace = true }
-serde = { workspace = true }
 bitcoin = { workspace = true }
 bitcoindrpc = { workspace = true }
 p2poolv2_api = { workspace = true }
@@ -54,8 +52,6 @@ sim = ["p2poolv2_lib/sim"]
 
 [dev-dependencies]
 p2poolv2_lib = { workspace = true, features = ["test-utils", "hydrapool-pplns-accounting"] }
-mockall.workspace = true
-mockall_double.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 wiremock = { workspace = true }

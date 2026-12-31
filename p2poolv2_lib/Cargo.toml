@@ -86,14 +86,12 @@ p2poolv2_config = { path = "../p2poolv2_config", features = ["test-utils"] }
 # against the SAFA tool's.
 p2poolv2_safa = { path = "../p2poolv2_safa" }
 tempfile.workspace = true
-proptest.workspace = true
 test-log = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 rand = { workspace = true }
 wiremock = { workspace = true }
 mockall.workspace = true
 mockall_double.workspace = true
-temp-env = { workspace = true }
 tokio-test.workspace = true
 criterion.workspace = true
 rcgen = { workspace = true }

@@ -22,7 +22,6 @@ p2poolv2_lib = { workspace = true }
 p2poolv2_wallet = { workspace = true }
 bitcoin = { workspace = true }
 tokio = { workspace = true }
-tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 clap = { workspace = true }
 libp2p = { workspace = true }
@@ -32,7 +31,6 @@ rand = { workspace = true }
 hex = { workspace = true }
 base64 = { workspace = true }
 hmac = { workspace = true }
-sha2 = { workspace = true }
 rpassword = "7.3"
 reqwest = { workspace = true, features = ["json"] }
 serde_json = { workspace = true }
