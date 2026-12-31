@@ -383,6 +383,8 @@ Two rules drive that table: never silently derive an address, and never
 silently substitute one for another. `set + unparseable` rejects rather
 than quietly falling back to the config address, because the miner asked
 for something specific and the node cannot verify it matches.
+[`p2p=self`](#p2pself) on Bitcoin Cash goes through the table as the share
+address it stands for.
 
 Rejection sends a stratum error (`UnauthorizedWorker`, code 24) naming
 the actual cause. A second failure on the same connection disconnects
@@ -454,6 +456,18 @@ the script and output rules are on
 [Share transactions](../sharechain/transactions.md).
 `p2poolv2_cli bch-trade` builds and signs those transactions with a key the
 owner's wallet exports.
+
+### `p2p=self`
+
+A miner may write `p2p=self` for the share address of its payout address's own
+key. That is eight characters, for firmware that cuts a password short. The
+payout address has to be P2PKH, and leaving `p2p=` out never means it.
+
+Never use it with an exchange's deposit address: the exchange has the key, so
+the shares would be the exchange's to sell. The node cannot tell such an
+address from one of a miner's own wallet. One key also ties what a miner is
+paid to what it owns: a second receiving address for the shares keeps the two
+apart, and the payout address can then be of any type.
 
 ## Registration
 

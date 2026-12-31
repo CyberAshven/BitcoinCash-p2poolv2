@@ -59,6 +59,9 @@ or Pickaxe sends the identity to the instance.
   and so does the settings builder. Neither ever fills it in from the payout
   address ([Share chain address format](architecture/address-format.md)).
 
+Firmware that cuts a password short can send `p2p=self`, which stands for the
+payout address's own key ([Miner options](miner-options.md#options)).
+
 ## The public instance builds the template
 
 The instance picks the transactions, from its operator's node. The miner
