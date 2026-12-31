@@ -130,10 +130,9 @@ pub fn flip(
 }
 
 /// Initial connection: `?api=` in the page URL, then the saved base, then the
-/// page's own origin (the node serving the app from `web_root`). The
-/// password lives only in session storage, so it is gone when the tab closes;
-/// a user left in local storage without that password is dropped too, so the
-/// next visit opens `/ws` bare instead of sending an empty password.
+/// page's own origin (the node serving the app from `web_root`). A saved
+/// login goes only to the address it was saved with, so a link with `?api=`
+/// cannot send it elsewhere.
 fn initial_connection() -> Connection {
     let location = window().location();
     let origin = location.origin().unwrap_or_default();
@@ -146,23 +145,27 @@ fn initial_connection() -> Connection {
     let base = from_query
         .or_else(|| stored(local_storage(), "p2pool.api"))
         .unwrap_or(origin);
-    let password = stored(session_storage(), "p2pool.password").unwrap_or_default();
-    let user = if password.is_empty() {
-        String::new()
-    } else {
-        stored(local_storage(), "p2pool.user").unwrap_or_default()
-    };
-    Connection {
-        base: base.trim_end_matches('/').to_string(),
-        user,
-        password,
-    }
+    Connection::with_saved_login(&base, saved_login())
 }
 
-/// Save `connection` (the password for this tab only) and use it.
+/// The login saved in this tab, with the address it was saved for. That
+/// address and the password live only in session storage, so both are gone
+/// when the tab closes. `p2pool.api` does not do for the address: all tabs
+/// share it, so another tab can change it under this tab's password.
+fn saved_login() -> Option<Connection> {
+    Some(Connection {
+        base: stored(session_storage(), "p2pool.password_api")?,
+        user: stored(local_storage(), "p2pool.user")?,
+        password: stored(session_storage(), "p2pool.password")?,
+    })
+}
+
+/// Save `connection` (the password and its address for this tab only) and
+/// use it.
 pub fn save_connection(connection: Connection) {
     store(local_storage(), "p2pool.api", &connection.base);
     store(local_storage(), "p2pool.user", &connection.user);
+    store(session_storage(), "p2pool.password_api", &connection.base);
     store(session_storage(), "p2pool.password", &connection.password);
     ctx().connection.set(connection);
 }
