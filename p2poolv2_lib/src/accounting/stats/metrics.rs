@@ -919,7 +919,7 @@ impl MetricsHandle {
         .await
     }
 
-    /// Say that a connection of a worker goes on with an old job, until
+    /// Say that a channel of a worker goes on with an old job, until
     /// [`Self::worker_caught_up`] is told the same.
     pub async fn worker_fell_behind(
         &self,
@@ -936,8 +936,8 @@ impl MetricsHandle {
         .await
     }
 
-    /// Take back what [`Self::worker_fell_behind`] was told: the connection
-    /// takes up new jobs again, or it closed.
+    /// Take back what [`Self::worker_fell_behind`] was told: the channel takes
+    /// up new jobs again, or it closed.
     pub async fn worker_caught_up(
         &self,
         btcaddress: String,

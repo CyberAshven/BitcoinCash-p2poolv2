@@ -232,11 +232,12 @@ miner directly and grows by 34 bytes with each. A device that cannot read it
 often gives no error: it goes on with an old job, and soon none of its work
 counts. The node notices a miner that still hands in work on an old job two
 minutes after the chain moved on. It logs a warning with the size of the
-newest coinbase, and the Miners page shows the same under the worker. Several
-devices with one worker name on connections of their own are watched one by
-one, and the note stays until the last of them has caught up. Several devices
-that a proxy puts on one connection look like one miner to the node: as long
-as one of them follows the jobs, it does not notice another that does not.
+newest coinbase, and the Miners page shows the same under the worker. Each
+mining channel is watched on its own. When several of them have one worker
+name, the note stays until the last one has caught up or closed; the node
+closes a channel whose device is gone after 15 minutes without work. Several
+devices that a proxy puts on one channel look like one miner: as long as one
+of them follows the jobs, the node does not notice another that does not.
 
 `max-coinbase=` names the longest coinbase the device can read, in bytes:
 

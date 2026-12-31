@@ -432,19 +432,20 @@ impl Channel {
         job.target.is_met_by(block_hash).then_some(job.difficulty)
     }
 
-    /// `coinbase_size` when this miner could get a shorter coinbase with
-    /// `max-coinbase=`. A standard channel is not shown the coinbase, a login
-    /// with a limit has it already, and no limit is under 500 bytes.
-    fn coinbase_to_shorten(&self, coinbase_size: usize) -> Option<u64> {
-        let could_ask = self.kind == ChannelKind::Extended && self.session.coinbase_limit.is_none();
+    /// The size of `job`'s coinbase when this miner could get a shorter one
+    /// with `max-coinbase=`. `takes_limit` says whether the node takes the
+    /// option. A standard channel is not shown the coinbase, a login or a
+    /// Job Declaration token with a limit has it already, and no limit is
+    /// under 500 bytes.
+    fn coinbase_to_shorten(&self, job: &JobDetails, takes_limit: bool) -> Option<u64> {
+        let has_limit = !self.session.coinbase_limit.is_none()
+            || job
+                .share_commitment
+                .as_ref()
+                .is_some_and(|commitment| !commitment.coinbase_limit.is_none());
+        let could_ask = takes_limit && self.kind == ChannelKind::Extended && !has_limit;
+        let coinbase_size = job.coinbase_size();
         (could_ask && coinbase_size > CoinbaseLimit::SMALLEST_BYTES).then_some(coinbase_size as u64)
-    }
-
-    /// Note that a job went out. `coinbase_size` is `None` when the pool could
-    /// not have built the coinbase shorter for any login.
-    fn watch_job(&mut self, job_id: u32, parents: JobParents, coinbase_size: Option<usize>) {
-        let coinbase_size = coinbase_size.and_then(|bytes| self.coinbase_to_shorten(bytes));
-        self.answers.given(job_id, parents, coinbase_size);
     }
 
     /// Note which job a submission belongs to. A miner that goes on with an
@@ -791,13 +792,14 @@ impl MiningChannels {
         )?);
         let tracker_job_id = self.ctx.tracker_handle.get_next_declared_job_id();
         let parents = JobParents::of(&job);
+        let takes_limit = takes_coinbase_limit(self.ctx.share_chain, self.ctx.mode);
+        let coinbase_size = channel.coinbase_to_shorten(&job, takes_limit);
         self.ctx
             .tracker_handle
             .insert_job_details(tracker_job_id, job);
         let held = HeldJob::new(tracker_job_id, &self.ctx.tracker_handle);
         let job_id = channel.insert_job(held, tip, true, None);
-        // The client built this coinbase.
-        channel.watch_job(job_id, parents, None);
+        channel.answers.given(job_id, parents, coinbase_size);
         frames.push(encode_frame(
             SetCustomMiningJobSuccess {
                 channel_id: request.channel_id,
@@ -1636,9 +1638,11 @@ impl MiningChannels {
         };
         let new_prev_hash = channel.move_to_tip((prev_hash, nbits));
         let channel_job_id = channel.insert_job(held, (prev_hash, nbits), false, merkle_root);
-        let coinbase_size =
-            takes_coinbase_limit(self.ctx.share_chain, self.ctx.mode).then(|| job.coinbase_size());
-        channel.watch_job(channel_job_id, JobParents::of(&job), coinbase_size);
+        let takes_limit = takes_coinbase_limit(self.ctx.share_chain, self.ctx.mode);
+        let coinbase_size = channel.coinbase_to_shorten(&job, takes_limit);
+        channel
+            .answers
+            .given(channel_job_id, JobParents::of(&job), coinbase_size);
         let min_ntime = if new_prev_hash {
             Sv2Option::new(None)
         } else {
