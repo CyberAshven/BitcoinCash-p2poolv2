@@ -351,8 +351,8 @@ pub(crate) fn resolve_miner_payout_level(
 }
 
 /// The longest coinbase a miner can read, from `max-coinbase=<bytes>`: the
-/// largest of [`SERVED_COINBASE_LIMITS`] at or below it, or `None` when the
-/// options name none or one no coinbase reaches ([`BCH_MAX_TX_SIZE`]).
+/// largest of [`SERVED_COINBASE_LIMITS`] at or below it, or none when no
+/// coinbase is longer ([`BCH_MAX_TX_SIZE`]). `None` when the options do not say.
 ///
 /// A whole number of bytes. Below the smallest served limit no job would fit
 /// the miner, so that is an error, as is anything that is not a number and the
@@ -360,8 +360,50 @@ pub(crate) fn resolve_miner_payout_level(
 pub(crate) fn parse_miner_coinbase_limit(
     options: Option<&str>,
 ) -> Result<Option<CoinbaseLimit>, String> {
-    let _ = options;
-    Ok(None)
+    let Some(options) = options else {
+        return Ok(None);
+    };
+    let mut readable = None;
+    for option in options.split(OPTION_SEPARATORS) {
+        let (key, value) = option.split_once('=').unwrap_or((option, ""));
+        if key.eq_ignore_ascii_case("max-coinbase") {
+            readable = once_chosen("max-coinbase", readable, coinbase_bytes(value)?)?;
+        }
+    }
+    readable.map(served_coinbase_limit).transpose()
+}
+
+/// Bytes of a `max-coinbase=` value: a whole number.
+fn coinbase_bytes(value: &str) -> Result<usize, String> {
+    let malformed = || {
+        format!(
+            "max-coinbase={value} is not a length P2Pool reads. Give the longest coinbase the \
+             device can read as a whole number of bytes, such as max-coinbase=6144."
+        )
+    };
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(malformed());
+    }
+    value.parse().map_err(|_| malformed())
+}
+
+/// The limit for a miner that reads coinbases of up to `readable` bytes.
+fn served_coinbase_limit(readable: usize) -> Result<CoinbaseLimit, String> {
+    if readable >= BCH_MAX_TX_SIZE {
+        return Ok(CoinbaseLimit::NONE);
+    }
+    SERVED_COINBASE_LIMITS
+        .iter()
+        .rev()
+        .find(|served| **served <= readable)
+        .and_then(|served| CoinbaseLimit::at_most(*served))
+        .ok_or_else(|| {
+            format!(
+                "max-coinbase={readable} is too short for any job of this pool. Give at least {} \
+                 bytes.",
+                SERVED_COINBASE_LIMITS[0]
+            )
+        })
 }
 
 /// The coinbase limit a miner's login options ask of this node.
@@ -374,8 +416,16 @@ pub(crate) fn resolve_miner_coinbase_limit(
     chain: Chain,
     mode: PoolMode,
 ) -> Result<Option<CoinbaseLimit>, String> {
-    let _ = (chain, mode);
-    parse_miner_coinbase_limit(options)
+    let limit = parse_miner_coinbase_limit(options)?;
+    if limit.is_some() && (chain != Chain::BitcoinCash || mode != PoolMode::P2poolv2) {
+        return Err(
+            "max-coinbase= limits the coinbase of a job on a Bitcoin Cash P2Pool node. This node \
+             does not build a Bitcoin Cash share chain, so it cannot keep to it. Remove \
+             max-coinbase= to mine here."
+                .to_string(),
+        );
+    }
+    Ok(limit)
 }
 
 /// Basis points as a miner writes the percentage: 50 is `0.5%`.

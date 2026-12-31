@@ -159,8 +159,14 @@ impl PayoutSplit {
     /// (`shares::coinbase_limit`): the lower of both limits. Bitcoin shares
     /// set none.
     pub fn within(self, limit: CoinbaseLimit) -> Self {
-        let _ = limit;
-        self
+        match (self, limit.bytes()) {
+            (PayoutSplit::BchHybrid { coinbase_limit }, Some(own_limit)) => {
+                PayoutSplit::BchHybrid {
+                    coinbase_limit: coinbase_limit.min(own_limit),
+                }
+            }
+            (split, _) => split,
+        }
     }
 }
 

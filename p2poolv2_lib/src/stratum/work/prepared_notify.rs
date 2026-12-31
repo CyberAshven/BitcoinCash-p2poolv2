@@ -696,8 +696,10 @@ impl PreparedNotifyParams {
         coinbase_limit: CoinbaseLimit,
     ) -> Result<Option<Arc<PreparedNotifyParams>>, WorkError> {
         let own = self.for_miner(donation, payout_address)?;
-        let _ = coinbase_limit;
-        Ok(own)
+        if !own.as_deref().unwrap_or(self).outgrows(coinbase_limit) {
+            return Ok(own);
+        }
+        self.within_limit(own, coinbase_limit)
     }
 
     /// [`Self::for_login`] for a job the miner declares, always within its
@@ -711,12 +713,49 @@ impl PreparedNotifyParams {
         coinbase_limit: CoinbaseLimit,
     ) -> Result<Option<Arc<PreparedNotifyParams>>, WorkError> {
         let own = self.for_miner(donation, payout_address)?;
-        let _ = coinbase_limit;
-        Ok(own)
+        if coinbase_limit.is_none() {
+            return Ok(own);
+        }
+        self.within_limit(own, coinbase_limit)
+    }
+
+    /// `own`, or these params when it is `None`, rebuilt within
+    /// `coinbase_limit`. Where no share may set a limit, `own` as it is.
+    fn within_limit(
+        &self,
+        own: Option<Arc<PreparedNotifyParams>>,
+        coinbase_limit: CoinbaseLimit,
+    ) -> Result<Option<Arc<PreparedNotifyParams>>, WorkError> {
+        let params = own.as_deref().unwrap_or(self);
+        let (Some(limits), Some(weights)) = (&params.coinbase_limits, &params.pplns_weights) else {
+            return Ok(own);
+        };
+        let slot = &limits.variants[usize::from(coinbase_limit.code())];
+        if let Some(rebuilt) = slot.get() {
+            return Ok(Some(Arc::clone(rebuilt)));
+        }
+        // Two miners asking for a new limit at once may both build; the first
+        // stored is the one every miner gets.
+        let rebuilt = Arc::new(params.rebuild_variant(
+            &limits.inputs,
+            Arc::clone(weights),
+            params.donation_address.clone(),
+            params.donation,
+            coinbase_limit,
+        )?);
+        Ok(Some(Arc::clone(slot.get_or_init(|| rebuilt))))
+    }
+
+    /// Whether the coinbase of a job on these params is longer than
+    /// `coinbase_limit`, which no coinbase is when that is none.
+    pub(crate) fn outgrows(&self, coinbase_limit: CoinbaseLimit) -> bool {
+        coinbase_limit
+            .bytes()
+            .is_some_and(|bytes| self.coinbase_size() > bytes)
     }
 
     /// Bytes of the coinbase a miner's job on these params has.
-    fn coinbase_size(&self) -> usize {
+    pub(crate) fn coinbase_size(&self) -> usize {
         let (prefix, suffix) = self.coinbase_part_lengths();
         prefix + EXTRANONCE_SEPARATOR.len() + suffix
     }
@@ -1502,6 +1541,11 @@ impl PreparedNotifyParamsBuilder {
                 tokens.placeholder_commitment()
             })
         });
+        if !self.coinbase_limit.is_none() && self.share_version.version < BCH_SHARE_VERSION_3 {
+            return Err(WorkError {
+                message: "a coinbase limit needs share version 3".to_string(),
+            });
+        }
         if merge_tokens.is_some()
             && self.payout_split
                 != PayoutSplit::for_chain(crate::config::Chain::BitcoinCash, true)

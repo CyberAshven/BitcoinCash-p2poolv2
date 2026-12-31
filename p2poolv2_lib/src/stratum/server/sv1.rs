@@ -2628,6 +2628,40 @@ mod stratum_server_tests {
         assert_eq!(committed_donation(Some(1_000)), Some(1_000));
     }
 
+    /// The job an SV1 session gets keeps the coinbase limit its login chose.
+    #[tokio::test]
+    async fn job_lines_keep_the_sessions_coinbase_limit() {
+        let tracker_handle = start_tracker_actor();
+        let prepared = crate::test_utils::test_bch_prepared_at_version(
+            400,
+            crate::shares::share_version::BCH_SHARE_VERSION_3,
+        );
+        let mut session = Session::<DifficultyAdjuster>::new(1, 1, None, DEFAULT_VERSION_MASK);
+        session.parsed_address = Some(
+            bitcoin::Address::p2pkh(
+                bitcoin::PubkeyHash::from_byte_array([1; 20]),
+                bitcoin::Network::Regtest,
+            )
+            .into(),
+        );
+        session.share_owner = Some(p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh(
+            [0x22; 20],
+        ));
+        session.coinbase_limit =
+            crate::shares::coinbase_limit::CoinbaseLimit::at_most(6_000).unwrap();
+
+        let lines = job_lines(&mut session, &prepared, false, None, &tracker_handle).unwrap();
+
+        let notify: serde_json::Value = serde_json::from_str(lines.trim()).unwrap();
+        let coinbase_bytes = (notify["params"][2].as_str().unwrap().len()
+            + notify["params"][3].as_str().unwrap().len())
+            / 2
+            + EXTRANONCE1_SIZE
+            + EXTRANONCE2_SIZE;
+        assert!(coinbase_bytes <= 6_000, "{coinbase_bytes}");
+        assert!(!session.coinbase_limit_warned);
+    }
+
     /// A miner who asked for `pickaxe-merge` gets each job's leaves after
     /// its notify: the job id, output 0 as their coinbase carries it, the
     /// `CTMD` disclosure, which rebuilds that root, and each leaf's branch.

@@ -24,11 +24,16 @@
 //! know version 3 can still read it and tell its operator to upgrade.
 
 use super::share_block::checked_payout_level;
+use super::share_version::BCH_SHARE_VERSION_3;
+use crate::accounting::payout::payout_levels::MAX_PAYOUT_LEVEL;
 use bitcoin::consensus::encode::Error;
 use serde::{Deserialize, Serialize};
 
 /// Bits of the header's payout level byte the level itself takes.
 const PAYOUT_LEVEL_BITS: u32 = 3;
+
+//* Every payout level fits the bits below the limit, and fills them.
+const _: () = assert!(MAX_PAYOUT_LEVEL == (1 << PAYOUT_LEVEL_BITS) - 1);
 
 /// The highest limit code the five bits above the payout level hold.
 const MAX_CODE: u8 = u8::MAX >> PAYOUT_LEVEL_BITS;
@@ -122,8 +127,7 @@ impl From<CoinbaseLimit> for u8 {
 ///
 /// The commitment and a job token carry the same byte.
 pub(crate) fn payout_level_byte(payout_level: u8, coinbase_limit: CoinbaseLimit) -> u8 {
-    let _ = coinbase_limit;
-    payout_level
+    payout_level | (coinbase_limit.code() << PAYOUT_LEVEL_BITS)
 }
 
 /// The payout level and the coinbase limit in `byte` of a share that follows
@@ -135,8 +139,11 @@ pub(crate) fn read_payout_level_byte(
     byte: u8,
     share_version: u32,
 ) -> Result<(u8, CoinbaseLimit), Error> {
-    let _ = share_version;
-    checked_payout_level(byte).map(|level| (level, CoinbaseLimit::NONE))
+    if share_version < BCH_SHARE_VERSION_3 {
+        return checked_payout_level(byte).map(|level| (level, CoinbaseLimit::NONE));
+    }
+    let payout_level = checked_payout_level(byte & MAX_PAYOUT_LEVEL)?;
+    Ok((payout_level, CoinbaseLimit(byte >> PAYOUT_LEVEL_BITS)))
 }
 
 #[cfg(test)]

@@ -985,6 +985,32 @@ pub fn test_bch_prepared_with_payee_count(payee_count: u32) -> Arc<PreparedNotif
     test_bch_prepared_with_weights(template, test_bch_payee_weights(payee_count))
 }
 
+/// [`test_bch_prepared_with_payee_count`] on a share chain at share rule
+/// `version`.
+#[cfg(test)]
+pub(crate) fn test_bch_prepared_at_version(
+    payee_count: u32,
+    version: u32,
+) -> Arc<PreparedNotifyParams> {
+    let template = test_bch_prepared().template().as_ref().clone();
+    Arc::new(
+        test_bch_prepared_builder(
+            BlockHash::from_byte_array([0x33; 32]),
+            template,
+            PplnsWeights::without_levels(test_bch_payee_weights(payee_count)),
+            (None, None),
+            (None, None),
+            None,
+        )
+        .share_version(crate::shares::share_version::ShareVersion {
+            version,
+            desired_version: crate::shares::share_version::MAX_SUPPORTED_SHARE_VERSION,
+        })
+        .build()
+        .unwrap(),
+    )
+}
+
 /// A token-share payout snapshot with enough payees to exercise a payout
 /// tree through both Stratum protocols and Job Declaration.
 #[cfg(any(test, feature = "test-utils"))]

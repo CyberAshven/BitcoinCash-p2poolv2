@@ -121,7 +121,7 @@ disconnect (section 1.1). A compatible peer MUST refuse to decode:
 | Rule | Source |
 |---|---|
 | More than `MAX_UNCLES` (3) uncles in a header | `lib/shares/share_block/mod.rs:468` |
-| A payout level outside 1 to 7 | `lib/shares/share_block/mod.rs:630`, `checked_payout_level` |
+| A payout level outside 1 to 7, or a coinbase limit in a share of version 1 or 2 | `read_payout_level_byte`, `lib/shares/coinbase_limit.rs` |
 | `weak_count > WEAK_CAP` (640), `weak_asking > weak_count`, or a count that `weak_count_allowed` refuses | `lib/shares/share_block/mod.rs:513`, `:517`, `:522` |
 | A body carrying more than 640 weak shares | `lib/shares/share_block/mod.rs:971` |
 | A coinbase merkle branch longer than its maximum | `lib/shares/share_block/mod.rs:961`, `:1074` |
@@ -151,7 +151,7 @@ stores or relays the share.
 | A7 | Uncle count | Refused when `uncles > MAX_UNCLES` (3). Already a decoding rule. | `mod.rs:2336`, `:217` | Disconnect |
 | A8 | Target ceiling | Refused when `Target(bits) > Target(0x1c384bd7)`. `bits` is the share's own target, not `asert_bits`. | `mod.rs:2344` to `:2350` | Disconnect |
 | A9 | Proof of work | The header hash meets `Target(bits)`. | `mod.rs:2352` to `:2357` | Disconnect |
-| A10 | Share version alone | `version <= MAX_SUPPORTED_SHARE_VERSION` (2) and `desired_version >= version`. | `mod.rs:2360`; `lib/shares/share_version.rs:265` `check_share_version_alone` | Disconnect |
+| A10 | Share version alone | `version <= MAX_SUPPORTED_SHARE_VERSION` (3) and `desired_version >= version`. | `mod.rs:2360`; `lib/shares/share_version.rs:265` `check_share_version_alone` | Disconnect |
 | A11 | Token share ASERT format, version 1 | Only for a share that follows version 1, whose merge-mining commitment is not the exact empty one, and not on regtest or scalenet (`BchAsert::for_network`, `lib/shares/bch_asert.rs:556`): the BCH header's nBits must lie in the band around aserti3-2d's value at the coinbase's height. With no store at hand, the BCH prev's ticks come from the network's pinned switch heights. A token share of version 2 or newer passes here unchecked: V9 checks it. | `mod.rs:2371`, `:1094` `validate_token_share_asert` | Disconnect |
 | A12 | Coinbase proof | The proof binds the header to its proof of work (section 06). | `share_blocks.rs:165`; `mod.rs:2085` `validate_coinbase_proof` | Disconnect |
 | A13 | Size | Carried weak shares: count `<= WEAK_CAP` (640) and encoded bytes `<= WEAK_BYTES` (983040). Bitcoin Cash: the sum of the share transactions' serialized sizes, share coinbase included, `<= BLOCK_TXS_SIZE_LIMIT` (204800); the BCH coinbase's serialized size `<= BCH_MAX_TX_SIZE` (1000000). | `share_blocks.rs:173`; `mod.rs:2189` `validate_block_size`; `lib/shares/validation/weak_shares.rs:401` `check_weak_shares_size` | Disconnect |
@@ -457,7 +457,7 @@ runs first (`:857` to `:869`). Order
 | C3 | Coinbase value | The BCH coinbase's output total does not overflow and is `<= MAX_MONEY`. | `mod.rs:1867`, `:475` | `Consensus` |
 | C4 | Expected outputs | Payouts for that value from the window, donation, fee and split (section 06, 07). An empty window is an error. | `mod.rs:1870`, `:2063` | `Consensus` |
 | C5 | Coinbase rebuild | The rebuilt coinbase (section 06) equals the carried one byte for byte. The rebuild refuses a SegWit witness commitment, a malformed coinbase, a declared coinbase shorter than its prefix, and a malformed pool merge-mining commitment. | `mod.rs:1894`, `:1976` `rebuild_bitcoin_coinbase`, `:1062` | `Consensus` |
-| C6 | Coinbase size limit | The rebuilt coinbase fits its split's limit (1,000,000 bytes, or 3,072 and a one-byte output count for a token share). | `mod.rs:1903`, `check_bch_coinbase_limit` | `Consensus` |
+| C6 | Coinbase size limit | The rebuilt coinbase fits its split's limit (1,000,000 bytes, or 3,072 and a one-byte output count for a token share), and the share's own `coinbase_limit` when that is lower (share version 3). | `mod.rs:1903`, `check_bch_coinbase_limit` | `Consensus` |
 | C7 | Merkle root | The merkle root folded from the rebuilt coinbase's txid and the share's branch equals the BCH header's merkle root. | `mod.rs:1912` | `Consensus` |
 | C7b | Uncle coinbases | Each uncle the share names, read from the store, passes C2 to C7 as a share: its window anchored at its own `prev_share_blockhash`, sized and paid by its own BCH header (`uncle-coinbase`). No stored status is read, nor the uncle's share transactions: C5 takes their root from the uncle's coinbase proof (section 06). Uncle not in the store: `Recoverable`. | `mod.rs:2553`, `:1943` `validate_uncle_coinbases`, `:1835` `checked_bitcoin_payout` | the uncle's own kind |
 | C8 | Weak share coinbases | Each carried weak share's coinbase, rebuilt from its scriptSig, value and header on the window at its own parent, folds to its header's merkle root, within its coinbase limit. | `mod.rs:2554`; `weak_shares.rs:932`, `:661` (`:679`), `:702` | as C2 to C7 |

@@ -167,8 +167,8 @@ how each kind reaches the network. There are three kinds:
   the vote runs; shares switch once 60% of the work about three days back
   desires the new version, and upgraded nodes start producing it at 95%.
   Operators vote by upgrading, nothing else: a node's vote is the newest
-  version its binary implements. Share version 2 (`sharechain-spec-4`) is the
-  first to go this way.
+  version its binary implements. Share versions 2 (`sharechain-spec-4`) and 3
+  (`sharechain-spec-7`) go this way.
 - **A message version.** A new P2P message raises the message version in
   the handshake ([02](spec/02-wire-messages.md) section 6.9a), and a node
   sends it only to peers that read it. Old and new nodes keep peering for

@@ -235,7 +235,8 @@ go to the tree, even when a later, smaller output would fit the bytes left.
 one-byte output count (51), the largest scriptSig (100), two more
 output-count bytes past 253 outputs (2), the CTMM record (53), the tree
 output (44), the largest padding (74) and the commitment (43).
-`coinbase_limit` is the share's limit from section 11.
+`coinbase_limit` is the share's limit from section 11: its kind's, or from
+share version 3 on the one its header sets when that is lower.
 
 Direct outputs are paid as they are, even below the dust threshold:
 Bitcoin Cash consensus accepts any coinbase output value. A payee whose
@@ -465,7 +466,7 @@ items. Field meanings are in [03-share-format.md](03-share-format.md).
 | 9 | `share_witness_root` | 32 bytes | same |
 | 10 | share version | `22`, version u32, desired version u32 | `append_share_version`, `lib/shares/share_commitment.rs:162`; `lib/shares/share_version.rs:133` |
 | 11 | band | `24`, `wanted_bits` u32, `band_cap` u32, `asert_bits` u32 | `append_band`, `lib/shares/share_commitment.rs:175` |
-| 12 | payout level | `25`, level u8 | `append_payout_level`, `lib/shares/share_commitment.rs:198` |
+| 12 | payout level | `25`, one u8: the level, and from share version 3 on the coinbase limit above it, the header's byte ([03](03-share-format.md) section 2.3) | `append_payout_level`, `lib/shares/share_commitment.rs:198` |
 | 13 | weak shares | `26`, `weak_ratio` u32, `weak_count` u16, `weak_asking` u16, `weak_root` 32 bytes | `append_weak_shares`, `lib/shares/share_commitment.rs:211` |
 | 14 | declared coinbase, only if present | `21`, then the `BchCoinbase` encoding (section 3.2) | `lib/shares/share_commitment.rs:534-537` |
 | 15 | pool-built token root, only if present | `23`, then root (32), `h` (u8), salt (u32) | `append_pool_merge_mining`, `lib/shares/share_commitment.rs:144` |
@@ -653,6 +654,7 @@ merkle root (`validate_weak_share_coinbase`,
 |---|---|---|---|
 | coinbase, no-token share | 1,000,000 bytes | `total_size` of the coinbase | `BCH_MAX_TX_SIZE`, `lib/accounting/payout/coinbase_budget.rs:60` |
 | coinbase, token share | 3,072 bytes | same | `BCH_TOKEN_SHARE_COINBASE_LIMIT`, `lib/accounting/payout/coinbase_budget.rs:70` |
+| coinbase, share with a `coinbase_limit` | 500 to 96,000 bytes, when lower than the limit above for its kind of share | same | `PayoutSplit::within`, `lib/accounting/payout/coinbase_budget.rs`; `CoinbaseLimit::bytes`, `lib/shares/coinbase_limit.rs` |
 | token share output count | fewer than 253 | outputs | `MAX_TOKEN_SHARE_COINBASE_OUTPUTS`, `lib/accounting/payout/coinbase_budget.rs:93` |
 | bytes beside payouts | 367 | budget in section 4.2 | `BCH_COINBASE_BYTES_BESIDE_PAYOUTS`, `lib/accounting/payout/coinbase_budget.rs:82` |
 | scriptSig, pool-built | 100 bytes (Bitcoin Cash consensus) | | `lib/stratum/work/coinbase_tag.rs:66` |
@@ -725,7 +727,7 @@ commitment output and `f9010000` gives the txid above.
 
 Machine-readable vectors are in [coinbase.json](../vectors/coinbase.json).
 Each entry is checked by name by a unit test, so the file cannot drift from
-the code. The three entries chain: the coinbase ends with the commitment
+the code. The first three entries chain: the coinbase ends with the commitment
 hash, and the proof is taken from the coinbase.
 
 | Vector | Input | Expected | Pinning test |
@@ -733,6 +735,7 @@ hash, and the proof is taken from the coinbase.
 | `bch_share_commitment` | a Bitcoin Cash P2PKH owner with one uncle, a P2PKH donation (100), a P2SH32 fee (50), a band, payout level 3 and two carried weak shares | the 334-byte preimage and its SHA256 `93e397a2...81e802b5` | `bch_share_commitment_preimage_and_hash_match_the_porting_vector`, `lib/shares/share_commitment.rs:1287` |
 | `bch_worked_layout_coinbase` | section 12 | the 239-byte coinbase, scriptSig, CTMM output, padding 11, prefix 192, txid | `test_bch_worked_layout_coinbase_matches_the_porting_vector`, `lib/stratum/work/coinbase.rs:1748` |
 | `bch_worked_layout_coinbase_proof` | that coinbase, share witness root 0, a made-up 2-entry branch | midstate, the 72-byte proof encoding, the txid the proof resumes to, merkle root `3841ac70...c8f881e6` | `bch_coinbase_proof_of_the_worked_layout_matches_the_porting_vector`, `lib/shares/coinbase_proof.rs:579` |
+| `bch_coinbase_limits` | every code of the header's coinbase limit; level bytes of share versions 2 and 3; payee counts | the limit in bytes, the header byte, the bytes a decoder must refuse, and how many payees are paid directly | `coinbase_limit_vector_*`, `lib/shares/coinbase_limit/tests.rs` |
 
 The commitment preimage of `bch_share_commitment`, by field of the table
 in section 7 (fields 14 and 15 are absent):

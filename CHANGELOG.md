@@ -23,6 +23,28 @@ genesis re-pin.
 
 ### Added
 
+- Share version 3: a share may limit the length of its own coinbase, for a
+  miner whose device cannot read a longer one (#428). A Stratum V1 device
+  takes the whole coinbase of a job, and an Avalon Nano 3 silently skips one
+  of more than 6,144 bytes, about 165 miners; a pool of such devices stands
+  still once the payout list is longer. A miner names what it can read with
+  `max-coinbase=<bytes>` in its login. Its jobs then pay the smallest miners
+  directly as far as they fit and the others through the payout tree, as a
+  token share does; everybody is paid what it earned. While the coinbase is
+  shorter than that, and for miners without the option, nothing changes.
+  - It is a share-chain rule that the share-version vote activates: the
+    protocol string, the store and the job token layout stay, and nodes on
+    both versions keep peering. The chain switches about three days after
+    nearly all of its work comes from upgraded nodes; one still at version 1
+    then passes through version 2. Upgrade before that: a node without
+    version 3 refuses its shares.
+  - The limit takes the five free bits of the header's payout level byte, so a
+    share without one encodes as before. `docs/porting/` has the rule and its
+    vectors as `sharechain-spec-7`.
+  - A Job Declaration client sets it with the same option in its
+    `AllocateMiningJobToken` identity.
+  - Until version 3 is active the option has no effect, and the node warns once
+    when a miner gets a coinbase longer than it can read.
 - What wallets need to show and own shares, stage 1 of #175. No share-chain
   rule or store format change:
   - `GET /chain_info` says which share chain the node is on: `base_chain`,
