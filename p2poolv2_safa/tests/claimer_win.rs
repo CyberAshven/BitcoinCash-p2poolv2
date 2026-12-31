@@ -302,7 +302,9 @@ fn the_top_up_that_is_on_chipnet_passes_the_covenant() {
     .unwrap();
     let encoded = hex::decode(record["transaction"].as_str().unwrap()).unwrap();
     assert_eq!(encoded.len(), 1_725);
-    assert_eq!(record["txid"], TOP_UP_TXID);
+    let mut transaction_hash = hash256(&encoded);
+    transaction_hash.reverse();
+    assert_eq!(hex::encode(transaction_hash), TOP_UP_TXID);
     let transaction = decode_transaction_bch(&encoded).unwrap();
     let covenant = deployed_covenant();
     let vault = Output {
