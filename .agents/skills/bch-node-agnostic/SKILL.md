@@ -51,7 +51,8 @@ from read-only questions to a synced chipnet node.
 | `getblockchaininfo` `initialblockdownload` | Yes | No: a template request answers -10 while downloading, -9 without peers | Yes. A synced node can say `true` for a moment |
 | Network names in `chain` | `main`, `chip`, `regtest` | `mainnet`, `chipnet`, `regtest` | `chip` on chipnet, the others not checked |
 | New-block notice | ZMQ `hashblock` | No ZMQ: the node P2P listener (`node_p2p_address`) | No ZMQ: the node P2P listener |
-| `sendrawtransaction` of a mempool duplicate | Accepted again | -26 `txn-already-in-mempool`, read as accepted | |
+| `sendrawtransaction` of a mempool duplicate | Accepted again | Accepted again | |
+| Transactions in `getblock` with verbosity 2 | `tx` | `rawtx` | |
 | `getblockheader` of a side-chain block | `confirmations: -1` | Internal error | |
 | `getblockhash` past the tip | -8, out of range | -1 | `-32602`, out of range |
 | `getblockheader` of an unknown block | -5 | -5 | -5 |
