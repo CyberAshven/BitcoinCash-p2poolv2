@@ -888,6 +888,14 @@ footer.site-footer a {
   padding-left: 1.2rem;
 }
 
+/* Why a worker earns nothing, under its row (pages::worker_rows). */
+.worker-note {
+  color: #e0b45a;
+  font-size: 0.75rem;
+  padding: 0.35rem 0.6rem;
+  margin: 0;
+}
+
 .worker-empty {
   color: var(--pico-muted-color);
   font-size: 0.75rem;

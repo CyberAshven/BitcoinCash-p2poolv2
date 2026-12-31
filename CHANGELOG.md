@@ -45,6 +45,15 @@ genesis re-pin.
     `AllocateMiningJobToken` identity.
   - Until version 3 is active the option has no effect, and the node warns once
     when a miner gets a coinbase longer than it can read.
+- The node says when a miner works on an old job (#428). A device that cannot
+  read a job goes on with the last one it could, and nothing showed it: its
+  work was accepted for a while, soon counted for nothing and was then
+  refused, and the figure for refused shares stayed at 0. Two minutes after
+  the chain moved on the node logs a warning, and the Miners page and
+  `/miners` (`on_old_jobs`) show it with the worker until it takes up a new
+  job. Where `max-coinbase=` can help, they name the size of the newest
+  coinbase. `shares_rejected_total` now counts every refused submission, not only
+  one below the miner's difficulty.
 - What wallets need to show and own shares, stage 1 of #175. No share-chain
   rule or store format change:
   - `GET /chain_info` says which share chain the node is on: `base_chain`,
