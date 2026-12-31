@@ -195,12 +195,12 @@ need neither a node nor a login:
    "Sign/verify message".
    Or press "Sign with WizardConnect" or "Sign with WalletConnect": the page
    shows a pairing link and QR for a WizardConnect or WalletConnect HD wallet,
-   which returns the signature of the same line. A paired WalletConnect session
-   is kept for later tickets, and the relay holds a request while the wallet is
-   offline. "Sign with CashConnect" pairs a CashConnect wallet and checks its
-   template signature, but CashConnect v1 signs with a sandboxed CashConnect
-   key that does not own shares, so it cannot finish a ticket yet. Copying the
-   signature by hand stays as the fallback.
+   which returns the signature of the same line. The connection is for this one
+   transaction and ends in your wallet too. "Sign with CashConnect" pairs a
+   CashConnect wallet and checks its template signature, but CashConnect v1
+   signs with a sandboxed CashConnect key that does not own shares, so it
+   cannot finish a ticket yet. Copying the signature by hand stays as the
+   fallback.
 3. Paste the signature and press "Send it with the signature".
 4. The page says when the pool has it. Keep its link "Look again": for about 990
    blocks it tells whether the transaction is mined.
@@ -451,8 +451,12 @@ node holds no transactions and the service is off.
   addresses 0-99 on each path, hashes their compressed public keys, and
   matches one with share work in the last week. WalletConnect HD answers
   `bch_getAddresses` and `bch_signMessage` over a pure-Rust WalletConnect v2
-  session; an operator's paired session is kept in memory for later tickets,
-  and the relay keeps a request while the wallet is offline. "Sign with
+  session, and its relay keeps a request while the wallet is offline. A
+  visitor's connection ends after its one signature, in the wallet too. An
+  operator's pairing stays in memory for later tickets, until the node stops
+  or the wallet ends it, does not answer or owns no shares here. A node that
+  hides its IP address reaches the wallets' relays through Tor
+  ([P2P network](../p2p-network.md#onion-peers)). "Sign with
   CashConnect" pairs a CashConnect v1 wallet over its Nostr kind 5001 channel
   (`bch-cc-v1:`) and runs the P2Pool template's `signTicket` action, but
   CashConnect signs template actions with a sandboxed CashConnect key derived
