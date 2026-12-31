@@ -50,6 +50,7 @@ use crate::accounting::payout::sharechain_pplns::pplns_window::{
 };
 use crate::config::Chain;
 use crate::shares::band::{ParentBand, check_share_band};
+use crate::shares::coinbase_limit::CoinbaseLimit;
 use crate::shares::share_block::{ShareBlock, ShareHeader, is_terminal_blockhash};
 use crate::shares::share_commitment::ShareCommitment;
 use crate::shares::share_version::check_share_version_alone;
@@ -79,16 +80,17 @@ const WEAK_PAYOUT_CACHE_CAPACITY: usize = 4 * WEAK_DEPTH as usize;
 /// What a weak share's expected payouts depend on besides the window's
 /// distribution: its parent (the window's anchor), the paying header's bits
 /// and Bitcoin Cash prev, its share version, the coinbase's total value, its
-/// merge-mining output and its own donation and fee. Weak shares on the same
-/// template share all of them, so they share one rebuild of the window's
-/// payouts. A share relayed without its payouts depends on the same fields of
-/// its header.
+/// merge-mining output, its own coinbase limit and its own donation and fee.
+/// Weak shares on the same template share all of them, so they share one
+/// rebuild of the window's payouts. A share relayed without its payouts
+/// depends on the same fields of its header.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct WeakPayoutKey {
     parent: BlockHash,
     bitcoin_bits: u32,
     bch_prev: BlockHash,
     share_version: u32,
+    coinbase_limit: CoinbaseLimit,
     coinbase_value: u64,
     merge_mining: Vec<u8>,
     cuts: Vec<u8>,
@@ -127,6 +129,7 @@ impl WeakPayoutKey {
             bitcoin_bits: header.bitcoin_header.bits.to_consensus(),
             bch_prev: header.bitcoin_header.prev_blockhash,
             share_version: header.share_version.version,
+            coinbase_limit: header.coinbase_limit,
             coinbase_value,
             merge_mining,
             cuts,

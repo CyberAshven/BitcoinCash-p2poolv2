@@ -5,8 +5,8 @@
 use crate::config::{BitcoinCashNetwork, Chain};
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::stratum::parse_password::{
-    donation_percent, join_login_options, log_unknown_options, resolve_miner_donation,
-    resolve_miner_payout_level, split_user_identity,
+    donation_percent, join_login_options, log_unknown_options, resolve_miner_coinbase_limit,
+    resolve_miner_donation, resolve_miner_payout_level, split_user_identity,
 };
 use crate::stratum::share_address::{resolve_cash_share, resolve_share_address};
 use crate::stratum::{
@@ -139,6 +139,11 @@ pub(crate) async fn handle_authorize<'a, D: DifficultyAdjusterTrait>(
             Ok(payout_level) => payout_level,
             Err(reason) => return reject_authorize(session, message.id, reason),
         };
+    let coinbase_limit =
+        match resolve_miner_coinbase_limit(options.as_deref(), ctx.share_chain, ctx.mode) {
+            Ok(coinbase_limit) => coinbase_limit.unwrap_or_default(),
+            Err(reason) => return reject_authorize(session, message.id, reason),
+        };
 
     let (miner_address, share_owner) = match ctx.share_chain {
         Chain::Bitcoin => {
@@ -196,6 +201,7 @@ pub(crate) async fn handle_authorize<'a, D: DifficultyAdjusterTrait>(
     session.share_owner = share_owner;
     session.donation = donation;
     session.payout_level = payout_level;
+    session.coinbase_limit = coinbase_limit;
 
     // Register user in the store
     register_user(session, &parsed_username.user_key, ctx.chain_store_handle).await?;

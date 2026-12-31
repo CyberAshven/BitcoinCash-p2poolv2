@@ -23,6 +23,28 @@ genesis re-pin.
 
 ### Added
 
+- Share version 3: a share may limit the length of its own coinbase, for a
+  miner whose device cannot read a longer one (#428). A Stratum V1 device
+  takes the whole coinbase of a job, and an Avalon Nano 3 silently skips one
+  of more than 6,144 bytes, about 165 miners; a pool of such devices stands
+  still once the payout list is longer. A miner names what it can read with
+  `max-coinbase=<bytes>` in its login. Its jobs then pay the smallest miners
+  directly as far as they fit and the others through the payout tree, as a
+  token share does; everybody is paid what it earned. While the coinbase is
+  shorter than that, and for miners without the option, nothing changes.
+  - It is a share-chain rule that the share-version vote activates: the
+    protocol string, the store and the job token layout stay, and nodes on
+    both versions keep peering. The chain switches about three days after
+    nearly all of its work comes from upgraded nodes; one still at version 1
+    then passes through version 2. Upgrade before that: a node without
+    version 3 refuses its shares.
+  - The limit takes the five free bits of the header's payout level byte, so a
+    share without one encodes as before. `docs/porting/` has the rule and its
+    vectors as `sharechain-spec-7`.
+  - A Job Declaration client sets it with the same option in its
+    `AllocateMiningJobToken` identity.
+  - Until version 3 is active the option has no effect, and the node warns once
+    when a miner gets a coinbase longer than it can read.
 - What wallets need to show and own shares, stage 1 of #175. No share-chain
   rule or store format change:
   - `GET /chain_info` says which share chain the node is on: `base_chain`,
@@ -34,7 +56,9 @@ genesis re-pin.
     address a found block pays, the share's work and whether the window pays
     for it now.
   - `GET /share_address`, and a form on `/dashboard/help` that runs no script,
-    give the share address of a wallet's address and the miner's login.
+    give the share address of a wallet's address and the miner's login. The
+    form can also read the addresses from a wallet connected over WizardConnect
+    or WalletConnect, on a node whose out-of-band service is on.
   - `p2p=self` on Bitcoin Cash stands for the share address of the payout
     address's own key, for firmware that cuts a password short. The payout
     address has to be P2PKH, and leaving `p2p=` out never means it.
@@ -106,7 +130,7 @@ genesis re-pin.
   store format change.
 - Trusted share checkpoints on Bitcoin Cash (part of #374): each release can
   pin a recent confirmed share (`BUILTIN_TRUSTED_SHARE_CHIPNET` is set to
-  chipnet height 73,044), operators can set `[network] trusted_share =
+  chipnet height 107,595), operators can set `[network] trusted_share =
   "HEIGHT:HASH"`, and both apply during header organisation without skipping
   validation or marking conflicting shares invalid. Startup stops if an
   existing store disagrees with a trusted share, logs and banners warn a
@@ -459,6 +483,12 @@ genesis re-pin.
   (`p2poolv2_nginx_max_body_size`), and no longer adds the API login to
   requests for `/out_of_band`, `/out_of_band/quote` and
   `/dashboard/transaction`, which sign for the operator's miner.
+- The nginx role gives one visitor at most 20 connections at a time
+  (`p2poolv2_nginx_connections_each`) and answers further ones with 429. All
+  visitors share the places of the node's web port, so one of them could keep
+  the others out. For this and for the rate limit, all addresses of an IPv6 /64
+  are one visitor now: a single host can have them all and got past the rate
+  limit with a new address for each request.
 - What the pool earned with out-of-band transactions, on the dashboard's
   overview, in the web app and in the terminal app. The node keeps in its
   store each of them that it saw mined, and counts those in the pool's blocks.
@@ -789,6 +819,11 @@ genesis re-pin.
 
 ### Changed
 
+- A template that only brings new transactions waits for the job on the next
+  share, for at most a minute, and no longer makes a job of its own every ten
+  seconds. An Avalon Nano 3 hands in nothing for a second after each new job;
+  on the live chipnet pool these jobs took about 9% of its time. A new block,
+  new nBits or a template worth 1% more still goes out at once.
 - The node hears the `hashblock` and `rawtx` feeds of its Bitcoin Cash node
   with its own code instead of libzmq 4.3.4, a C++ library that every build
   compiled. The config stays as it is: `tcp://HOST:PORT`, or `ipc://PATH` on
@@ -805,6 +840,12 @@ genesis re-pin.
 - `onlynet = ["ipv6"]` no longer covers Yggdrasil addresses (`200::/7`), which
   are a network of their own: add `"yggdrasil"` to dial them. A host that is
   not on Yggdrasil no longer keeps or dials them.
+- The store has a new table, `mined_payloads`. An update keeps the store, and
+  the store format stays 15, but the release of 23 December 2026 (`b21ee7cc`)
+  and older ones do not open a store that this version has opened. They stop
+  with `Column families not opened: mined_payloads`. To go back, use a copy of
+  the store from before the update, or start with an empty store and keep
+  `payout_trees/`.
 - The node refuses to start with half a login under `[api]`: `auth_user`
   without `auth_token`, `auth_token` without `auth_user`, an empty one, or a
   token not in the form `p2poolv2_cli gen-auth` prints. Such a node had no
@@ -1202,6 +1243,36 @@ genesis re-pin.
 
 ### Fixed
 
+- "Sign with WizardConnect" and "Sign with WalletConnect" say what became of
+  the transaction, as a pasted signature does. One whose check takes longer,
+  which the node keeps and checks again, was called a signing that did not
+  complete, and one that the pool was not told of was called handed to the
+  pool.
+- A WizardConnect or WalletConnect connection of the dashboard ends in the
+  wallet too. A visitor's wallet went on showing the finished connection as
+  active: WizardConnect got no goodbye, or one that was cut off, and
+  WalletConnect no deleted session. An operator's pairing is kept for later
+  tickets only while it is of use. It goes when the wallet ends it, does not
+  answer or owns no shares here; before, every further ticket waited five
+  minutes for such a wallet until the node was restarted. It stays when the
+  user declines one signature, for which WalletConnect had to pair again. A
+  WalletConnect session on another network, or without the methods the node
+  needs, is refused at the wallet too, not on the page alone.
+- A WalletConnect wallet that sends faster than the node reads no longer fills
+  the node's memory: at most 16 of its messages wait, and the rest are dropped.
+- A node that syncs no longer drops honest peers over an uncle at the height of
+  a trusted share. The node refuses that uncle, and every honest peer serves it.
+  When a page of headers ended with it, or held it and brought nothing new, the
+  node took the peer for one on a refused branch and asked it for no more
+  headers and shares until the connection closed. In a first sync with two
+  peers that hit the slower one. A share on top of the uncle still counts
+  against a peer. No share-chain rule, message or store change.
+- A node whose API port an outgoing connection of the same computer holds waits
+  for it for up to 70 seconds, and no longer ends right after its start with
+  `Address already in use`. It still ends when the port is taken after that, and
+  at once when a server answers on it. The Electrum server waits in the same
+  way. The default ports of both, 46884 and 50001, lie in the range from which
+  Linux takes the ports of outgoing connections.
 - `/miner` and `/payouts` count payout addresses that lock with one script as
   one payee, as the coinbase does. A hand-made share can name a script under
   another network class; `/payouts` then listed the same address twice, each
@@ -1217,6 +1288,9 @@ genesis re-pin.
   `payout_fraction` stay those of the share address.
 - `/payouts` spells and sorts the payees once for each new share instead of on
   every request.
+- A Knuth or BCHD node that lacks the block by which P2Pool knows its Bitcoin
+  Cash network is refused with the explanation that a BCHN node got. Before, the
+  operator saw only the node's bare error, "block height out of range".
 - On a phone the dashboard no longer runs off the side: the time range buttons
   of the chart go to a line of their own, the search field gives way, and a long
   value such as the trusted share breaks.
@@ -1488,6 +1562,12 @@ genesis re-pin.
   again. The compose files for Docker and Umbrel set the limit to 65,536 files,
   as the systemd units do: Docker 29 and later give a container 1,024. No
   share-chain rule, message or store change.
+- The node's Docker image writes debug lines only when it is told to. It set
+  `RUST_LOG=debug`, which wins over `level` under `[logging]` in the config, so
+  a node started from the image alone wrote 3.0 GB to its console while it
+  synced 108,750 shares, and the same lines to its log file. The `level` of the config
+  counts now, `info` unless somebody changed it. `RUST_LOG` still wins where it
+  is set, as in `docker/.env.sample` and in the Umbrel packages.
 - `network.max_requests_per_second = 0` is refused when the config loads. It
   used to pass, and the per-peer rate limiter then panicked on the first
   peer connection (upstream `p2poolv2` #895).
@@ -1605,12 +1685,12 @@ genesis re-pin.
   helped. While the Bitcoin node left a question open, a stop could take half a
   minute and end with exit code 1, and during the first walk of that node's
   headers it could take five minutes.
-- While a new node learned its Bitcoin node's headers, blocks could stay out of
-  its index of the best chain for good: when the first block template arrived
-  before the first round of that learning, or when it stopped more than once.
-  The node could then send a peer an old share on an orphaned block without the
-  headers that place it. The first round after a start now checks the last 58
-  days of the index and closes such a gap.
+- On a node more than 2,000 blocks behind its Bitcoin node, as a new one is,
+  blocks could stay out of the index of the best chain for good: when the first
+  block template arrived before the first round of learning the headers, or when
+  that learning stopped more than once. The node could then send a peer an old
+  share on an orphaned block without the headers that place it. The first round
+  after a start now checks the last 58 days of the index and closes such a gap.
 - A read-only store open (`p2poolv2_cli --db-path`, `verify_chain`) opens
   every column family with its own options. It had reopened them with
   default options, without the merge operators of the height, child, txid
@@ -1704,6 +1784,26 @@ genesis re-pin.
 
 ### Security
 
+- A node that hides its IP address reaches the relays of the dashboard's
+  wallet connections through Tor. "Sign with WizardConnect", "Sign with
+  WalletConnect" and "Sign with CashConnect" connected to them directly, also
+  with `onion_only`, `proxy_clearnet` or an `onlynet` without clearnet, so the
+  relay saw the node's IP address beside the key that the page had just shown
+  to a visitor. `docs/p2p-network.md` has the rule.
+- The secret in a WizardConnect pairing link is random. It was the first eight
+  bytes of the private key that the node makes for one connection, so the link
+  showed a quarter of that key. No key of a wallet or of shares was involved.
+- A visitor who signs in a connected wallet no longer reads the id of another
+  transaction that spends the same coin. The page keeps it from a visitor who
+  pastes the signature, because that transaction may be on its way in private.
+- A link can no longer take the operator's API login out of the web app
+  (`p2poolv2_web`). `?api=` in the page URL chooses the node the app reads,
+  and the app sent the login saved in that tab to whatever address stood
+  there: in the header of every request and in the `/ws` URL. With two nodes
+  open in two tabs, a reload could send the password of the first node to the
+  second. A saved login now goes only to the API URL it was saved with. Sign
+  in once more under Settings after the update. The pages under `/dashboard`
+  were not affected.
 - Reading the API can no longer hold up share processing. The REST API and
   the dashboard's pages read the store on threads of their own, at most four
   reads at a time. They used to read on the threads that check shares, so

@@ -19,6 +19,12 @@ on:
       - ".github/workflows/docker-regtest.yml"
   workflow_dispatch:
 
+# As in rust.yml: a newer push to a pull request cancels the older run, and
+# every other run has a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

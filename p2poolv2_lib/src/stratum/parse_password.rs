@@ -11,6 +11,8 @@
 //!   Cash, 0 to 10 in steps of 0.5 (see [`parse_miner_donation`])
 //! - `min-payout=<satoshis>` and `fee-tolerance=<percent>` choose the miner's
 //!   payout level on Bitcoin Cash (see [`parse_miner_payout_level`])
+//! - `max-coinbase=<bytes>` says how long a coinbase the miner's device can
+//!   read, on Bitcoin Cash (see [`parse_miner_coinbase_limit`])
 //!
 //! `min-payout=` takes priority over `fee-tolerance=`. Keys P2Pool does not read, such as
 //! Pickaxe's own `pickaxe-donation=`, are ignored, so one login works at both
@@ -29,8 +31,10 @@
 //! We manually parse the key value pairs. If we add more params we can switch
 //! to regex when needed.
 
+use crate::accounting::payout::coinbase_budget::BCH_MAX_TX_SIZE;
 use crate::address::{Address, AddressError};
 use crate::config::{Chain, PoolMode};
+use crate::shares::coinbase_limit::CoinbaseLimit;
 #[cfg(feature = "stratum-v1")]
 use crate::stratum::difficulty_adjuster::TARGET_DRR;
 use crate::stratum::work::level_policy::PayoutLevelChoice;
@@ -43,9 +47,34 @@ const OPTION_SEPARATORS: [char; 4] = [',', ' ', '\t', ';'];
 
 /// The option keys P2Pool reads. Any other key is ignored.
 #[cfg(feature = "stratum-v1")]
-const KNOWN_OPTION_KEYS: [&str; 6] = ["d", "th", "p2p", "donation", "min-payout", "fee-tolerance"];
+const KNOWN_OPTION_KEYS: [&str; 7] = [
+    "d",
+    "th",
+    "p2p",
+    "donation",
+    "min-payout",
+    "fee-tolerance",
+    "max-coinbase",
+];
 #[cfg(not(feature = "stratum-v1"))]
-const KNOWN_OPTION_KEYS: [&str; 4] = ["p2p", "donation", "min-payout", "fee-tolerance"];
+const KNOWN_OPTION_KEYS: [&str; 5] = [
+    "p2p",
+    "donation",
+    "min-payout",
+    "fee-tolerance",
+    "max-coinbase",
+];
+
+/// The coinbase limits this node gives its miners, in bytes, smallest first.
+///
+/// A miner gets the largest that is no longer than what it can read. They are
+/// few because each one in use costs the node another rebuild of every job
+/// (`PreparedNotifyParams::for_login`), and they are chosen after devices: old
+/// stock Antminer firmware and rental proxies (500 and 750), newer Antminers
+/// and Braiins OS (2,250), Whatsminer, Bitaxe and the Avalon Nano 3 (6,144 to
+/// 6,500), ePIC (16,000), and a Stratum V2 extended job, whose coinbase halves
+/// hold 65,535 bytes.
+pub(crate) const SERVED_COINBASE_LIMITS: [usize; 6] = [500, 750, 2_000, 6_000, 16_000, 64_000];
 
 /// The largest `fee-tolerance=`: 100%, in basis points.
 const MAX_FEE_TOLERANCE: u32 = 10_000;
@@ -321,6 +350,84 @@ pub(crate) fn resolve_miner_payout_level(
     Ok(choice)
 }
 
+/// The longest coinbase a miner can read, from `max-coinbase=<bytes>`: the
+/// largest of [`SERVED_COINBASE_LIMITS`] at or below it, or none when no
+/// coinbase is longer ([`BCH_MAX_TX_SIZE`]). `None` when the options do not say.
+///
+/// A whole number of bytes. Below the smallest served limit no job would fit
+/// the miner, so that is an error, as is anything that is not a number and the
+/// option given twice with different values.
+pub(crate) fn parse_miner_coinbase_limit(
+    options: Option<&str>,
+) -> Result<Option<CoinbaseLimit>, String> {
+    let Some(options) = options else {
+        return Ok(None);
+    };
+    let mut readable = None;
+    for option in options.split(OPTION_SEPARATORS) {
+        let (key, value) = option.split_once('=').unwrap_or((option, ""));
+        if key.eq_ignore_ascii_case("max-coinbase") {
+            readable = once_chosen("max-coinbase", readable, coinbase_bytes(value)?)?;
+        }
+    }
+    readable.map(served_coinbase_limit).transpose()
+}
+
+/// Bytes of a `max-coinbase=` value: a whole number.
+fn coinbase_bytes(value: &str) -> Result<usize, String> {
+    let malformed = || {
+        format!(
+            "max-coinbase={value} is not a length P2Pool reads. Give the longest coinbase the \
+             device can read as a whole number of bytes, such as max-coinbase=6144."
+        )
+    };
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(malformed());
+    }
+    value.parse().map_err(|_| malformed())
+}
+
+/// The limit for a miner that reads coinbases of up to `readable` bytes.
+fn served_coinbase_limit(readable: usize) -> Result<CoinbaseLimit, String> {
+    if readable >= BCH_MAX_TX_SIZE {
+        return Ok(CoinbaseLimit::NONE);
+    }
+    SERVED_COINBASE_LIMITS
+        .iter()
+        .rev()
+        .find(|served| **served <= readable)
+        .and_then(|served| CoinbaseLimit::at_most(*served))
+        .ok_or_else(|| {
+            format!(
+                "max-coinbase={readable} is too short for any job of this pool. Give at least {} \
+                 bytes.",
+                SERVED_COINBASE_LIMITS[0]
+            )
+        })
+}
+
+/// The coinbase limit a miner's login options ask of this node.
+///
+/// Only a Bitcoin Cash node in P2Pool mode can keep one, because the share
+/// itself must say so. Any other node refuses `max-coinbase=` rather than send
+/// jobs the miner cannot read, as it refuses `donation=`.
+pub(crate) fn resolve_miner_coinbase_limit(
+    options: Option<&str>,
+    chain: Chain,
+    mode: PoolMode,
+) -> Result<Option<CoinbaseLimit>, String> {
+    let limit = parse_miner_coinbase_limit(options)?;
+    if limit.is_some() && (chain != Chain::BitcoinCash || mode != PoolMode::P2poolv2) {
+        return Err(
+            "max-coinbase= limits the coinbase of a job on a Bitcoin Cash P2Pool node. This node \
+             does not build a Bitcoin Cash share chain, so it cannot keep to it. Remove \
+             max-coinbase= to mine here."
+                .to_string(),
+        );
+    }
+    Ok(limit)
+}
+
 /// Basis points as a miner writes the percentage: 50 is `0.5%`.
 pub(crate) fn donation_percent(basis_points: u16) -> String {
     let whole = basis_points / 100;
@@ -478,6 +585,9 @@ mod tests;
 
 #[cfg(test)]
 mod p2p_address_tests;
+
+#[cfg(test)]
+mod coinbase_limit_tests;
 
 #[cfg(test)]
 mod donation_tests;

@@ -38,11 +38,17 @@ This fork, `CyberAshven/BitcoinCash-p2poolv2`, has two branches:
      (`BUILTIN_TRUSTED_SHARE_CHIPNET`, and `BUILTIN_TRUSTED_SHARE_MAINNET`
      once mainnet starts) to a confirmed share with at least 8,640 shares
      on top of it (read from `GET /trusted_share` on a node you trust),
-     with a header timestamp no older than 7 days. The release workflow
+     with a header timestamp no older than 7 days, at a height with one
+     share only (`GET /dag`): a second one with a share on top of it makes
+     a node refuse honest peers. The release workflow
      refuses a built-in trusted share older than 7 days. After mainnet
      starts, cut a release with a mainnet share hash on day 2 or 3, and
      another after two weeks.
-  2. Merge `alpha` into `main`.
+  2. Merge `alpha` into `main`. The pull request for it also builds the
+     node on the four machines that build a release ("Release platforms"):
+     Ubuntu 22.04 on x64 and ARM, macOS and Windows. No other check
+     compiles it there. Wait for all four: a failed build after step 4
+     leaves old and new files mixed on the release page.
   3. Move the annotated `v0.0.1-alpha` tag to that `main` commit.
   4. Force-push the tag. CI then rebuilds and replaces every release
      file: Linux, macOS, Windows and the Docker image.
@@ -59,6 +65,11 @@ This fork, `CyberAshven/BitcoinCash-p2poolv2`, has two branches:
      (`gh workflow run release-sign.yml --ref main -f tag=v0.0.1-alpha`).
      A new `workflow_dispatch` run of "Release Windows" does not help: the
      signer counts only push runs.
+  7. Correct the text of the release page: the date, the `main` commit, what
+     is new and how to update. CI replaces the files and leaves the text as
+     it is. Say there when the last release cannot open the store any more
+     after the update. A new entry in `store/column_families.rs` is enough
+     for that, also with the same store format number.
 
 Raise `.github/release/min-pickaxe.txt` when a change needs a newer
 Pickaxe (config keys or CLI flags Pickaxe writes).

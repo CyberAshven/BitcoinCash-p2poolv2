@@ -2283,6 +2283,8 @@ pub(crate) struct ShareAddressForm {
     pub(crate) owner: String,
     pub(crate) payout: String,
     pub(crate) worker: String,
+    /// Whether this node can read the addresses from a connected wallet.
+    pub(crate) connects_wallets: bool,
     /// The answer, or what to change. `None` while no owner is given.
     pub(crate) answer: Option<Result<ShareAddressResponse, String>>,
 }
@@ -2339,6 +2341,35 @@ fn share_address_form(form: &ShareAddressForm, payout_example: &str) -> Html {
                 div.banner-warn role="alert" { (reason) }
             }
             None => {}
+        }
+        @if form.connects_wallets {
+            (connect_wallet_form())
+        }
+    }
+}
+
+/// The buttons that fill [`share_address_form`] in from a wallet
+/// ([`super::out_of_band::login`]).
+fn connect_wallet_form() -> Html {
+    html! {
+        p {
+            "Or fill it in from your wallet. This node reads the wallet's addresses once, picks "
+            "one to own the shares and one for the payouts, and ends the connection. If it finds "
+            "shares of yours in the pool, the address that has them stays the owner. Check in "
+            "your wallet that both addresses are yours."
+        }
+        form.transaction-form method="post" {
+            p.form-note {
+                "With WizardConnect this node learns every address of the wallet, later ones too. "
+                "With WalletConnect it learns the ones the wallet names. If it should know only "
+                "two, type them in."
+            }
+            button.outline type="submit" formaction="/dashboard/help/connect/wizard" {
+                "Fill in with WizardConnect"
+            }
+            button.outline type="submit" formaction="/dashboard/help/connect/walletconnect" {
+                "Fill in with WalletConnect"
+            }
         }
     }
 }

@@ -64,10 +64,18 @@ pub const BCH_SHARE_VERSION: u32 = 1;
 ///   (`DefaultShareValidator::validate_token_share_asert`).
 pub const BCH_SHARE_VERSION_2: u32 = 2;
 
+/// Share rule version 3. A share of it, or of a newer version, follows every
+/// rule of version 2 with one addition: it may set a limit on the length of
+/// its own coinbase, for a miner that cannot read a longer one
+/// (`shares::coinbase_limit`). The payees that do not fit are paid through
+/// the payout tree, as in a token share, and a token share takes the lower of
+/// both limits. Without a limit the share is as one of version 2.
+pub const BCH_SHARE_VERSION_3: u32 = 3;
+
 /// The newest share rule version this build implements, which its shares
 /// desire. A later rule change raises it and keeps the old rules for shares
 /// of the old version.
-pub const MAX_SUPPORTED_SHARE_VERSION: u32 = BCH_SHARE_VERSION_2;
+pub const MAX_SUPPORTED_SHARE_VERSION: u32 = BCH_SHARE_VERSION_3;
 
 /// Shares below a parent that a vote reaches: three days of 10-second
 /// shares, the span P2Pool v1 on Bitcoin Cash used (its `CHAIN_LENGTH`).
