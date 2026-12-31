@@ -1384,7 +1384,7 @@ impl NoteBook {
             id: accepted.id,
             fee: accepted.fee,
             size: u32::try_from(accepted.size).map_err(|_| "it is too large".to_string())?,
-            expiry: last_height.min(next_height - 1 + OWN_NOTE_BLOCKS),
+            expiry: last_height.min(next_height + OWN_NOTE_BLOCKS - 1),
         };
         let note = claim
             .sign(Purpose::Note, key, self.settings.network)

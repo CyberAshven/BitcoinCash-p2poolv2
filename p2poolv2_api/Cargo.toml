@@ -59,3 +59,6 @@ reqwest = { workspace = true, features = ["json"] }
 [lib]
 name = "p2poolv2_api"
 path = "src/lib.rs"
+
+[lints]
+workspace = true

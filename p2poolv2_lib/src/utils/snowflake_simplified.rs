@@ -24,13 +24,19 @@ pub fn get_next_id() -> u64 {
         .unwrap()
         .as_millis() as u64;
 
-    let timestamp = now - CUSTOM_EPOCH;
-
     // increment sequence, wrap every ~4M
     let seq = SEQ.fetch_add(1, Ordering::SeqCst) & ((1 << 22) - 1);
 
-    // 42 bits for timestamp, 22 bits for sequence
-    (timestamp << 22) | seq as u64
+    id_at(now, seq)
+}
+
+/// 42 bits for the timestamp, 22 bits for the sequence.
+///
+/// A clock before 2025, as on a board without a battery until it has the
+/// time from the network, wraps around to the highest ids. They are still
+/// different from each other, and a miner can log in.
+fn id_at(now: u64, seq: u32) -> u64 {
+    (now.wrapping_sub(CUSTOM_EPOCH) << 22) | u64::from(seq)
 }
 
 #[cfg(test)]
@@ -51,5 +57,13 @@ mod tests {
         // IDs should be non-zero
         assert!(id1 > 0);
         assert!(id2 > 0);
+    }
+
+    #[test]
+    fn ids_go_on_with_a_clock_before_2025() {
+        assert_eq!(id_at(CUSTOM_EPOCH + 1, 7), (1 << 22) | 7);
+        assert_eq!(id_at(CUSTOM_EPOCH, 7), 7);
+        assert_eq!(id_at(CUSTOM_EPOCH - 1, 7), (u64::MAX << 22) | 7);
+        assert_eq!(id_at(0, 7), (CUSTOM_EPOCH.wrapping_neg() << 22) | 7);
     }
 }

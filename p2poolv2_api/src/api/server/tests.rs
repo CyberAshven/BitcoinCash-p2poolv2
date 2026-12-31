@@ -613,6 +613,44 @@ async fn test_pplns_shares_rejects_end_before_start() {
     assert!(result.is_err());
 }
 
+/// The message `/pplns_shares` refuses a time range with.
+async fn pplns_shares_refusal(start_time: Option<&str>, end_time: Option<&str>) -> String {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let query = Query(PplnsQuery {
+        limit: None,
+        start_time: start_time.map(str::to_string),
+        end_time: end_time.map(str::to_string),
+    });
+    match pplns_shares(State(state), query).await {
+        Err(ApiError::BadRequest(message)) => message,
+        Err(error) => panic!("expected a bad request, got {error:?}"),
+        Ok(_) => panic!("expected a bad request, got an answer"),
+    }
+}
+
+#[tokio::test]
+async fn test_pplns_shares_rejects_end_one_second_before_1970() {
+    let message = pplns_shares_refusal(None, Some("1969-12-31T23:59:59Z")).await;
+    assert_eq!(message, "end_time must not be before 1970");
+}
+
+#[tokio::test]
+async fn test_pplns_shares_rejects_start_one_second_before_1970() {
+    let message = pplns_shares_refusal(Some("1969-12-31T23:59:59Z"), None).await;
+    assert_eq!(message, "start_time must not be before 1970");
+}
+
+#[tokio::test]
+async fn test_pplns_shares_takes_the_first_and_last_second_it_can_be_asked_for() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let query = Query(PplnsQuery {
+        limit: None,
+        start_time: Some("1970-01-01T00:00:00Z".to_string()),
+        end_time: Some("9999-12-31T23:59:59Z".to_string()),
+    });
+    assert!(pplns_shares(State(state), query).await.is_ok());
+}
+
 #[tokio::test]
 async fn test_pplns_shares_defaults_limit() {
     let node_handle = NodeHandle::new_for_test();

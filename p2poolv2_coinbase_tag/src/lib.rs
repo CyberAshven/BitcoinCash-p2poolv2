@@ -40,6 +40,8 @@
 //! set of inputs ([`examples`]); every program that writes or reads the tag
 //! tests against it.
 
+#![warn(clippy::unwrap_used)]
+
 pub mod examples;
 
 /// The first line of every coinbase tag, written by the software and never
