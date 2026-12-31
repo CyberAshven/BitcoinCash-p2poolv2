@@ -119,7 +119,7 @@ pub(super) fn share_key() -> TradeKey {
 
 /// A body that never comes.
 pub(super) fn silence() -> Body {
-    Body::from_stream(tokio_stream::pending::<Result<Vec<u8>, std::io::Error>>())
+    Body::from_stream(futures::stream::pending::<Result<Vec<u8>, std::io::Error>>())
 }
 
 /// The header that carries [`LOGIN`].
