@@ -1703,8 +1703,9 @@ mod tests {
         assert_eq!(work, expected);
     }
 
-    /// An old found block whose share left the store does not cost the effort:
-    /// a later one still has its share, and the window starts above that.
+    /// An old found block without a share (its hash met a minimum-difficulty
+    /// target and was too weak for a share) does not cost the effort: a later
+    /// one has its share, and the window starts above that.
     #[tokio::test]
     async fn test_effort_seed_passes_over_a_missing_share_one_height_below_the_newest_found_block()
     {
