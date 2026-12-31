@@ -421,8 +421,7 @@ impl BchHeaderFeeder {
             return Ok(0);
         }
         let report = self.summary(hash).await?;
-        let tip_height = u32::try_from(report.height)
-            .map_err(|_| format!("height {} is too high", report.height))?;
+        let tip_height = report.height;
         let ticks = report
             .ticks
             .unwrap_or_else(|| self.tick_schedule.ticks(tip_height));
@@ -452,7 +451,7 @@ impl BchHeaderFeeder {
             return Ok(0);
         }
         let report = self.summary(below).await?;
-        if u32::try_from(report.height).ok() != lowest.height.checked_sub(1) {
+        if Some(report.height) != lowest.height.checked_sub(1) {
             return Err(format!(
                 "the node puts block {below} at height {}, below known block {} at height {}",
                 report.height,

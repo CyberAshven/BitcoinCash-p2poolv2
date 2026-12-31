@@ -391,10 +391,25 @@ pub struct GetNetworkInfo {
     pub subversion: Option<String>,
 }
 
+/// The most ticks a block can have under CHIP-2025-03: the 600 of a
+/// ten-minute block for every block up to it, at a height that fits 32 bits.
+const MAX_BLOCK_TICKS: i64 = 600 * u32::MAX as i64;
+
+/// A block's `ticks` as a node reports them, refused outside 0 to
+/// [`MAX_BLOCK_TICKS`], where no chain gets: callers add to them and take
+/// them from each other, and an overflow would stop P2Pool.
+pub fn check_block_ticks(ticks: i64) -> Result<i64, String> {
+    if (0..=MAX_BLOCK_TICKS).contains(&ticks) {
+        Ok(ticks)
+    } else {
+        Err(format!("ticks {ticks} are not from 0 to {MAX_BLOCK_TICKS}"))
+    }
+}
+
 /// The fields of a verbose `getblockheader` result that are read.
 #[derive(Debug, Deserialize)]
 struct VerboseBlockHeader {
-    height: u64,
+    height: u32,
     /// BCHN's adaptive block size limit (ABLA) state of the block. Absent
     /// from Bitcoin Core, and from BCHN for a block it keeps no state for.
     #[serde(default)]
@@ -421,13 +436,14 @@ struct AblaState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockHeaderSummary {
     /// Height of the block.
-    pub height: u64,
+    pub height: u32,
     /// Size limit, in bytes, of a block built on this one: BCHN's
     /// `ablastate.nextblocksizelimit`, the larger of the node's floor and its
     /// ABLA limit. `None` when the node reports no ABLA state for the block.
     pub next_block_size_limit: Option<u64>,
     /// CHIP-2025-03's `ticks` of the block, the sum of the target
-    /// intervals up to it. `None` when the node does not report them.
+    /// intervals up to it, checked with [`check_block_ticks`]. `None` when
+    /// the node does not report them.
     pub ticks: Option<i64>,
     /// The block's own target interval in ticks (`target_time`).
     pub target_time: Option<i64>,
@@ -670,7 +686,8 @@ impl BitcoindRpcClient {
     /// to a block built on it, from a verbose `getblockheader`.
     ///
     /// An error means the node does not know the block, so a template
-    /// building on it is not on this node's chain.
+    /// building on it is not on this node's chain, or reports a height or
+    /// ticks that no chain has.
     pub async fn get_block_header_summary(
         &self,
         block_hash: &str,
@@ -681,10 +698,17 @@ impl BitcoindRpcClient {
                 vec![serde_json::json!(block_hash), serde_json::json!(true)],
             )
             .await?;
+        let ticks = header
+            .ticks
+            .map(check_block_ticks)
+            .transpose()
+            .map_err(|error| BitcoindRpcError::ParseError {
+                message: format!("block header {block_hash}: {error}"),
+            })?;
         Ok(BlockHeaderSummary {
             height: header.height,
             next_block_size_limit: header.ablastate.map(|state| state.nextblocksizelimit),
-            ticks: header.ticks,
+            ticks,
             target_time: header.target_time,
             next_target_time: header.next_target_time,
         })

@@ -1163,6 +1163,12 @@ genesis re-pin.
 
 ### Fixed
 
+- A node's answer about a block is refused when its height does not fit 32 bits
+  or its `ticks` are outside 0 to 600 for each block up to the largest height
+  (#397). P2Pool adds to these numbers and takes them from each other, and since
+  the release builds check for overflows a broken answer could have stopped it.
+  No real chain gets near either limit. No share-chain rule, message or store
+  change.
 - A node restarted in the middle of its first share-chain sync now finishes it.
   With more than 512 shares stored but not yet validated, it confirmed 512 of
   them after every start and then hardly any, and its log filled with

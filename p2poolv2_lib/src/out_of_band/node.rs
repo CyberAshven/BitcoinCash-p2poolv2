@@ -8,7 +8,7 @@
 use crate::out_of_band::rules::Coin;
 use async_trait::async_trait;
 use bitcoin::{Block, BlockHash, OutPoint, ScriptBuf, Transaction, Txid};
-use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError};
+use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError, check_block_ticks};
 use std::future::Future;
 use std::str::FromStr;
 use std::time::Duration;
@@ -257,7 +257,10 @@ pub fn chain_block_from_answer(
             .map(Some)
             .ok_or_else(|| format!("block {hash} gave a bad {field}: {value}")),
     };
-    let ticks = optional("ticks")?;
+    let ticks = optional("ticks")?
+        .map(check_block_ticks)
+        .transpose()
+        .map_err(|error| format!("block {hash}: {error}"))?;
     let median_time_past = optional("mediantime")?;
     Ok(ChainBlock {
         txids,

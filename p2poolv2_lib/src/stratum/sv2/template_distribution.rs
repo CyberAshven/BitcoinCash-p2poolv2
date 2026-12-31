@@ -1827,7 +1827,7 @@ impl ProviderConnection<'_> {
             _ => match lookup_parent(self.bitcoind, prev_hash).await {
                 Ok(summary) => self.enter_parent(
                     prev_hash,
-                    summary.height + 1,
+                    u64::from(summary.height) + 1,
                     summary.next_block_size_limit,
                     summary.next_target_time,
                 ),

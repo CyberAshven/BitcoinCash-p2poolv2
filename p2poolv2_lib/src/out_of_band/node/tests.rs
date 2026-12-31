@@ -94,6 +94,25 @@ fn a_node_with_one_minute_blocks_gives_the_block_ticks() {
 }
 
 #[test]
+fn a_block_with_ticks_no_chain_has_is_an_error() {
+    let mut answer = json!({
+        "previousblockhash": "01".repeat(32),
+        "height": 332_451,
+        "confirmations": 1,
+        "ticks": 2_576_980_377_000_i64,
+    });
+    let block = chain_block_from_answer(hash(2), &answer, false).unwrap();
+    assert_eq!(block.ticks, Some(2_576_980_377_000));
+    answer["ticks"] = json!(2_576_980_377_001_i64);
+    assert!(chain_block_from_answer(hash(2), &answer, false).is_err());
+    answer["ticks"] = json!(0);
+    let block = chain_block_from_answer(hash(2), &answer, false).unwrap();
+    assert_eq!(block.ticks, Some(0));
+    answer["ticks"] = json!(-1);
+    assert!(chain_block_from_answer(hash(2), &answer, false).is_err());
+}
+
+#[test]
 fn a_header_has_no_txids_and_needs_none() {
     let answer = json!({
         "previousblockhash": "01".repeat(32),

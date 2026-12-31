@@ -390,6 +390,93 @@ async fn block_height_comes_from_the_verbose_block_header() {
     );
 }
 
+#[test]
+fn block_ticks_are_refused_where_no_chain_gets() {
+    assert_eq!(check_block_ticks(0), Ok(0));
+    assert!(check_block_ticks(-1).is_err());
+    // 600 ticks for each block up to height 4,294,967,295.
+    assert_eq!(check_block_ticks(2_576_980_377_000), Ok(2_576_980_377_000));
+    assert!(check_block_ticks(2_576_980_377_001).is_err());
+}
+
+#[tokio::test]
+async fn a_block_header_at_the_largest_height_and_ticks_is_read() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {
+                "height": 4_294_967_295_u64,
+                "ticks": 2_576_980_377_000_i64,
+                "target_time": 600,
+                "next_target_time": 60,
+            },
+            "error": null,
+            "id": 0,
+        })))
+        .mount(&mock_server)
+        .await;
+    let client = BitcoindRpcClient::new(&mock_server.uri(), "p2pool", "p2pool").unwrap();
+    let summary = client
+        .get_block_header_summary(
+            "00000000000000000000000000000000000000000000000000000000000000aa",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        summary,
+        BlockHeaderSummary {
+            height: u32::MAX,
+            next_block_size_limit: None,
+            ticks: Some(2_576_980_377_000),
+            target_time: Some(600),
+            next_target_time: Some(60),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_block_header_above_the_largest_height_is_an_error() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"height": 4_294_967_296_u64},
+            "error": null,
+            "id": 0,
+        })))
+        .mount(&mock_server)
+        .await;
+    let client = BitcoindRpcClient::new(&mock_server.uri(), "p2pool", "p2pool").unwrap();
+    let result = client
+        .get_block_header_summary(
+            "00000000000000000000000000000000000000000000000000000000000000aa",
+        )
+        .await;
+    assert!(matches!(result, Err(BitcoindRpcError::ParseError { .. })));
+}
+
+#[tokio::test]
+async fn a_block_header_with_ticks_no_chain_has_is_an_error() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"height": 332_451, "ticks": 2_576_980_377_001_i64},
+            "error": null,
+            "id": 0,
+        })))
+        .mount(&mock_server)
+        .await;
+    let client = BitcoindRpcClient::new(&mock_server.uri(), "p2pool", "p2pool").unwrap();
+    let result = client
+        .get_block_header_summary(
+            "00000000000000000000000000000000000000000000000000000000000000aa",
+        )
+        .await;
+    let Err(BitcoindRpcError::ParseError { message }) = result else {
+        panic!("the ticks were taken: {result:?}");
+    };
+    assert!(message.contains("ticks 2576980377001"), "{message}");
+}
+
 #[tokio::test]
 async fn an_unknown_block_header_is_an_error() {
     let mock_server = MockServer::start().await;
