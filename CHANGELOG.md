@@ -1597,12 +1597,12 @@ genesis re-pin.
   helped. While the Bitcoin node left a question open, a stop could take half a
   minute and end with exit code 1, and during the first walk of that node's
   headers it could take five minutes.
-- While a new node learned its Bitcoin node's headers, blocks could stay out of
-  its index of the best chain for good: when the first block template arrived
-  before the first round of that learning, or when it stopped more than once.
-  The node could then send a peer an old share on an orphaned block without the
-  headers that place it. The first round after a start now checks the last 58
-  days of the index and closes such a gap.
+- On a node more than 2,000 blocks behind its Bitcoin node, as a new one is,
+  blocks could stay out of the index of the best chain for good: when the first
+  block template arrived before the first round of learning the headers, or when
+  that learning stopped more than once. The node could then send a peer an old
+  share on an orphaned block without the headers that place it. The first round
+  after a start now checks the last 58 days of the index and closes such a gap.
 - A read-only store open (`p2poolv2_cli --db-path`, `verify_chain`) opens
   every column family with its own options. It had reopened them with
   default options, without the merge operators of the height, child, txid
