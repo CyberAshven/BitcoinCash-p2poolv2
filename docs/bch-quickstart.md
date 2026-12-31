@@ -40,7 +40,9 @@ percentblockmaxsize=100
 
 ### Or run BCHD
 
-BCHD works too (checked with BCHD 0.22.4 on regtest and chipnet). It has no
+BCHD works too (checked with BCHD 0.22.4 on regtest). Version 0.22.4 does not
+know the one-minute blocks, which chipnet has since 2026-11-15 and mainnet gets
+on 2027-05-15: until a later release, use another node on chipnet. BCHD has no
 ZMQ, so set `node_p2p_address` to hear blocks on its P2P port. P2Poolv2's TLS
 refuses BCHD's self-made `rpc.cert`, a CA certificate used as the server's own
 (`CaUsedAsEndEntity`), so run BCHD on the same computer with TLS off, which
