@@ -158,7 +158,8 @@ async fn check_bitcoin_cash_block(
             Err(PreflightError::NotBitcoinCash(format!(
                 "The node in [bitcoinrpc] has no block at height {height} ({message}), where \
                  Bitcoin Cash {name} has {expected}, although it reports that it has synced. It \
-                 is not on Bitcoin Cash {name}: point [bitcoinrpc] at a node on that network."
+                 is not on Bitcoin Cash {name}, or has only begun to sync. Wait until it has \
+                 that block, or point [bitcoinrpc] at a node on that network."
             )))
         }
         Err(error) => Err(PreflightError::Rpc(error)),
