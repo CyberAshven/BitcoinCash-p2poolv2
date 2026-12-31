@@ -8,17 +8,17 @@
 //! 127,008 confirmed entries) with 10% uncle ratio, then benchmarks both
 //! operations, and a payout walk from an anchor deep off the confirmed chain.
 
+mod timer;
+
 use bitcoin::BlockHash;
 use bitcoin::CompressedPublicKey;
 use bitcoin::hashes::Hash;
-use criterion::{Criterion, criterion_group, criterion_main};
 use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::{PAYOUT_DEPTH, PplnsWindow};
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
 use p2poolv2_lib::test_utils::{
     PUBKEY_2G, PUBKEY_3G, PUBKEY_4G, PUBKEY_5G, PUBKEY_G, TestShareBlockBuilder,
     setup_test_chain_store_handle,
 };
-use std::hint::black_box;
 
 /// Total confirmed shares to fill the window: the full payout walk from the
 /// tip covers the maturity skip and the window.
@@ -108,7 +108,7 @@ fn build_benchmark_window(share_count: usize, tip_hash: BlockHash) -> PplnsWindo
 /// Anchoring on the tip (the front entry) walks the entire window, matching
 /// the work the producer and validator do per share. The anchor is in the
 /// window, so the chain store handle is never dereferenced.
-fn bench_get_distribution_from_start_hash(criterion: &mut Criterion) {
+fn bench_get_distribution_from_start_hash(name: &str) {
     let runtime = tokio::runtime::Runtime::new().expect("failed to build tokio runtime");
     let (chain_store_handle, _temp_dir) = runtime.block_on(setup_test_chain_store_handle(false));
     let tip = blockhash_from_index(0);
@@ -118,18 +118,14 @@ fn bench_get_distribution_from_start_hash(criterion: &mut Criterion) {
     // block's difficulty.
     let paying_block_difficulty = 1;
 
-    criterion.bench_function("get_distribution_from_start_hash_full_window", |bencher| {
-        bencher.iter(|| {
-            black_box(
-                window
-                    .get_distribution_from_start_hash(
-                        tip,
-                        paying_block_difficulty.into(),
-                        &chain_store_handle,
-                    )
-                    .expect("tip should be in window"),
-            );
-        });
+    timer::time(name, || {
+        window
+            .get_distribution_from_start_hash(
+                tip,
+                paying_block_difficulty.into(),
+                &chain_store_handle,
+            )
+            .expect("tip should be in window")
     });
 }
 
@@ -168,7 +164,7 @@ async fn store_off_confirmed_chain(
 /// The window is full and its tip is the stored genesis block, so the walk
 /// reads every branch header from the store and checks each parent against
 /// the window before it reaches the confirmed tip.
-fn bench_get_distribution_from_off_confirmed_anchor(criterion: &mut Criterion) {
+fn bench_get_distribution_from_off_confirmed_anchor(name: &str) {
     let runtime = tokio::runtime::Runtime::new().expect("failed to build tokio runtime");
     let (chain_store_handle, _temp_dir) = runtime.block_on(setup_test_chain_store_handle(true));
     let (genesis_hash, anchor) = runtime.block_on(store_off_confirmed_chain(
@@ -178,39 +174,37 @@ fn bench_get_distribution_from_off_confirmed_anchor(criterion: &mut Criterion) {
     let mut window = build_benchmark_window(TOTAL_CONFIRMED_SHARES, genesis_hash);
     let paying_block_difficulty = 1;
 
-    let mut group = criterion.benchmark_group("off_confirmed_anchor");
-    group.sample_size(10);
-    group.bench_function("get_distribution_from_start_hash_1500_deep", |bencher| {
-        bencher.iter(|| {
-            black_box(
-                window
-                    .get_distribution_from_start_hash(
-                        anchor,
-                        paying_block_difficulty.into(),
-                        &chain_store_handle,
-                    )
-                    .expect("anchor should resolve to the confirmed tip"),
-            );
-        });
+    timer::time(name, || {
+        window
+            .get_distribution_from_start_hash(
+                anchor,
+                paying_block_difficulty.into(),
+                &chain_store_handle,
+            )
+            .expect("anchor should resolve to the confirmed tip")
     });
-    group.finish();
 }
 
 /// Benchmark the stale-key sweep that runs after eviction on every update.
-fn bench_prune_unreferenced_keys(criterion: &mut Criterion) {
+fn bench_prune_unreferenced_keys(name: &str) {
     let mut window = build_benchmark_window(TOTAL_CONFIRMED_SHARES, blockhash_from_index(0));
 
-    criterion.bench_function("prune_unreferenced_keys_full_window", |bencher| {
-        bencher.iter(|| {
-            window.prune_unreferenced_keys_for_benchmark();
-        });
-    });
+    timer::time(name, || window.prune_unreferenced_keys_for_benchmark());
 }
 
-criterion_group!(
-    benches,
-    bench_get_distribution_from_start_hash,
-    bench_get_distribution_from_off_confirmed_anchor,
-    bench_prune_unreferenced_keys
-);
-criterion_main!(benches);
+fn main() {
+    timer::run(&[
+        (
+            "get_distribution_from_start_hash_full_window",
+            bench_get_distribution_from_start_hash,
+        ),
+        (
+            "off_confirmed_anchor/get_distribution_from_start_hash_1500_deep",
+            bench_get_distribution_from_off_confirmed_anchor,
+        ),
+        (
+            "prune_unreferenced_keys_full_window",
+            bench_prune_unreferenced_keys,
+        ),
+    ]);
+}

@@ -93,7 +93,6 @@ wiremock = { workspace = true }
 mockall.workspace = true
 mockall_double.workspace = true
 tokio-test.workspace = true
-criterion.workspace = true
 rcgen = { workspace = true }
 
 [[bench]]
