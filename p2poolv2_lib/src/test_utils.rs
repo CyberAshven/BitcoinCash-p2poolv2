@@ -79,7 +79,7 @@ use crate::shares::bch_coinbase::BchCoinbase;
 #[cfg(test)]
 use crate::shares::bch_message_spend::{LineChain, MessageAction, ShareCoin, UnsignedMessageSpend};
 #[cfg(test)]
-use crate::shares::bch_trade::{Coin, TradeKey};
+use crate::shares::bch_trade::TradeKey;
 #[cfg(test)]
 use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
 #[cfg(any(test, feature = "test-utils"))]
