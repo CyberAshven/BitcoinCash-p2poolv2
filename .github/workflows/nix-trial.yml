@@ -1,0 +1,53 @@
+name: Nix trial
+
+# Builds the packages of flake.nix, which no other workflow does. For a
+# temporary branch: it publishes nothing.
+
+permissions: {}
+
+on:
+  push:
+    branches:
+      - 'wip/20261231-nix-*'
+
+jobs:
+  build:
+    name: ${{ matrix.output }}
+    strategy:
+      fail-fast: false
+      matrix:
+        output: [p2poolv2_node]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      NIX_CONFIG: |
+        experimental-features = nix-command flakes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix from Ubuntu's packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q nix-bin nix-setup-systemd
+          nix --version
+          df -h / /mnt
+
+      - name: Build
+        if: matrix.output != 'shell'
+        run: |
+          sudo --preserve-env=NIX_CONFIG git config --system --add safe.directory "$PWD"
+          sudo --preserve-env=NIX_CONFIG nix build --print-build-logs ".#${{ matrix.output }}"
+          ls -l result/bin
+          for program in result/bin/*; do echo "$program"; "$program" --version || true; done
+          df -h /
+
+      - name: Development shell
+        if: matrix.output == 'shell'
+        run: |
+          sudo --preserve-env=NIX_CONFIG git config --system --add safe.directory "$PWD"
+          sudo --preserve-env=NIX_CONFIG nix develop --command cargo --version
+          sudo --preserve-env=NIX_CONFIG nix flake check --no-build
