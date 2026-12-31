@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::bch_coinbase::BchCoinbase;
+use super::coinbase_limit::{CoinbaseLimit, payout_level_byte};
 use super::merge_mining::MergeMiningCommitment;
 use super::share_block::{
     ShareBlock, ShareHeader, decode_optional_address, decode_payout_level, encode_address,
@@ -95,6 +96,9 @@ pub struct ShareCommitment {
     /// The payout level of the share's miner (`ShareHeader::payout_level`),
     /// committed after the band for Bitcoin Cash share owners.
     pub payout_level: u8,
+    /// How long the share's coinbase may be (`ShareHeader::coinbase_limit`),
+    /// committed in the payout level's byte.
+    pub coinbase_limit: CoinbaseLimit,
     /// The share's weak ratio in units of 1/1024 (`ShareHeader::weak_ratio`),
     /// committed with the weak shares it carries for Bitcoin Cash share
     /// owners.
@@ -191,13 +195,18 @@ pub(crate) fn append_band(
 }
 
 /// Append a share's payout level to a commitment suffix, right after its
-/// band: [`PAYOUT_LEVEL_TAG`] and the one-byte level.
+/// band: [`PAYOUT_LEVEL_TAG`] and one byte, the level and the coinbase limit
+/// above it (`shares::coinbase_limit`).
 /// [`ShareCommitment::hash`] appends it for a Bitcoin Cash share owner; the
 /// notify path appends the node's default level to its pre-built suffix and
 /// a miner's own level per miner.
-pub(crate) fn append_payout_level(suffix: &mut Vec<u8>, payout_level: u8) {
+pub(crate) fn append_payout_level(
+    suffix: &mut Vec<u8>,
+    payout_level: u8,
+    coinbase_limit: CoinbaseLimit,
+) {
     suffix.push(PAYOUT_LEVEL_TAG);
-    suffix.push(payout_level);
+    suffix.push(payout_level_byte(payout_level, coinbase_limit));
 }
 
 /// Append a share's weak shares to a commitment suffix, right after its
@@ -366,6 +375,7 @@ struct JobTokenTerms {
     share_version: ShareVersion,
     band_cap: u32,
     payout_level: u8,
+    coinbase_limit: CoinbaseLimit,
     weak_ratio: u32,
 }
 
@@ -376,7 +386,8 @@ struct JobTokenTerms {
 /// (`BCH_JOB_TOKEN_VERSION`), a 32-byte nonce, then the share it anchors on:
 /// previous share hash, uncle count and uncles, share bits, time, optional
 /// donation address and amount, optional fee address and amount, the share
-/// version, the band cap, the payout level and the weak ratio. Its share
+/// version, the band cap, the payout level's byte, which from share version 3
+/// on also holds the coinbase limit, and the weak ratio. Its share
 /// bits are the minimum, so a declared share's minimum and wanted bits are
 /// its bits, and a declared share carries no weak shares, so none ask. At
 /// most 255 bytes. More than [`MAX_UNCLES`] uncles, a payout level above 7
@@ -406,7 +417,7 @@ fn decode_job_token_terms(
     let fee = u16::consensus_decode(&mut reader)?;
     let share_version = ShareVersion::consensus_decode(&mut reader)?;
     let band_cap = u32::consensus_decode(&mut reader)?;
-    let payout_level = decode_payout_level(&mut reader)?;
+    let (payout_level, coinbase_limit) = decode_payout_level(&mut reader, share_version)?;
     let weak_ratio = u32::consensus_decode(&mut reader)?;
     if !reader.is_empty() {
         return Err(invalid("trailing BCH job token data"));
@@ -423,6 +434,7 @@ fn decode_job_token_terms(
         share_version,
         band_cap,
         payout_level,
+        coinbase_limit,
         weak_ratio,
     })
 }
@@ -471,6 +483,7 @@ impl ShareCommitment {
             wanted_bits: terms.bits,
             band_cap: terms.band_cap,
             payout_level: terms.payout_level,
+            coinbase_limit: terms.coinbase_limit,
             weak_ratio: terms.weak_ratio,
             weak_count: 0,
             weak_asking: 0,
@@ -522,7 +535,7 @@ impl ShareCommitment {
                 self.band_cap,
                 self.asert_bits,
             );
-            append_payout_level(&mut suffix, self.payout_level);
+            append_payout_level(&mut suffix, self.payout_level, self.coinbase_limit);
             append_weak_shares(
                 &mut suffix,
                 self.weak_ratio,
@@ -596,6 +609,7 @@ impl ShareCommitment {
             wanted_bits: header.wanted_bits,
             band_cap: header.band_cap,
             payout_level: header.payout_level,
+            coinbase_limit: header.coinbase_limit,
             weak_ratio: header.weak_ratio,
             weak_count: header.weak_count,
             weak_asking: header.weak_asking,
@@ -627,6 +641,7 @@ mod tests {
     use super::*;
     use crate::shares::coinbase_proof::CoinbaseProof;
     use crate::shares::share_block::{ShareHeader, ShareTransaction};
+    use crate::shares::share_version::{BCH_SHARE_VERSION_2, BCH_SHARE_VERSION_3};
     use crate::shares::transactions::coinbase::build_sharechain_coinbase_transaction;
     use crate::shares::transactions::coinbase::compute_witness_root;
     use crate::stratum::work::block_template::BlockTemplate;
@@ -851,7 +866,7 @@ mod tests {
             2048,
             CompactTarget::from_consensus(0x1b40_0000),
         );
-        append_payout_level(&mut suffix, 5);
+        append_payout_level(&mut suffix, 5, CoinbaseLimit::NONE);
 
         assert_eq!(suffix.len(), level_offset + 2);
         assert_eq!(suffix[level_offset], 0x25);
@@ -860,6 +875,17 @@ mod tests {
         assert_ne!(PAYOUT_LEVEL_TAG, SHARE_VERSION_TAG);
         assert_ne!(PAYOUT_LEVEL_TAG, POOL_MERGE_MINING_TAG);
         assert_ne!(PAYOUT_LEVEL_TAG, 0x21);
+    }
+
+    /// The coinbase limit takes the five bits above the level in the same
+    /// byte: 6,000 bytes is code 15.
+    #[test]
+    fn the_coinbase_limit_shares_the_payout_levels_byte() {
+        let mut suffix = Vec::new();
+
+        append_payout_level(&mut suffix, 5, CoinbaseLimit::at_most(6_000).unwrap());
+
+        assert_eq!(suffix, [PAYOUT_LEVEL_TAG, 15 << 3 | 5]);
     }
 
     /// A Bitcoin header carries no payout level, so a Bitcoin commitment
@@ -917,6 +943,57 @@ mod tests {
         );
     }
 
+    /// A job token of `version` whose payout level byte is `level_byte`.
+    fn job_token_with_level_byte(version: u32, level_byte: u8) -> Vec<u8> {
+        let mut token = vec![BCH_JOB_TOKEN_VERSION];
+        token.extend_from_slice(&[0x11; 32]);
+        token.extend_from_slice(&build_commitment_prefix(
+            BlockHash::all_zeros(),
+            &[],
+            CompactTarget::from_consensus(0x1c38_4bd7),
+        ));
+        token.extend_from_slice(&1_700_000_000u32.to_le_bytes());
+        token.push(0);
+        token.extend_from_slice(&0u16.to_le_bytes());
+        token.push(0);
+        token.extend_from_slice(&0u16.to_le_bytes());
+        token.extend_from_slice(&serialize(&ShareVersion {
+            version,
+            desired_version: BCH_SHARE_VERSION_3,
+        }));
+        token.extend_from_slice(&crate::shares::band::BAND_CAP_UNIT.to_le_bytes());
+        token.push(level_byte);
+        token.extend_from_slice(&crate::shares::weak::GENESIS_WEAK_RATIO.to_le_bytes());
+        token
+    }
+
+    /// A job token of share version 3 carries the coinbase limit its declared
+    /// share must commit to.
+    #[test]
+    fn a_job_token_of_version_three_carries_its_coinbase_limit() {
+        let commitment = ShareCommitment::from_mining_job_token(
+            &job_token_with_level_byte(BCH_SHARE_VERSION_3, 15 << 3 | 6),
+            create_test_commitment().miner_bitcoin_address,
+            p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh([0x22; 20]),
+        )
+        .unwrap();
+
+        assert_eq!(commitment.payout_level, 6);
+        assert_eq!(commitment.coinbase_limit.bytes(), Some(6_000));
+    }
+
+    #[test]
+    fn a_job_token_of_version_two_with_a_coinbase_limit_is_refused() {
+        assert!(
+            ShareCommitment::from_mining_job_token(
+                &job_token_with_level_byte(BCH_SHARE_VERSION_2, 15 << 3 | 6),
+                create_test_commitment().miner_bitcoin_address,
+                p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh([0x22; 20]),
+            )
+            .is_err()
+        );
+    }
+
     /// A pool-built job's token root is digested, so one proof of work
     /// stands behind one root; and the notify path, which appends it per
     /// miner to the template's pre-built suffix, digests the same bytes as
@@ -953,7 +1030,7 @@ mod tests {
             rooted.band_cap,
             rooted.asert_bits,
         );
-        append_payout_level(&mut suffix, rooted.payout_level);
+        append_payout_level(&mut suffix, rooted.payout_level, rooted.coinbase_limit);
         append_weak_shares(
             &mut suffix,
             rooted.weak_ratio,
@@ -1339,6 +1416,7 @@ mod tests {
             ),
             band_cap: vector["band_cap"].as_u64().unwrap() as u32,
             payout_level: vector["payout_level"].as_u64().unwrap() as u8,
+            coinbase_limit: CoinbaseLimit::NONE,
             weak_ratio: vector["weak_ratio"].as_u64().unwrap() as u32,
             weak_count: vector["weak_count"].as_u64().unwrap() as u16,
             weak_asking: vector["weak_asking"].as_u64().unwrap() as u16,
@@ -1368,7 +1446,11 @@ mod tests {
             commitment.band_cap,
             commitment.asert_bits,
         );
-        append_payout_level(&mut preimage, commitment.payout_level);
+        append_payout_level(
+            &mut preimage,
+            commitment.payout_level,
+            commitment.coinbase_limit,
+        );
         append_weak_shares(
             &mut preimage,
             commitment.weak_ratio,

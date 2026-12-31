@@ -124,7 +124,8 @@ pub fn prepare_declared_coinbase(
     descriptor
         .validate(u64::from(height))
         .map_err(|error| PreparationError::Invalid(error.to_owned()))?;
-    let split = bch_split_for_commitment(&descriptor.merge_mining);
+    let split =
+        bch_split_for_commitment(&descriptor.merge_mining).within(commitment.coinbase_limit);
     let payouts = build_pplns_outputs(
         value,
         weights,

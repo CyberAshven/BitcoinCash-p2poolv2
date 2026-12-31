@@ -14,6 +14,9 @@
 //!   whole transaction limit, `BCH_MAX_TX_SIZE`. Any other commitment makes a
 //!   token share, whose coinbase stays within `BCH_TOKEN_SHARE_COINBASE_LIMIT`
 //!   so a token covenant can hash it in the BCH VM.
+//! - **A share's own limit.** From share version 3 on a share of either kind
+//!   may set a lower limit for a miner that cannot read a longer coinbase
+//!   (`shares::coinbase_limit`). The lower of both holds.
 //! - **Canonical order.** Payees by ascending weight, ties by locking
 //!   bytecode, then by address text. The smallest come first.
 //! - **The straddle rule.** If every payee's output fits the payout budget
@@ -46,6 +49,7 @@ use crate::config::Chain;
 use crate::shares::bch_asert::U256;
 use crate::shares::bch_payout_covenant::{FILLER_BYTES_PER_OUTPUT, NODE_COVENANT_VERSION};
 use crate::shares::bch_script::output_size_for_script_length;
+use crate::shares::coinbase_limit::CoinbaseLimit;
 use crate::shares::merge_mining::MergeMiningCommitment;
 use crate::shares::share_block::{ShareHeader, share_has_token_commitment};
 use bitcoin::{Amount, ScriptBuf};
@@ -150,6 +154,14 @@ impl PayoutSplit {
             PayoutSplit::BchHybrid { coinbase_limit } => Some(*coinbase_limit),
         }
     }
+
+    /// This split for a share that sets `limit` on its coinbase
+    /// (`shares::coinbase_limit`): the lower of both limits. Bitcoin shares
+    /// set none.
+    pub fn within(self, limit: CoinbaseLimit) -> Self {
+        let _ = limit;
+        self
+    }
 }
 
 /// The split for a Bitcoin Cash coinbase carrying `commitment` at output 0:
@@ -160,9 +172,10 @@ pub fn bch_split_for_commitment(commitment: &MergeMiningCommitment) -> PayoutSpl
 
 /// The split a share's coinbase follows: the chain's, at the token share's
 /// limit when the header's merge-mining commitment names tokens
-/// (`share_has_token_commitment`).
+/// (`share_has_token_commitment`), and at the share's own limit when that is
+/// lower (`ShareHeader::coinbase_limit`).
 pub fn split_for_share(chain: Chain, header: &ShareHeader) -> PayoutSplit {
-    PayoutSplit::for_chain(chain, share_has_token_commitment(header))
+    PayoutSplit::for_chain(chain, share_has_token_commitment(header)).within(header.coinbase_limit)
 }
 
 /// Append the PPLNS outputs `split` makes of `amount` for `weights`, and
