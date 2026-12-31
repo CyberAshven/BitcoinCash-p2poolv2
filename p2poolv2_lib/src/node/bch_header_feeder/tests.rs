@@ -1099,7 +1099,7 @@ async fn the_first_sync_gives_up_on_a_slow_or_absent_bchn() {
 #[tokio::test]
 async fn an_empty_store_on_one_minute_blocks_learns_until_the_span_is_covered() {
     for (first_time, tip_ticks, learned, interval) in [
-        (1_810_400_000, 999_999_960, 3, 60),
+        (1_810_400_000, 1_140, 3, 60),
         (1_700_000_000, 11_400, 1, 600),
     ] {
         let chain = chain_dated_from(20, 0, first_time);
@@ -1629,6 +1629,65 @@ async fn a_first_walks_starting_ticks_must_give_the_chains_nbits() {
     }
 }
 
+/// A node that reports the fewest ticks a block at the tip's height can have.
+/// They are below the ASERT anchor's, where no nBits judge them, and counted
+/// down they would fall below zero, which the store cannot read back. The
+/// walk does not take them and counts from the pins.
+#[tokio::test]
+async fn a_first_walk_refuses_reported_ticks_below_the_anchors() {
+    let first_height = 1_005_339;
+    let chain = one_minute_mainnet_chain(30, first_height);
+    let served: Vec<(u32, Header)> = (first_height..).zip(chain.iter().copied()).collect();
+    let (tip_height, tip) = *served.last().unwrap();
+    let server = bchn_reporting(&served, Some(i64::from(tip_height))).await;
+    let held = Arc::new(Mutex::new(Held::default()));
+    let mut feeder = feeder(&server, &held);
+    feeder.tick_schedule = TickSchedule::for_network(BitcoinCashNetwork::Mainnet)
+        .with_switch(crate::shares::bch_asert::IntervalSwitch {
+            height: TEST_SWITCH,
+            interval: 60,
+        })
+        .unwrap();
+    feeder.rules = Some(BchHeaderRules::for_network(BitcoinCashNetwork::Mainnet));
+    feeder.initial_header_ticks = 15 * 60;
+
+    let learned = feeder.learn_from(tip.block_hash()).await;
+
+    assert_eq!(learned, Ok(15));
+    assert_eq!(
+        held.lock().unwrap().headers[&tip.block_hash()].ticks,
+        ticks_after_test_switch(tip_height)
+    );
+}
+
+/// A new block on a known parent takes its ticks from the parent. Impossible
+/// ones from the node are logged and do not keep the block from being known,
+/// or its work would be withdrawn.
+#[tokio::test]
+async fn a_new_block_with_impossible_reported_ticks_is_learned() {
+    let (log, _capture) = TestLog::capture();
+    let [parent, tip, _] = mainnet_chain();
+    let server = bchn_reporting(&[(661_648, tip)], Some(i64::MAX)).await;
+    let held = Arc::new(Mutex::new(Held::default()));
+    held.lock()
+        .unwrap()
+        .headers
+        .insert(parent.block_hash(), known(661_647, parent));
+
+    let learned = feeder(&server, &held).learn_from(tip.block_hash()).await;
+
+    assert_eq!(learned, Ok(1));
+    assert_eq!(
+        held.lock().unwrap().headers[&tip.block_hash()],
+        known(661_648, tip)
+    );
+    let logged = log.text();
+    assert!(
+        logged.contains("ERROR") && logged.contains("ticks 9223372036854775807"),
+        "{logged}"
+    );
+}
+
 /// Blocks 600 seconds apart from 12,000 seconds before mainnet's activation
 /// time: block 25 is the first whose median time past (block 20's time)
 /// reaches it, so its next block is one minute.
@@ -1724,7 +1783,7 @@ async fn a_walk_reaching_a_known_header_keeps_the_values_worked_up_from_it() {
     let (log, _capture) = TestLog::capture();
     let chain = chain_from_first_block(40, 0);
     let served = at_heights(&chain);
-    let server = bchn_reporting(&served, Some(39 * 600 + 540)).await;
+    let server = bchn_reporting(&served, Some(39 * 600 - 540)).await;
     let held = Arc::new(Mutex::new(Held::default()));
     for (height, header) in chain.iter().enumerate().take(10) {
         held.lock()

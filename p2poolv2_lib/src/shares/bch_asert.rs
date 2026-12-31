@@ -561,18 +561,23 @@ impl BchAsert {
         }
     }
 
+    /// The anchor block's ticks: every anchor is a ten-minute block, and so
+    /// is every block below it.
+    pub fn anchor_ticks(&self) -> i64 {
+        i64::from(self.anchor_height) * BCH_BLOCK_SPACING
+    }
+
     /// The target ASERT requires of a block on a parent with tick info
     /// `parent`, dated `parent_time`, as `GetNextASERTWorkRequired` computes
     /// it (before a test network's minimum-difficulty rule). `None` below the
     /// anchor, where ASERT does not govern.
     ///
-    /// The tick difference is the parent's ticks less the anchor's, `600 *
-    /// anchor_height` (every anchor is a ten-minute block), and the new
-    /// block's interval is the parent's next interval: after a switch to
-    /// one-minute blocks the target is ten times easier, for a block ten
-    /// times as frequent.
+    /// The tick difference is the parent's ticks less the anchor's
+    /// ([`Self::anchor_ticks`]), and the new block's interval is the parent's
+    /// next interval: after a switch to one-minute blocks the target is ten
+    /// times easier, for a block ten times as frequent.
     pub fn next_target(&self, parent: TickInfo, parent_time: u32) -> Option<U256> {
-        let tick_delta = parent.ticks - i64::from(self.anchor_height) * BCH_BLOCK_SPACING;
+        let tick_delta = parent.ticks - self.anchor_ticks();
         if tick_delta < 0 {
             return None;
         }

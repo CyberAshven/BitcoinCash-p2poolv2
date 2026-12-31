@@ -8,7 +8,7 @@
 use crate::out_of_band::rules::Coin;
 use async_trait::async_trait;
 use bitcoin::{Block, BlockHash, OutPoint, ScriptBuf, Transaction, Txid};
-use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError};
+use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError, possible_block_ticks};
 use std::future::Future;
 use std::str::FromStr;
 use std::time::Duration;
@@ -211,7 +211,8 @@ pub fn coin_from_gettxout(answer: &serde_json::Value) -> Result<Option<Coin>, St
 /// The block `getblock` (verbosity 1) or, without `txids`, `getblockheader`
 /// (verbose) gave for `hash`: its txids, the previous block, its height,
 /// whether it is on the active chain (a block off it has `confirmations`
-/// -1), and its ticks and median time past where the node gives them.
+/// -1), and its ticks and median time past where the node gives them. Ticks
+/// no block at that height has count as not given ([`possible_block_ticks`]).
 pub fn chain_block_from_answer(
     hash: BlockHash,
     answer: &serde_json::Value,
@@ -257,7 +258,7 @@ pub fn chain_block_from_answer(
             .map(Some)
             .ok_or_else(|| format!("block {hash} gave a bad {field}: {value}")),
     };
-    let ticks = optional("ticks")?;
+    let ticks = optional("ticks")?.and_then(|ticks| possible_block_ticks(hash, height, ticks));
     let median_time_past = optional("mediantime")?;
     Ok(ChainBlock {
         txids,
