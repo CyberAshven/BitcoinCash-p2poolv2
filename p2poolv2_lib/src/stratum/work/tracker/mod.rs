@@ -460,18 +460,20 @@ impl JobTracker {
             .unwrap_or_default()
             .as_secs();
 
-        let before_count = self.job_details.len();
-
+        // Counted here and not from the length of the map: other jobs arrive
+        // while the old ones go.
+        let mut removed = 0;
         self.job_details.retain(|job_id, details| {
             let keep = current_time.saturating_sub(details.generation_timestamp) < max_age_secs;
             if !keep {
                 // Also remove shares for this job
                 self.job_shares.remove(job_id);
+                removed += 1;
             }
             keep
         });
 
-        before_count - self.job_details.len()
+        removed
     }
 
     /// Forget every job whose template holds one of `txids`, and return how
@@ -489,7 +491,8 @@ impl JobTracker {
         // Every miner's job on a template shares it, so each is read once.
         let mut templates: HashMap<*const BlockTemplate, (Arc<BlockTemplate>, bool)> =
             HashMap::new();
-        let before_count = self.job_details.len();
+        // Counted here and not from the length of the map, as above.
+        let mut forgotten = 0;
         self.job_details.retain(|job_id, details| {
             let template = &details.blocktemplate;
             let (_, holds_one) = templates.entry(Arc::as_ptr(template)).or_insert_with(|| {
@@ -499,10 +502,11 @@ impl JobTracker {
             });
             if *holds_one {
                 self.job_shares.remove(job_id);
+                forgotten += 1;
             }
             !*holds_one
         });
-        before_count - self.job_details.len()
+        forgotten
     }
 
     /// Add a share to shares tracker for duplicate detection.
@@ -888,6 +892,79 @@ mod tests {
         // Verify job was removed
         let result = tracker.get_job(job_id);
         assert!(result.is_none());
+    }
+
+    /// Jobs arrive on other connections while the old ones go. Each job that
+    /// goes counts once, whatever arrives meanwhile.
+    #[test]
+    fn jobs_that_arrive_during_a_cleanup_do_not_change_its_count() {
+        let template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../../p2poolv2_tests/test_data/gbt/signet/gbt-no-transactions.json"
+        ))
+        .unwrap();
+        let template = Arc::new(template);
+        let tracker = JobTracker::new();
+        let mut removed = 0;
+        std::thread::scope(|scope| {
+            let arrivals = scope.spawn(|| {
+                for job_id in 0..5_000 {
+                    tracker.insert_job(
+                        Arc::clone(&template),
+                        String::new(),
+                        String::new(),
+                        None,
+                        TEST_COINBASE_NSECS,
+                        vec![],
+                        JobId(job_id),
+                    );
+                }
+            });
+            while !arrivals.is_finished() {
+                removed += tracker.cleanup_old_jobs(0);
+            }
+        });
+        removed += tracker.cleanup_old_jobs(0);
+
+        assert_eq!(removed, 5_000);
+        assert_eq!(tracker.job_count(), 0);
+        assert_eq!(tracker.cleanup_old_jobs(0), 0);
+    }
+
+    #[test]
+    fn jobs_that_arrive_while_others_are_forgotten_do_not_change_the_count() {
+        let held = crate::test_utils::bch_template_transaction(1);
+        let mut template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../../p2poolv2_tests/test_data/gbt/signet/gbt-no-transactions.json"
+        ))
+        .unwrap();
+        template.transactions.push(held.clone());
+        let template = Arc::new(template);
+        let txids: [bitcoin::Txid; 1] = [held.txid.parse().unwrap()];
+        let tracker = JobTracker::new();
+        let mut forgotten = 0;
+        std::thread::scope(|scope| {
+            let arrivals = scope.spawn(|| {
+                for job_id in 0..5_000 {
+                    tracker.insert_job(
+                        Arc::clone(&template),
+                        String::new(),
+                        String::new(),
+                        None,
+                        TEST_COINBASE_NSECS,
+                        vec![],
+                        JobId(job_id),
+                    );
+                }
+            });
+            while !arrivals.is_finished() {
+                forgotten += tracker.forget_jobs_holding(&txids);
+            }
+        });
+        forgotten += tracker.forget_jobs_holding(&txids);
+
+        assert_eq!(forgotten, 5_000);
+        assert_eq!(tracker.job_count(), 0);
+        assert_eq!(tracker.forget_jobs_holding(&txids), 0);
     }
 
     #[test]

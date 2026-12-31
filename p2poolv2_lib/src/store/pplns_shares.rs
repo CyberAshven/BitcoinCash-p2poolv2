@@ -53,12 +53,14 @@ impl Store {
         let pplns_share_cf = self.db.cf_handle(&ColumnFamily::Share).unwrap();
 
         // Convert end_time to microseconds, default to current time if not specified
-        let effective_end_time = end_time.map(|t| t * 1_000_000).unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_micros() as u64
-        });
+        let effective_end_time = end_time
+            .map(|t| t.saturating_mul(1_000_000))
+            .unwrap_or_else(|| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_micros() as u64
+            });
 
         let mut read_opts = rocksdb::ReadOptions::default();
         // Avoid polluting the block cache with scan data -- this range scan
@@ -67,7 +69,7 @@ impl Store {
 
         // Set lower bound for start_time if specified (exclusive lower bound)
         if let Some(start) = start_time {
-            let start_micros = start * 1_000_000;
+            let start_micros = start.saturating_mul(1_000_000);
             // Create boundary key with minimum user_id and seq for lower bound
             let start_key = SimplePplnsShare::make_key(start_micros, 0, 0);
             read_opts.set_iterate_lower_bound(start_key);

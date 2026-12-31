@@ -142,3 +142,43 @@ fn test_get_pplns_shares_filtered_with_time_range() {
     assert_eq!(result.len(), 1);
     assert_eq!(result[0].n_time, 2000);
 }
+
+/// The last second whose microseconds fit in a `u64`.
+const LAST_SECOND_IN_MICROS: u64 = u64::MAX / 1_000_000;
+
+fn store_with_one_share() -> (Store, tempfile::TempDir) {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let user_id = store.add_user("addr1".to_string()).unwrap();
+    store
+        .add_pplns_share(SimplePplnsShare::new(
+            user_id,
+            100,
+            "addr1".to_string(),
+            "worker1".to_string(),
+            1000,
+            "job".to_string(),
+            "extra".to_string(),
+            "nonce".to_string(),
+        ))
+        .unwrap();
+    (store, temp_dir)
+}
+
+#[test]
+fn test_get_pplns_shares_filtered_takes_an_end_past_the_last_second() {
+    let (store, _temp_dir) = store_with_one_share();
+    let at_the_last = store.get_pplns_shares_filtered(None, None, Some(LAST_SECOND_IN_MICROS));
+    let past_the_last =
+        store.get_pplns_shares_filtered(None, None, Some(LAST_SECOND_IN_MICROS + 1));
+    assert_eq!(at_the_last.len(), 1);
+    assert_eq!(past_the_last.len(), 1);
+}
+
+#[test]
+fn test_get_pplns_shares_filtered_takes_a_start_past_the_last_second() {
+    let (store, _temp_dir) = store_with_one_share();
+    let past_the_last =
+        store.get_pplns_shares_filtered(None, Some(LAST_SECOND_IN_MICROS + 1), Some(u64::MAX));
+    assert!(past_the_last.is_empty());
+}

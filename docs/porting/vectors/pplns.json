@@ -582,5 +582,35 @@
         "value": 194040
       }
     ]
+  },
+  "block_difficulty": {
+    "description": "The difficulty of a paying block from its bits (section 3.2), class main, as a decimal string.",
+    "rows": [
+      {
+        "note": "The limit itself",
+        "bits_compact_hex": "1d00ffff",
+        "difficulty": "1"
+      },
+      {
+        "note": "The paying block of bch_window_end_to_end",
+        "bits_compact_hex": "1c199980",
+        "difficulty": "10"
+      },
+      {
+        "note": "Target 2^96, the smallest power of two whose difficulty fits 128 bits",
+        "bits_compact_hex": "0d010000",
+        "difficulty": "340277174624079928635746076935438991360"
+      },
+      {
+        "note": "Target 1: past 2^128, so saturated",
+        "bits_compact_hex": "01010000",
+        "difficulty": "340282366920938463463374607431768211455"
+      },
+      {
+        "note": "Target 0: the same as target 1",
+        "bits_compact_hex": "00000000",
+        "difficulty": "340282366920938463463374607431768211455"
+      }
+    ]
   }
 }

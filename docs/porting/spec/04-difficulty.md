@@ -722,7 +722,7 @@ BCHN remains the authority on block validity.
 | Integer width | u512 product | u256 (BCHN `arith_uint256`) |
 | Overflow on left shift | returns the share ceiling | returns the proof-of-work limit `2^224 - 1` |
 | Clamp | ceiling `0x1c384bd7` | proof-of-work limit (`bch_pow_limit`, line 450; `BCH_POW_LIMIT_BITS = 0x1d00ffff`, line 455) |
-| Out-of-range input | none refused | refuses `|span| >= 2^47`, a zero reference or one above the limit, a negative tick delta, and intervals that do not divide 600 (`calculate_asert`, line 722) |
+| Out-of-range input | none refused | refuses a span from `2^47` on or below `600 - 2^47`, a zero reference or one above the limit, a negative tick delta, and intervals that do not divide 600 (`calculate_asert`, line 722) |
 | Compact decode | rust-bitcoin `from_compact` (1.2) | BCHN `SetCompact`, refusing negative, overflowing or zero values (`set_compact`, line 798) |
 | Compact encode | `to_compact_lossy` | BCHN `GetCompact` (`get_compact`, line 819), the same algorithm |
 | Result | exact `u32` equality required | a band around the computed value |

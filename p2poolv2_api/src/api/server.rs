@@ -903,6 +903,15 @@ async fn unblock_ip(
     Ok(Json(serde_json::json!({"unblocked": body.ip})))
 }
 
+/// The Unix seconds of the RFC 3339 `time` given for the query parameter
+/// `name`. A time before 1970 is refused: it has no unsigned seconds.
+fn query_seconds(name: &str, time: &str) -> Result<u64, ApiError> {
+    let time = OffsetDateTime::parse(time, &Rfc3339)
+        .map_err(|_| ApiError::BadRequest(format!("Invalid {name} format, expected RFC 3339")))?;
+    u64::try_from(time.unix_timestamp())
+        .map_err(|_| ApiError::BadRequest(format!("{name} must not be before 1970")))
+}
+
 /// Returns PPLNS shares with optional time filtering and limit.
 ///
 /// Reads the store on a blocking thread and answers 503 when the API
@@ -922,26 +931,12 @@ async fn pplns_shares(
 
     // Convert ISO 8601 strings to Unix timestamps
     let start_time = match query.start_time.as_ref() {
-        Some(s) => match OffsetDateTime::parse(s, &Rfc3339) {
-            Ok(dt) => dt.unix_timestamp() as u64,
-            Err(_) => {
-                return Err(ApiError::BadRequest(
-                    "Invalid start_time format, expected RFC 3339".into(),
-                ));
-            }
-        },
+        Some(time) => query_seconds("start_time", time)?,
         None => 0,
     };
 
     let end_time = match query.end_time.as_ref() {
-        Some(s) => match OffsetDateTime::parse(s, &Rfc3339) {
-            Ok(dt) => dt.unix_timestamp() as u64,
-            Err(_) => {
-                return Err(ApiError::BadRequest(
-                    "Invalid end_time format, expected RFC 3339".into(),
-                ));
-            }
-        },
+        Some(time) => query_seconds("end_time", time)?,
         None => {
             // Default to current time
             let now = OffsetDateTime::now_utc();
