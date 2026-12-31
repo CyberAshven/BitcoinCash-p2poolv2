@@ -27,8 +27,9 @@ pub const ACCEPT_ERROR_DELAY: Duration = Duration::from_millis(100);
 /// there. Any outgoing connection of the computer can hold a port of the range
 /// from which the system gives them out, and the API (46884) and the Electrum
 /// server (50001) have their default ports in it. Linux keeps the port for
-/// another 60 seconds when that connection ends.
-const TAKEN_PORT_WAIT: Duration = Duration::from_secs(65);
+/// another 60 seconds when that connection ends, and for up to 5 more because
+/// its timers go off in steps of that size (64 measured).
+const TAKEN_PORT_WAIT: Duration = Duration::from_secs(70);
 
 /// The pause between two attempts to bind such a port.
 const TAKEN_PORT_RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -218,9 +219,9 @@ async fn bind_when_free(
                         return Err(error);
                     }
                     warn!(
-                        "{server_name}: {address} is in use, but nobody listens there. An \
-                         outgoing connection probably has this port. Trying again for up to {} \
-                         seconds",
+                        "{server_name}: {address} is in use, but no server answers there. An \
+                         outgoing connection, or a server on another address, probably has this \
+                         port. Trying again for up to {} seconds",
                         TAKEN_PORT_WAIT.as_secs()
                     );
                     is_waiting = true;
@@ -234,8 +235,9 @@ async fn bind_when_free(
 
 /// Whether a server takes connections on `address`. No answer in time counts
 /// as one. The unspecified address stands for every address of the computer,
-/// so loopback is asked for it, and for that of IPv6 the loopback of IPv4 too,
-/// because such a listener serves both.
+/// but only loopback is asked for it, and for that of IPv6 the loopback of
+/// IPv4 too, because such a listener serves both. A server on one other
+/// address is not found, and is waited for like a connection.
 async fn somebody_listens(address: SocketAddr) -> bool {
     let port = address.port();
     let asked = match address.ip() {
@@ -374,6 +376,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    #[cfg(target_os = "linux")]
     async fn test_bind_addresses_gives_up_on_a_port_that_stays_taken() {
         let (address, _outgoing, _accepted) = outgoing_connection().await;
         let started = Instant::now();

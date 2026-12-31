@@ -126,7 +126,8 @@ miner of a large pool finds weak shares at once, as on a new share chain.
 
 Linux gives outgoing connections the ports 32768 to 60999, so one of them can
 hold port 46884, or 50001 of the Electrum server, when the node starts. The
-node then waits for the port, up to 65 seconds. The setting
+node then waits up to 70 seconds for port 46884 and ends if it is still taken;
+the Electrum server goes on trying. The setting
 `net.ipv4.ip_local_reserved_ports=46884,50001` (`sysctl`, or `sysctls` of a
 container) keeps outgoing connections off both.
 
