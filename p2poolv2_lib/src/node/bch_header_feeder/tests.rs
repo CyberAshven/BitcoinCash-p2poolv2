@@ -1092,7 +1092,7 @@ async fn the_first_sync_gives_up_on_a_slow_or_absent_bchn() {
 #[tokio::test]
 async fn an_empty_store_on_one_minute_blocks_learns_until_the_span_is_covered() {
     for (first_time, tip_ticks, learned, interval) in [
-        (1_810_400_000, 999_999_960, 3, 60),
+        (1_810_400_000, 1_140, 3, 60),
         (1_700_000_000, 11_400, 1, 600),
     ] {
         let chain = chain_dated_from(20, 0, first_time);
@@ -1606,7 +1606,7 @@ async fn a_walk_reaching_a_known_header_keeps_the_values_worked_up_from_it() {
     let (log, _capture) = TestLog::capture();
     let chain = chain_from_first_block(40, 0);
     let served = at_heights(&chain);
-    let server = bchn_reporting(&served, Some(39 * 600 + 540)).await;
+    let server = bchn_reporting(&served, Some(39 * 600 - 540)).await;
     let held = Arc::new(Mutex::new(Held::default()));
     for (height, header) in chain.iter().enumerate().take(10) {
         held.lock()
