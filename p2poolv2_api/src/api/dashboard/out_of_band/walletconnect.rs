@@ -543,7 +543,7 @@ impl RelayClient {
                                     message: message.to_string(),
                                 });
                             }
-                            if let Some(id) = id {
+                            if let Some(id) = value.get("id") {
                                 let _ = frames_tx.send(json!({
                                     "id": id,
                                     "jsonrpc": "2.0",
@@ -2091,6 +2091,35 @@ mod tests {
             .expect("the answer that comes after them is read");
         relay.abort();
         assert_eq!(client.incoming.len(), UNREAD_MESSAGES);
+    }
+
+    /// JSON-RPC wants the very value back, and the relay sends a number.
+    #[tokio::test]
+    async fn the_relay_gets_a_receipt_with_the_id_of_its_message() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let message = json!({
+                "id": 1_798_740_000_000_000_001_u64,
+                "jsonrpc": "2.0",
+                "method": "irn_subscription",
+                "params": {"id": "sub", "data": {"topic": "topic", "message": "message"}},
+            });
+            ws.send(WsMessage::Text(message.to_string().into()))
+                .await
+                .unwrap();
+            let receipt = ws.next().await.unwrap().unwrap();
+            serde_json::from_str::<Value>(receipt.to_text().unwrap()).unwrap()
+        });
+        let _client = RelayClient::connect(&relay_config(addr).relay())
+            .await
+            .unwrap();
+        assert_eq!(
+            relay.await.unwrap(),
+            json!({"id": 1_798_740_000_000_000_001_u64, "jsonrpc": "2.0", "result": true})
+        );
     }
 
     /// This node keeps no visitor's session, so the wallet need not either.

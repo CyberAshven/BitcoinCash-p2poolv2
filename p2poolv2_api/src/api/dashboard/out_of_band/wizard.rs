@@ -344,7 +344,7 @@ async fn counted_status(out_of_band: &OutOfBand) -> Result<NotesStatus, String> 
         .ok_or_else(|| "The out-of-band service has stopped.".to_string())?;
     if !status.work_counted {
         return Err(
-            "This node is still counting the shares of the last week. Try again in a few minutes."
+            "This node is still counting the shares of the last week. That takes a few minutes after its start, and longer in a pool that finds few shares."
                 .to_string(),
         );
     }
@@ -433,7 +433,9 @@ pub(super) async fn prepare_login(
     out_of_band: &OutOfBand,
     network: BitcoinCashNetwork,
 ) -> Result<Errand, String> {
-    counted_status(out_of_band).await?;
+    counted_status(out_of_band)
+        .await
+        .map_err(|reason| format!("{reason} You can type the two addresses in instead."))?;
     Ok(Errand::Login(network))
 }
 
