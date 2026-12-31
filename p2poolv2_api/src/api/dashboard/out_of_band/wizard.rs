@@ -45,7 +45,7 @@ use p2poolv2_lib::address::bch_share::BchShareAddress;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::node::relay_socket::RelaySocket;
 use p2poolv2_lib::out_of_band::note::{Claim, KeyHash, Purpose, SignedClaim};
-use p2poolv2_lib::out_of_band::notes::{Announce, NotesHandle, Submitted};
+use p2poolv2_lib::out_of_band::notes::{Announce, NotesHandle, NotesStatus, Submitted};
 use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::service::Refused;
 use p2poolv2_lib::out_of_band::voucher::{self, Voucher};
@@ -295,6 +295,21 @@ impl Sessions {
         self.jobs.get(token).await
     }
 
+    /// Keep a wallet that an operator signed a ticket with.
+    #[cfg(test)]
+    pub(crate) async fn keep_for_test(&self) {
+        let pairing = Pairing {
+            credentials: Credentials::random(),
+            wallet: Some(Wallet {
+                key: Keys::generate().public_key(),
+                name: "The operator's wallet".to_string(),
+                paths: Vec::new(),
+                read_to: unix_now(),
+            }),
+        };
+        assert!(self.keep(&pairing).await);
+    }
+
     #[cfg(test)]
     pub(crate) async fn insert_for_test(
         &self,
@@ -319,6 +334,23 @@ pub(crate) async fn start_operator(
     spawn_session(out_of_band, token(), errand, FORM, true).await
 }
 
+/// What the node knows of the pool, once it has counted the shares of the
+/// last week. Before that, nobody seems to own any.
+async fn counted_status(out_of_band: &OutOfBand) -> Result<NotesStatus, String> {
+    let status = out_of_band
+        .notes
+        .status()
+        .await
+        .ok_or_else(|| "The out-of-band service has stopped.".to_string())?;
+    if !status.work_counted {
+        return Err(
+            "This node is still counting the shares of the last week. Try again in a few minutes."
+                .to_string(),
+        );
+    }
+    Ok(status)
+}
+
 /// What a connector needs to ask the wallet to sign an operator's ticket.
 pub(super) async fn prepare_operator(
     out_of_band: &OutOfBand,
@@ -332,17 +364,7 @@ pub(super) async fn prepare_operator(
         _ => return Err("Choose Fast or Private to sign with a wallet.".to_string()),
     };
     let payload = parse_payload(transactions)?;
-    let status = out_of_band
-        .notes
-        .status()
-        .await
-        .ok_or_else(|| "The out-of-band service has stopped.".to_string())?;
-    if !status.work_counted {
-        return Err(
-            "This node is still counting the shares of the last week. Try again in a few minutes."
-                .to_string(),
-        );
-    }
+    let status = counted_status(out_of_band).await?;
     if status.next_height == 0 {
         return Err("This node has no template yet, so it cannot show a line to sign.".to_string());
     }
@@ -400,7 +422,19 @@ pub(crate) async fn start_login(
     out_of_band: &OutOfBand,
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
-    spawn_session(out_of_band, token(), Errand::Login(network), HELP, false).await
+    let errand = prepare_login(out_of_band, network).await?;
+    spawn_session(out_of_band, token(), errand, HELP, false).await
+}
+
+/// What a connector needs to read the addresses of a miner's login. A node
+/// that has not counted the shares would name a new owner for a miner who has
+/// some.
+pub(super) async fn prepare_login(
+    out_of_band: &OutOfBand,
+    network: BitcoinCashNetwork,
+) -> Result<Errand, String> {
+    counted_status(out_of_band).await?;
+    Ok(Errand::Login(network))
 }
 
 /// Start a visitor's session for a line of its own, for tests of the session
@@ -428,17 +462,7 @@ pub(super) async fn prepare_visitor(
     network: BitcoinCashNetwork,
 ) -> Result<(String, Finish), String> {
     let payload = parse_payload(transactions)?;
-    let status = out_of_band
-        .notes
-        .status()
-        .await
-        .ok_or_else(|| "The out-of-band service has stopped.".to_string())?;
-    if !status.work_counted {
-        return Err(
-            "This node is still counting the shares of the last week. Try again in a few minutes."
-                .to_string(),
-        );
-    }
+    let status = counted_status(out_of_band).await?;
     if status.next_height == 0 {
         return Err("This node has no template yet, so it cannot show a line to sign.".to_string());
     }

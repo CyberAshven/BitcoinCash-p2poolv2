@@ -13,7 +13,7 @@
 //! ([`login`]) it asks for the addresses alone.
 //!
 //! No browser script or browser SDK is involved. The relay connection is
-//! opened only while a ticket waits for a signature, and the wallet can
+//! opened only while a ticket or a login waits for the wallet, which can
 //! answer from its relay inbox when the user opens it.
 
 use super::connector::{
@@ -143,6 +143,23 @@ impl Sessions {
         self.paired.lock().await.take_if(|kept| kept.is(session));
     }
 
+    /// Keep a wallet that an operator signed a ticket with.
+    #[cfg(test)]
+    pub(crate) async fn keep_for_test(&self) {
+        let sym_key = random_bytes::<32>();
+        let session = SavedSession {
+            topic: hex::encode(sym_key),
+            sym_key,
+            wallet_name: "The operator's wallet".to_string(),
+            methods: vec![
+                "bch_getAddresses".to_string(),
+                "bch_signMessage".to_string(),
+            ],
+            expiry: unix_now() + SESSION_TTL,
+        };
+        assert!(self.keep(&session).await);
+    }
+
     #[cfg(test)]
     pub(crate) async fn insert_for_test(
         &self,
@@ -227,7 +244,8 @@ pub(crate) async fn start_login(
     out_of_band: &OutOfBand,
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
-    spawn_session(out_of_band, token(), Errand::Login(network), HELP, false).await
+    let errand = wizard::prepare_login(out_of_band, network).await?;
+    spawn_session(out_of_band, token(), errand, HELP, false).await
 }
 
 /// Start a visitor's session for a line of its own, for tests of the session

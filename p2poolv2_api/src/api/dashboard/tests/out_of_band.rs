@@ -28,9 +28,11 @@ use p2poolv2_lib::out_of_band::service::{
     Tip,
 };
 use p2poolv2_lib::out_of_band::voucher;
+use p2poolv2_lib::out_of_band::work::WORK_DEPTH;
 use p2poolv2_lib::shares::bch_trade::TradeKey;
 use p2poolv2_lib::store::found_block::FoundBlock;
 use p2poolv2_lib::store::mined_payload::MinedPayload;
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 /// The login of the nodes below.
@@ -69,13 +71,49 @@ pub(super) async fn build_state_with_offer(
     auth: Option<(&str, &str)>,
     offer: Offer,
     key: Option<TradeKey>,
-) -> (
+) -> StateWithNews {
+    let node = build_state(auth, Some(BchShareNetwork::Chipnet)).await;
+    start_service(node, offer, key)
+}
+
+/// [`build_state_with_offer`] once the node has counted the shares of the last
+/// week. The relays of the miners' wallets do not answer it, as long as the
+/// returned listener lives.
+pub(super) async fn build_counted_state(
+    auth: Option<(&str, &str)>,
+    offer: Offer,
+    key: Option<TradeKey>,
+) -> (StateWithNews, TcpListener) {
+    let node = build_state(auth, Some(BchShareNetwork::Chipnet)).await;
+    let now = unix_now() as u32;
+    seed_confirmed_test_chain(&node.0.chain_store_handle, WORK_DEPTH + 1, now, 10).await;
+    let mut node = start_service(node, offer, key);
+    let silent_proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let service = &mut Arc::get_mut(&mut node.0).unwrap().out_of_band;
+    let service = service.as_mut().unwrap();
+    service.wallet_relay_proxy = Some(silent_proxy.local_addr().unwrap().to_string());
+    while !service.notes.status().await.unwrap().work_counted {
+        tokio::task::yield_now().await;
+    }
+    (node, silent_proxy)
+}
+
+/// A node, what its service is asked for, what the service tells its news to,
+/// and the node's folders.
+type StateWithNews = (
     Arc<AppState>,
     mpsc::UnboundedReceiver<OutOfBandCmd>,
     News,
     [tempfile::TempDir; 2],
-) {
-    let (mut state, store, metrics) = build_state(auth, Some(BchShareNetwork::Chipnet)).await;
+);
+
+/// Start the service of [`build_state_with_offer`] on a node from
+/// [`build_state`].
+fn start_service(
+    (mut state, store, metrics): (Arc<AppState>, tempfile::TempDir, tempfile::TempDir),
+    offer: Offer,
+    key: Option<TradeKey>,
+) -> StateWithNews {
     let (service, mut commands) = OutOfBandHandle::new();
     let settings = NotesSettings {
         genesis: genesis_for_tests().block_hash(),

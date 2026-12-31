@@ -108,6 +108,14 @@ with out-of-band transactions, and a form that sends one (`docs/out-of-band/`).
 - **What became of it:** either page with `?id=<the id it gave>` says so without
   another check, for about 990 blocks.
 
+`/dashboard/help` has a form that makes a miner's login from two addresses. Its
+buttons post to `/dashboard/help/connect/wizard` and
+`/dashboard/help/connect/walletconnect`, which read the addresses from the
+miner's wallet ([Connecting a miner](../docs/connecting-a-miner.md#the-two-addresses)).
+Whoever reads the dashboard may press them, but no other website may send them:
+that gets a 403. A 400 says why no wallet can be connected: the out-of-band
+service is off, or the node has not counted the shares of the last week yet.
+
 ### GET /health
 
 Returns `"OK"`. Useful for liveness checks.

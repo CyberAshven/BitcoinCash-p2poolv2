@@ -6,7 +6,8 @@
 //! HTTP.
 
 use super::out_of_band::{
-    LOGIN, TRANSACTION, build_state_with_offer, credentials, post_to, routes, share_key, silence,
+    LOGIN, TRANSACTION, build_counted_state, build_state_with_offer, credentials, post_to, routes,
+    share_key, silence,
 };
 use super::*;
 use crate::api::dashboard::out_of_band::connector::JobStatus;
@@ -245,6 +246,40 @@ async fn visitor_wallet_connector_sessions_are_created_and_fail_without_a_relay(
         matches!(&failed, JobStatus::Failed { reason } if reason.ends_with("this node's Tor proxy did not connect to it")),
         "{failed:?}"
     );
+}
+
+/// The operator's wallet stays connected for later tickets. A visitor gets a
+/// code to connect their own.
+#[tokio::test]
+async fn a_visitor_does_not_meet_the_operators_wallet() {
+    let ((state, _requests, news, _folders), _silent_proxy) =
+        build_counted_state(Some(LOGIN), Offer::default(), None).await;
+    news.tip.send_replace(Some(Tip {
+        next_height: NEXT,
+        reward: 312_500_000,
+        interval: Duration::from_secs(600),
+        largest_payload: 31_998_919,
+        commits: Vec::new(),
+    }));
+    let service = state.out_of_band.as_ref().unwrap();
+    while service.notes.status().await.unwrap().next_height == 0 {
+        tokio::task::yield_now().await;
+    }
+    service.wizard.keep_for_test().await;
+    service.walletconnect.keep_for_test().await;
+    service.cashconnect.keep_for_test().await;
+    let connect = async |field: &str| {
+        let (status, page, headers) = visit(&state, form(field)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{page}");
+        let connection = headers[header::LOCATION].to_str().unwrap();
+        get_with(&state, connection, public()).await.1
+    };
+    let page = connect("&wizard=1").await;
+    assert!(page.contains("wiz://"), "{page}");
+    let page = connect("&walletconnect=1").await;
+    assert!(page.contains("wc:"), "{page}");
+    let page = connect("&cashconnect=1").await;
+    assert!(page.contains("bch-cc-v1:"), "{page}");
 }
 
 #[tokio::test]

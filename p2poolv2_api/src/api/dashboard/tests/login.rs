@@ -5,12 +5,11 @@
 //! A miner's login read from a connected wallet, over HTTP: the buttons on the
 //! help page, and what the wallet's addresses become there.
 
-use super::out_of_band::{build_state_with_offer, post_to, routes};
+use super::out_of_band::{build_counted_state, build_state_with_offer, post_to, routes};
 use super::*;
 use crate::api::dashboard::out_of_band::connector::JobStatus;
 use crate::api::dashboard::out_of_band::login::HELP;
 use p2poolv2_lib::out_of_band::offer::Offer;
-use tokio::net::TcpListener;
 
 /// Press the form's button for `wallet` on the public node with this `state`,
 /// with `headers` on top of a browser's.
@@ -45,16 +44,15 @@ async fn a_node_without_the_service_asks_no_wallet() {
     assert!(page.contains("This node connects no wallets"));
 }
 
-/// Each button opens the page with the code to scan, which leads back to the
-/// form. The node counts no shares yet, and a new miner has none either.
+/// Each button opens the page with a code to scan, which leads back to the
+/// form. The wallet that the operator keeps for tickets is not asked.
 #[tokio::test]
 async fn the_buttons_connect_a_wallet() {
-    let (mut state, _requests, _news, _folders) =
-        build_state_with_offer(None, Offer::default(), None).await;
-    let silent_proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy = silent_proxy.local_addr().unwrap().to_string();
-    let service = &mut Arc::get_mut(&mut state).unwrap().out_of_band;
-    service.as_mut().unwrap().wallet_relay_proxy = Some(proxy);
+    let ((state, _requests, _news, _folders), _silent_proxy) =
+        build_counted_state(None, Offer::default(), None).await;
+    let service = state.out_of_band.as_ref().unwrap();
+    service.wizard.keep_for_test().await;
+    service.walletconnect.keep_for_test().await;
 
     let (status, _, headers) = press(&state, "wizard", &[]).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
@@ -71,6 +69,20 @@ async fn the_buttons_connect_a_wallet() {
     let (_, page, _) = get_with(&state, connection, public()).await;
     assert!(page.contains("wc:"));
     assert!(page.contains(r#"<a href="/dashboard/help">Back to Help</a>"#));
+}
+
+/// The shares of a miner who comes back would pass for nobody's, and the login
+/// would name another owner.
+#[tokio::test]
+async fn a_login_waits_until_the_shares_are_counted() {
+    let (state, _requests, _news, _folders) =
+        build_state_with_offer(None, Offer::default(), None).await;
+    let (status, page, _) = press(&state, "wizard", &[]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(page.contains("counting the shares"), "{page}");
+    let (status, page, _) = press(&state, "walletconnect", &[]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(page.contains("counting the shares"), "{page}");
 }
 
 #[tokio::test]
