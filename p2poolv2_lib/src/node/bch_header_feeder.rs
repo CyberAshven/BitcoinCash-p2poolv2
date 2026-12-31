@@ -21,7 +21,8 @@
 //! node with the CHIP, its `ticks`, `target_time` and `next_target_time`.
 //! Those only cross-check the values P2Pool works out: a disagreement is
 //! logged as an error, since P2Pool's rules are then out of date, and never
-//! followed.
+//! followed. Ticks no block at that height can have are logged too and count
+//! as not reported ([`bitcoindrpc::possible_block_ticks`]).
 //!
 //! A store with nothing to link to, such as a new one, has no parent to count
 //! from. Its walk counts ticks down from the first block's, takes each
@@ -30,10 +31,11 @@
 //! around the tip is known within seconds. It stops once the headers span
 //! [`INITIAL_HEADER_TICKS`]. The first block's ticks are the node's report,
 //! or else the network's pins', and must give the chain's own nBits: before
-//! the first chunk is stored, every walked header's nBits is checked against
-//! the ASERT target its counted parent requires, and a value that fails is
-//! never stored. Where the walk then reaches a known header after all, the
-//! values worked up from that header are the ones kept.
+//! the first chunk is stored, every walked header's ticks are checked against
+//! its height ([`BchHeaderRules::possible_ticks`]) and its nBits against the
+//! ASERT target its counted parent requires, and a value that fails is never
+//! stored. Where the walk then reaches a known header after all, the values
+//! worked up from that header are the ones kept.
 //!
 //! A walk can stop part way: an error from BCHN, a restart, or the
 //! [`BchHeaderFeeder::first_sync`] time limit. The next round finds the
@@ -235,6 +237,14 @@ impl Walk {
         for counted in &mut self.settled {
             counted.ticks += shift;
         }
+    }
+
+    /// Whether every counted header has ticks a block at its height can have.
+    fn has_possible_ticks(&self, rules: &BchHeaderRules) -> bool {
+        self.settled
+            .iter()
+            .enumerate()
+            .all(|(index, counted)| rules.possible_ticks(self.height(index), counted.ticks))
     }
 
     /// Whether every counted header whose parent is counted too has the
@@ -565,10 +575,10 @@ impl BchHeaderFeeder {
         self.store_headers(headers).await
     }
 
-    /// Check the ticks an anchored walk counts down from against the
-    /// chain's own nBits: the node's report first, else the network's pins,
-    /// and the other where the first fails. A walk whose counted headers fit
-    /// neither stores nothing.
+    /// Check the ticks an anchored walk counts down from against the walked
+    /// headers' heights and the chain's own nBits: the node's report first,
+    /// else the network's pins, and the other where the first fails. A walk
+    /// whose counted headers fit neither stores nothing.
     fn check_starting_ticks(
         &self,
         walk: &mut Walk,
@@ -586,7 +596,7 @@ impl BchHeaderFeeder {
         }
         for ticks in candidates {
             walk.reanchor(ticks);
-            if walk.meets_bits(&rules) {
+            if walk.has_possible_ticks(&rules) && walk.meets_bits(&rules) {
                 if ticks != first {
                     warn!(
                         "Block {} at height {}: the chain's nBits follow ticks {ticks}, not {first}; P2Pool counts from {ticks}",

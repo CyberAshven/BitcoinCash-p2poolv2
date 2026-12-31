@@ -56,6 +56,36 @@ fn real_mainnet_children_pass_the_exact_check() {
     }
 }
 
+/// Below the anchor, and on a network without one, a block has 1 to 600
+/// ticks for each block up to it.
+#[test]
+fn ticks_below_the_anchor_are_one_to_six_hundred_a_block() {
+    let mainnet = BchHeaderRules::for_network(BitcoinCashNetwork::Mainnet);
+    assert!(!mainnet.possible_ticks(661_646, 661_645));
+    assert!(mainnet.possible_ticks(661_646, 661_646));
+    assert!(mainnet.possible_ticks(661_646, 396_987_600));
+    assert!(!mainnet.possible_ticks(661_646, 396_987_601));
+    let regtest = BchHeaderRules::for_network(BitcoinCashNetwork::Regtest);
+    assert!(regtest.possible_ticks(0, 0));
+    assert!(!regtest.possible_ticks(0, 1));
+    assert!(!regtest.possible_ticks(1, 0));
+    assert!(regtest.possible_ticks(1, 1));
+}
+
+/// Mainnet's anchor, block 661,647, has exactly 396,988,200 ticks, and every
+/// block above it at least one more than the one before.
+#[test]
+fn ticks_from_the_anchor_on_are_no_fewer_than_the_anchors() {
+    let mainnet = BchHeaderRules::for_network(BitcoinCashNetwork::Mainnet);
+    assert!(!mainnet.possible_ticks(661_647, 396_988_199));
+    assert!(mainnet.possible_ticks(661_647, 396_988_200));
+    assert!(!mainnet.possible_ticks(661_647, 396_988_201));
+    assert!(!mainnet.possible_ticks(661_648, 396_988_200));
+    assert!(mainnet.possible_ticks(661_648, 396_988_201));
+    assert!(mainnet.possible_ticks(661_648, 396_988_800));
+    assert!(!mainnet.possible_ticks(661_648, 396_988_801));
+}
+
 /// Chipnet includes block 300,001, dated more than 20 minutes after its
 /// parent, which must carry the proof-of-work limit's nBits.
 #[test]

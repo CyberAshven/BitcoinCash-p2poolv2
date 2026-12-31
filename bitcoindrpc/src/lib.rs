@@ -391,19 +391,25 @@ pub struct GetNetworkInfo {
     pub subversion: Option<String>,
 }
 
-/// The most ticks a block can have under CHIP-2025-03: the 600 of a
-/// ten-minute block for every block up to it, at a height that fits 32 bits.
-const MAX_BLOCK_TICKS: i64 = 600 * u32::MAX as i64;
+/// The longest target interval of CHIP-2025-03, in ticks: a ten-minute
+/// block's. The shortest is 1.
+const LONGEST_TARGET_INTERVAL: i64 = 600;
 
-/// A block's `ticks` as a node reports them, refused outside 0 to
-/// [`MAX_BLOCK_TICKS`], where no chain gets: callers add to them and take
-/// them from each other, and an overflow would stop P2Pool.
-pub fn check_block_ticks(ticks: i64) -> Result<i64, String> {
-    if (0..=MAX_BLOCK_TICKS).contains(&ticks) {
-        Ok(ticks)
-    } else {
-        Err(format!("ticks {ticks} are not from 0 to {MAX_BLOCK_TICKS}"))
+/// The `ticks` a node reports for the block `hash` at `height`, or `None`,
+/// with an error in the log, when no block there can have them: each block up
+/// to it adds its target interval, 1 to 600 ticks. Callers add to ticks and
+/// take them from each other, and an overflow would stop P2Pool. A block
+/// without reported ticks is an everyday case for every caller.
+pub fn possible_block_ticks(hash: impl fmt::Display, height: u32, ticks: i64) -> Option<i64> {
+    let least = i64::from(height);
+    let most = least * LONGEST_TARGET_INTERVAL;
+    if (least..=most).contains(&ticks) {
+        return Some(ticks);
     }
+    error!(
+        "The node reports ticks {ticks} for block {hash} at height {height}, where a block has {least} to {most}. P2Pool takes them as not reported."
+    );
+    None
 }
 
 /// The fields of a verbose `getblockheader` result that are read.
@@ -442,8 +448,8 @@ pub struct BlockHeaderSummary {
     /// ABLA limit. `None` when the node reports no ABLA state for the block.
     pub next_block_size_limit: Option<u64>,
     /// CHIP-2025-03's `ticks` of the block, the sum of the target
-    /// intervals up to it, checked with [`check_block_ticks`]. `None` when
-    /// the node does not report them.
+    /// intervals up to it. `None` when the node does not report them, or
+    /// reports what no block at this height has ([`possible_block_ticks`]).
     pub ticks: Option<i64>,
     /// The block's own target interval in ticks (`target_time`).
     pub target_time: Option<i64>,
@@ -686,8 +692,8 @@ impl BitcoindRpcClient {
     /// to a block built on it, from a verbose `getblockheader`.
     ///
     /// An error means the node does not know the block, so a template
-    /// building on it is not on this node's chain, or reports a height or
-    /// ticks that no chain has.
+    /// building on it is not on this node's chain, or reports a height that
+    /// does not fit 32 bits.
     pub async fn get_block_header_summary(
         &self,
         block_hash: &str,
@@ -700,11 +706,7 @@ impl BitcoindRpcClient {
             .await?;
         let ticks = header
             .ticks
-            .map(check_block_ticks)
-            .transpose()
-            .map_err(|error| BitcoindRpcError::ParseError {
-                message: format!("block header {block_hash}: {error}"),
-            })?;
+            .and_then(|ticks| possible_block_ticks(block_hash, header.height, ticks));
         Ok(BlockHeaderSummary {
             height: header.height,
             next_block_size_limit: header.ablastate.map(|state| state.nextblocksizelimit),

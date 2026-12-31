@@ -305,11 +305,14 @@ lose about 45% of what it owed them (13.5 one-minute block rewards)
 
 The node's own BCHN reports `ticks`, `target_time` and `next_target_time`
 for its blocks. A new store's first walk counts ticks down from the tip's
-reported ticks; everywhere else the reports only cross-check P2Pool's own
-values, and a disagreement is logged as an error, never followed. The values
-live in the store (format 12) rather than being learned from BCHN while
-running, so nodes that started at different times, restarted or reorged
-cannot require different nBits of one header and split the share chain.
+reported ticks, once they fit the walked blocks' heights and nBits;
+everywhere else the reports only cross-check P2Pool's own values, and a
+disagreement is logged as an error, never followed. Reported ticks that no
+block at that height can have, outside 1 to 600 for each block up to it, are
+logged and count as not reported. The values live in the store (format 12)
+rather than being learned from BCHN while running, so nodes that started at
+different times, restarted or reorged cannot require different nBits of one
+header and split the share chain.
 
 ## What it costs
 

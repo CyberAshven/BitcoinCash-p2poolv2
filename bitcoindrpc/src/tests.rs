@@ -390,13 +390,27 @@ async fn block_height_comes_from_the_verbose_block_header() {
     );
 }
 
+/// Every block adds 1 to 600 ticks, and the chain's first block has none.
 #[test]
-fn block_ticks_are_refused_where_no_chain_gets() {
-    assert_eq!(check_block_ticks(0), Ok(0));
-    assert!(check_block_ticks(-1).is_err());
-    // 600 ticks for each block up to height 4,294,967,295.
-    assert_eq!(check_block_ticks(2_576_980_377_000), Ok(2_576_980_377_000));
-    assert!(check_block_ticks(2_576_980_377_001).is_err());
+fn block_ticks_are_taken_only_where_a_block_at_that_height_can_have_them() {
+    assert_eq!(possible_block_ticks("aa", 332_451, 332_450), None);
+    assert_eq!(possible_block_ticks("aa", 332_451, 332_451), Some(332_451));
+    assert_eq!(
+        possible_block_ticks("aa", 332_451, 199_470_600),
+        Some(199_470_600)
+    );
+    assert_eq!(possible_block_ticks("aa", 332_451, 199_470_601), None);
+    assert_eq!(possible_block_ticks("aa", 0, -1), None);
+    assert_eq!(possible_block_ticks("aa", 0, 0), Some(0));
+    assert_eq!(possible_block_ticks("aa", 0, 1), None);
+    assert_eq!(
+        possible_block_ticks("aa", u32::MAX, 2_576_980_377_000),
+        Some(2_576_980_377_000)
+    );
+    assert_eq!(
+        possible_block_ticks("aa", u32::MAX, 2_576_980_377_001),
+        None
+    );
 }
 
 #[tokio::test]
@@ -454,27 +468,36 @@ async fn a_block_header_above_the_largest_height_is_an_error() {
     assert!(matches!(result, Err(BitcoindRpcError::ParseError { .. })));
 }
 
+/// Such ticks are the node's fault, but its height is still good to work
+/// with: the header is read as from a node that reports no ticks.
 #[tokio::test]
-async fn a_block_header_with_ticks_no_chain_has_is_an_error() {
+async fn a_block_header_with_impossible_ticks_is_read_without_them() {
     let mock_server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "result": {"height": 332_451, "ticks": 2_576_980_377_001_i64},
+            "result": {"height": 332_451, "ticks": 199_470_601, "next_target_time": 60},
             "error": null,
             "id": 0,
         })))
         .mount(&mock_server)
         .await;
     let client = BitcoindRpcClient::new(&mock_server.uri(), "p2pool", "p2pool").unwrap();
-    let result = client
+    let summary = client
         .get_block_header_summary(
             "00000000000000000000000000000000000000000000000000000000000000aa",
         )
-        .await;
-    let Err(BitcoindRpcError::ParseError { message }) = result else {
-        panic!("the ticks were taken: {result:?}");
-    };
-    assert!(message.contains("ticks 2576980377001"), "{message}");
+        .await
+        .unwrap();
+    assert_eq!(
+        summary,
+        BlockHeaderSummary {
+            height: 332_451,
+            next_block_size_limit: None,
+            ticks: None,
+            target_time: None,
+            next_target_time: Some(60),
+        }
+    );
 }
 
 #[tokio::test]
