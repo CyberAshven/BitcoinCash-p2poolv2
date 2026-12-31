@@ -55,15 +55,10 @@
 
         craneLib = (crane.mkLib pkgs).overrideToolchain rust;
 
-        # craneLib.filterCargoSources only keeps .rs and .toml files by default.
-        # Include .dat genesis files so include_bytes! can find them at build time.
-        datFilter = path: _type: builtins.match ".*\\.dat$" path != null;
-        cargoAndDat = path: type: (craneLib.filterCargoSources path type) || (datFilter path type);
-        src = pkgs.lib.cleanSourceWith {
-          src = ./.;
-          filter = cargoAndDat;
-          name = "p2poolv2-source";
-        };
+        # All committed files.  crane's own filter keeps Rust and Cargo files only,
+        # and the crates also include others at build time: genesis blocks, the
+        # dashboard's stylesheets, fonts and logos, a contract.
+        src = ./.;
 
         # Common args shared across all crane builds
         commonArgs = {
