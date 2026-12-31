@@ -59,6 +59,8 @@ dashboard's probes stay silent and drive their own `unauthorized` indicator.
 - [GET /share_headers](#get-share_headers) -- Raw share headers by height range
 - [GET /miner](#get-miner) -- One miner's shares and weight in the PPLNS window
 - [GET /payouts](#get-payouts) -- Every payee in the PPLNS window and its expected payout
+- [GET /share_address](#get-share_address) -- The share address of a wallet's address, and a miner's login (Bitcoin Cash)
+- [GET /share_utxos](#get-share_utxos) -- Share outputs and the payout rights on them (Bitcoin Cash)
 - [GET /hashrate](#get-hashrate) -- Hashrate history as JSON
 - [GET /kpi](#get-kpi) -- Overview KPI tiles as fixed-size scalars
 - [GET /found_blocks](#get-found_blocks) -- Bitcoin blocks found by the pool
@@ -110,18 +112,27 @@ the current coinbase reward distribution when a job is active.
 
 ### GET /chain_info
 
-Returns information about the current share chain state.
+Returns which share chain the node is on, and its state.
 
 **Response fields:**
 
 | Field                      | Type            | Description                                 |
 |----------------------------|-----------------|---------------------------------------------|
+| `base_chain`               | `string`        | The chain the pool mines: `bch` or `btc`    |
+| `network`                  | `string`        | The network of that chain, such as `mainnet` or `chipnet`. Bitcoin's main network is `bitcoin` |
 | `genesis_blockhash`        | `string\|null`  | Blockhash of the genesis share              |
+| `genesis_tag`              | `string\|null`  | Its first eight characters, which name the share chain in protocol strings and signed lines |
+| `rule_tag`                 | `string\|null`  | The share-chain rules beyond upstream's, one segment for each; `null` on Bitcoin |
+| `protocol_string`          | `string\|null`  | What two nodes must have in common to connect |
 | `chain_tip_height`         | `number\|null`  | Height of the confirmed chain tip           |
 | `total_work`               | `string`        | Total accumulated work (hex)                |
 | `chain_tip_blockhash`      | `string\|null`  | Blockhash of the confirmed chain tip        |
 | `top_candidate_height`     | `number\|null`  | Height of the highest candidate share       |
 | `top_candidate_blockhash`  | `string\|null`  | Blockhash of the highest candidate share    |
+
+A share address does not say which pool it is for: every pool on one network
+spells it alike. The fields up to `protocol_string` do
+(`docs/architecture/address-format.md`, "Which pool a share is on").
 
 ### GET /shares
 
@@ -224,9 +235,10 @@ numbers are the payout's own.
 
 The node walks that window once per anchor, off the async runtime, and
 records every miner's credits; every request until it starts mining on a
-new share reads that snapshot, whatever address it asks about. So the
-window's lock, which job creation also takes, is held at most once per
-share chain tip, however many requests arrive.
+new share reads that snapshot, whatever address it asks about. So these
+requests hold the window's lock, which job creation also takes, at most once
+per share chain tip, however many arrive. `/share_utxos` makes a snapshot of
+its own in the same way.
 
 **Query parameters:**
 
@@ -396,6 +408,136 @@ is paid by a draw.
 
 **Errors:** `404` when the node does not pay from the share chain window or
 has no share chain yet, `503` as for `/miner`.
+
+### GET /share_address
+
+Returns the share address of a wallet's address, and with a payout address
+the login of a miner whose shares it is to own. Bitcoin Cash only: `404` on a
+Bitcoin node.
+
+A share address and a wallet's P2PKH address name the same key and differ in
+the prefix and the checksum alone, so the answer reads neither the store nor
+the share chain. The form on `/dashboard/help` gives the same answer without
+scripts, and `p2poolv2_cli bch-share-address` converts an address offline.
+
+**Query parameters:**
+
+| Parameter | Type     | Description                                          |
+|-----------|----------|------------------------------------------------------|
+| `owner`   | `string` | The address that is to own the shares (required): a P2PKH CashAddr of the miner's own wallet, with or without its prefix, or a share address |
+| `payout`  | `string` | The address a found block pays, of any type P2Pool pays. With it the answer has a `login` |
+| `worker`  | `string` | The worker name in that login                        |
+
+The owner is never filled in from the payout address.
+
+**Response fields:**
+
+| Field            | Type           | Description                                      |
+|------------------|----------------|--------------------------------------------------|
+| `network`        | `string`       | The Bitcoin Cash network the addresses are for   |
+| `share_address`  | `string`       | The owner's key as the share chain spells it     |
+| `wallet_address` | `string`       | The same key as its wallet spells it             |
+| `login`          | `object\|null` | `user`, `password`, `user_identity` and `short_password` |
+| `notes`          | `array`        | What to know about these addresses, as sentences |
+
+`user_identity` is `user` and `password` in one line, for a miner without a
+password field and for a Stratum V2 channel. `short_password` is `p2p=self`
+when the payout address has the owner's key, otherwise `null`.
+
+An address that cannot be used gets `400`, with the reason in `error`.
+
+### GET /share_utxos
+
+Returns share chain outputs and the payout rights on them, for wallets,
+explorers and order books. It only reads; `POST /share_transaction` hands in a
+transaction that spends them. Bitcoin Cash only: `404` on a Bitcoin node.
+
+An output holds share units, which its script spends. The payout right of a
+share sits on one output at a time and decides whom a found block pays for
+that share (`docs/atomic-swap/bch-share-trading.md`, "Payout rights").
+
+**Query parameters (either `address` or `outpoint`):**
+
+| Parameter  | Type     | Default   | Description                                 |
+|------------|----------|-----------|---------------------------------------------|
+| `address`  | `string` | --        | Who holds the rights: a share address, or the P2PKH CashAddr of the same key |
+| `outpoint` | `string` | --        | One output, as `<txid>:<vout>`              |
+| `to`       | `number` | chain tip | With `address`: list shares up to this height (inclusive) |
+| `limit`    | `number` | 100       | With `address`: the most shares listed (1-100) |
+
+An address is looked up by the payout rights it holds, on every share that a
+found block can still pay. An output without a right, such as the change of a
+sale, is found by its outpoint alone, since the node keeps no list of outputs
+by script.
+
+For the next page, ask again with `to` one below the last `share_height`. The
+pages fit together while `chain_tip_blockhash` stays the same.
+
+**Response fields:**
+
+| Field                 | Type     | Description                                 |
+|-----------------------|----------|---------------------------------------------|
+| `fork`                | `object` | Which share chain this is: the fields of [`/chain_info`](#get-chain_info) up to `protocol_string` |
+| `chain_tip_blockhash` | `string` | The confirmed tip the rights are read at    |
+| `chain_tip_height`    | `number` | Its height                                  |
+| `total`               | `number` | The rights the address holds, on every page together; 1 for an outpoint |
+| `outputs`             | `array`  | The outputs those rights sit on, newest share first |
+
+Each output:
+
+| Field                    | Type           | Description                               |
+|--------------------------|----------------|-------------------------------------------|
+| `outpoint`               | `string`       | `<txid>:<vout>`                           |
+| `height`                 | `number`       | Height of the confirmed share that carries it |
+| `units`                  | `number`       | The share units in it; a share mines 100,000,000 |
+| `script_pubkey`          | `string`       | The script that spends it (hex)           |
+| `coinbase_root_height`   | `number\|null` | Height of the oldest share the units were mined in |
+| `first_spendable_height` | `number\|null` | The first share that may spend it, for an output a miner was paid with; `null` for any other |
+| `last_spendable_height`  | `number\|null` | The last share that may spend it before it expires. A sale does not extend it |
+| `spent`                  | `boolean`      | Whether a confirmed share has spent it    |
+| `spendable`              | `boolean`      | Whether the next share could carry a transaction that spends it |
+| `htlc_locked`            | `boolean`      | Whether it is locked in a sale: its script is P2SH32, which on the share chain only the trading contract can spend |
+| `payout_right`           | `object\|null` | The payout right on it                    |
+
+The payout right:
+
+| Field             | Type      | Description                                     |
+|-------------------|-----------|-------------------------------------------------|
+| `share_hash`      | `string`  | The share whose payout it is                    |
+| `share_height`    | `number`  | Height of that share                            |
+| `owner`           | `string`  | Share address of the miner of that share        |
+| `holder`          | `string`  | Share address of who holds the right now        |
+| `payout_address`  | `string`  | The address a found block pays for the share    |
+| `share_work`      | `string`  | The share's own work as the payout window weighs it: its exact work, or its parent's weak work when it was mined at the minimum difficulty (decimal) |
+| `paid_by_window`  | `boolean` | Whether a block found by the next share would pay for it. False while the share is immature, once the window has moved past it, and when its Bitcoin Cash block [is not on the chain](../docs/sharechain/current-chain.md) |
+
+`share_work` is not yet what the holder is credited with. The payout takes the
+share's own donation and fee off it, also after a sale, and adds a part of the
+work of the uncles and weak shares it carries. [`/miner`](#get-miner) with the
+`payout_address` lists the result as `weight`, and `share_work` as
+`difficulty`.
+
+`paid_by_window` takes the next block to build on the same Bitcoin Cash block
+as the tip share's. A new Bitcoin Cash block can change it before the next
+share does.
+
+A right can sit on a spent output: the transaction that spent it had no output
+to move the right to. Its holder is still paid.
+
+Uncles and weak shares are paid too, but have no output on the share chain, so
+they are not listed. [`/miner`](#get-miner) counts them.
+
+The three heights have the names the Electrum server gives them. What a share
+is worth is not in the answer: it depends on the blocks the pool will find.
+
+**Errors:**
+
+- `400` -- neither `address` nor `outpoint`, or both; one that is malformed or
+  for another network; `limit` out of range.
+- `404` -- no confirmed share has the outpoint, or the node has no payout
+  rights.
+- `503` -- as for `/miner`, or the share chain changed while it was read. Ask
+  again.
 
 ### GET /hashrate
 

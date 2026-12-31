@@ -37,12 +37,14 @@ use super::history::Sample;
 use super::pages::out_of_band::tests::{extra_fees, transaction_pages};
 use super::pages::{
     self, BlockView, BlocksView, FoundBlockRow, MinerRow, MinerView, MinersView, Overview, Paging,
-    ShareRow, ShareView, SharesView, Site, WorkerRow,
+    ShareAddressForm, ShareRow, ShareView, SharesView, Site, WorkerRow,
 };
 use crate::api::endpoints::miner::{MinerResponse, MinerShare, WindowSummary};
 use crate::api::endpoints::share::{BitcoinHeaderOutput, ShareLookupOutput, WeakShareOutput};
+use crate::api::endpoints::share_address::describe_share_address;
 use bitcoin::BlockHash;
 use bitcoin::hashes::Hash;
+use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
 use p2poolv2_lib::node::trusted_share::{
     DeepSplitStage, DeepSplitStatus, ShareToCopy, SplitBranchTip,
@@ -378,6 +380,14 @@ fn site() -> Site {
         sv2_port: Some(3336),
         sv2_pubkey: None,
     }
+}
+
+/// A wallet's receiving address on that network.
+const WALLET_ADDRESS: &str = "bchtest:qr3rryn6ugv8qpk82ccaqzk4ras92vpluvr2yclquu";
+
+/// The help page, with its share address form as it was sent.
+fn help_page(form: Option<&ShareAddressForm>) -> String {
+    pages::help(&site(), "pool.example.org", None, form).into_string()
 }
 
 fn found_block() -> FoundBlockRow {
@@ -754,7 +764,28 @@ fn every_page() -> String {
         })
         .into_string(),
         transaction_pages().concat(),
-        pages::help(&site(), "pool.example.org", None).into_string(),
+        help_page(None),
+        help_page(Some(&ShareAddressForm {
+            owner: WALLET_ADDRESS.to_string(),
+            payout: WALLET_ADDRESS.to_string(),
+            worker: "bitaxe".to_string(),
+            answer: Some(describe_share_address(
+                BchShareNetwork::Chipnet,
+                WALLET_ADDRESS,
+                Some(WALLET_ADDRESS),
+                Some("bitaxe"),
+            )),
+        })),
+        help_page(Some(&ShareAddressForm {
+            owner: "tp2pool:x".to_string(),
+            answer: Some(describe_share_address(
+                BchShareNetwork::Chipnet,
+                "tp2pool:x",
+                None,
+                None,
+            )),
+            ..ShareAddressForm::default()
+        })),
         pages::trusted_share_banner(
             None,
             Some(&DeepSplitStatus {
@@ -1050,7 +1081,7 @@ fn the_wasm_views_load_only_bundled_images() {
 
 #[test]
 fn the_node_links_the_same_stylesheets() {
-    let page = pages::help(&site(), "pool.example.org", None).into_string();
+    let page = help_page(None);
     assert!(page.contains(&assets::href("pico.min.css")));
     assert!(page.contains(&assets::href("dashboard.css")));
 }

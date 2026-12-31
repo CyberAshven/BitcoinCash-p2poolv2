@@ -449,6 +449,10 @@ p2poolv2_cli bch-share-address --network mainnet bitcoincash:q...
 The command only changes the prefix and checksum. It takes no private key
 and rejects a P2SH address, because a share is owned by a P2PKH script.
 
+A node does the same at `GET /share_address` and in the form on
+`/dashboard/help`, which runs no script. Both also write out the miner's login
+([API](../../p2poolv2_api/README.md#get-share_address)).
+
 The share owner's key signs share transactions the way a Bitcoin Cash
 wallet does (`SIGHASH_FORKID`, ECDSA or Bitcoin Cash Schnorr), checked by
 this fork's own interpreter (`shares/bch_script.rs`), not `bitcoinconsensus`;
@@ -468,6 +472,27 @@ the shares would be the exchange's to sell. The node cannot tell such an
 address from one of a miner's own wallet. One key also ties what a miner is
 paid to what it owns: a second receiving address for the shares keeps the two
 apart, and the payout address can then be of any type.
+
+### Which pool a share is on
+
+A share address does not say. The prefix names the network, and every pool on
+one network spells the same key alike, so one key can own shares on several
+share chains. A wallet asks the node: `GET /chain_info` and
+`GET /share_utxos` ([API](../../p2poolv2_api/README.md)) name the share chain
+in the same fields.
+
+- `genesis_blockhash` tells apart pools that were set up on their own. The
+  `genesis_tag`, its first eight characters, is for people and for signed
+  lines. It is 32 bits, so somebody who wants the tag of another pool can
+  search for it: compare the whole hash where money depends on it.
+- A pool that split off from another has the same genesis. `rule_tag` differs
+  when the split changed a rule.
+- A split on the same rules has no field of its own. The two chains differ in
+  the hash of the share at every height above it.
+
+What a share is worth, and its history, belong to one share chain. Shares mined
+before a split are on both sides, and a share transaction that spends only
+those is valid on both.
 
 ## Registration
 

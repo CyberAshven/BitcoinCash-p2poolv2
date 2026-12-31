@@ -26,6 +26,9 @@ A miner needs two addresses, on two different chains:
   # tp2pool:qq...
   ```
 
+  The form on a node's `/dashboard/help` does the same and writes out the
+  whole login.
+
   If the node sets `miner_address`, that address owns every share and miners
   need none.
 

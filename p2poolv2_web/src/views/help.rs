@@ -265,6 +265,14 @@ pub fn HelpPage() -> impl IntoView {
                         ": a miner's shares and its part of the next payout"
                     </li>
                     <li>
+                        <code>"/share_utxos?address="</code>
+                        ": the share outputs that carry an address's payout rights"
+                    </li>
+                    <li>
+                        <code>"/share_address?owner="</code>
+                        ": the share chain address of a wallet's address"
+                    </li>
+                    <li>
                         <code>"/pplns_shares"</code> ", " <code>"/candidates"</code> ", "
                         <code>"/dag"</code> ", " <code>"/transaction"</code>
                     </li>

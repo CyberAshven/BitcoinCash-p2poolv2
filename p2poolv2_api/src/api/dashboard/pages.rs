@@ -20,6 +20,7 @@ use super::chart::{ChartBlock, Series, line_chart, line_chart_with};
 use super::history::Sample;
 use crate::api::endpoints::miner::{MinerResponse, MinerShare};
 use crate::api::endpoints::share::ShareLookupOutput;
+use crate::api::endpoints::share_address::ShareAddressResponse;
 use bitcoin::{Amount, BlockHash, CompactTarget, Denomination, Target};
 use maud::{DOCTYPE, Html, html};
 use out_of_band::ExtraFees;
@@ -2275,7 +2276,80 @@ fn network_name(badge: &str) -> &str {
     badge_network(badge).map_or("<network>", |_| badge)
 }
 
-pub(crate) fn help(site: &Site, host: &str, share_to_copy: Option<&ShareToCopy>) -> Html {
+/// The form on `/dashboard/help` that makes a share address and a miner's
+/// login, as it was sent.
+#[derive(Default)]
+pub(crate) struct ShareAddressForm {
+    pub(crate) owner: String,
+    pub(crate) payout: String,
+    pub(crate) worker: String,
+    /// The answer, or what to change. `None` while no owner is given.
+    pub(crate) answer: Option<Result<ShareAddressResponse, String>>,
+}
+
+/// `form` with its answer below it. `payout_example` is the CashAddr prefix
+/// of this node's network.
+fn share_address_form(form: &ShareAddressForm, payout_example: &str) -> Html {
+    html! {
+        p {
+            "Or let this node make it, with the settings for your miner. The form sends the "
+            "addresses to this node."
+        }
+        form.transaction-form method="get" action="/dashboard/help" {
+            label for="help-owner" { "Address that will own your shares" }
+            input #help-owner type="text" name="owner" required autocomplete="off"
+                autocapitalize="off" spellcheck="false"
+                placeholder={ (payout_example) "qq..." } value=(form.owner);
+            label for="help-payout" { "Payout address (optional)" }
+            input #help-payout type="text" name="payout" autocomplete="off"
+                autocapitalize="off" spellcheck="false"
+                placeholder={ (payout_example) "qz..." } value=(form.payout);
+            label for="help-worker" { "Worker name (optional)" }
+            input #help-worker type="text" name="worker" autocomplete="off"
+                autocapitalize="off" spellcheck="false"
+                placeholder="bitaxe" value=(form.worker);
+            button.btn-primary type="submit" { "Show share chain address" }
+        }
+        @match &form.answer {
+            Some(Ok(answer)) => {
+                ul {
+                    li { "Share chain address: " code { (answer.share_address) } }
+                    li { "The same key in your wallet: " code { (answer.wallet_address) } }
+                    @if let Some(login) = &answer.login {
+                        li { "User: " code { (login.user) } }
+                        li {
+                            "Password: " code { (login.password) }
+                            @if let Some(short_password) = login.short_password {
+                                br;
+                                "Short form: " code { (short_password) }
+                            }
+                        }
+                        li {
+                            "If miner config has no password field: "
+                            code { (login.user_identity) }
+                        }
+                    }
+                }
+                @for note in &answer.notes {
+                    p.form-note { (note) }
+                }
+            }
+            Some(Err(reason)) => {
+                div.banner-warn role="alert" { (reason) }
+            }
+            None => {}
+        }
+    }
+}
+
+/// The help page. `share_address` is the form that makes a share address,
+/// which only a Bitcoin Cash node has.
+pub(crate) fn help(
+    site: &Site,
+    host: &str,
+    share_to_copy: Option<&ShareToCopy>,
+    share_address: Option<&ShareAddressForm>,
+) -> Html {
     // The host the operator browsed the dashboard with: a miner on the
     // same network reaches this node at it. Absent (HTTP/1.0, or a client
     // that sent no Host header) falls back to the placeholder.
@@ -2337,6 +2411,9 @@ pub(crate) fn help(site: &Site, host: &str, share_to_copy: Option<&ShareToCopy>)
                     a href="https://github.com/CyberAshven/BitcoinCash-p2poolv2" {
                         "https://github.com/CyberAshven/BitcoinCash-p2poolv2"
                     }
+                }
+                @if let Some(form) = share_address {
+                    (share_address_form(form, &payout_example))
                 }
             }
             div.help-section {
@@ -2431,6 +2508,8 @@ pub(crate) fn help(site: &Site, host: &str, share_to_copy: Option<&ShareToCopy>)
                 ul {
                     li { code { "/chain_info" } ", " code { "/shares" } ", " code { "/share?hash=" } ", " code { "/share_headers" } }
                     li { code { "/miner?address=" } ": a miner's shares and its part of the next payout" }
+                    li { code { "/share_utxos?address=" } ": the share outputs that carry an address's payout rights" }
+                    li { code { "/share_address?owner=" } ": the share chain address of a wallet's address" }
                     li { code { "/pplns_shares" } ", " code { "/candidates" } ", " code { "/dag" } ", " code { "/transaction" } }
                     li { code { "/hashrate" } ", " code { "/found_blocks" } ", " code { "/miners" } ", " code { "/network" }
                         ", " code { "/peers" } }
@@ -3083,7 +3162,7 @@ mod tests {
 
     #[test]
     fn the_help_page_explains_signing_in_and_out() {
-        let page = help(&site(), "pool.example.org", None).into_string();
+        let page = help(&site(), "pool.example.org", None, None).into_string();
         assert!(!page.contains("<script"));
         assert!(page.contains("/signin"));
         assert!(page.contains("wrong password"));
@@ -3274,14 +3353,14 @@ mod tests {
 
     #[test]
     fn the_help_page_explains_the_share_address() {
-        let page = help(&site(), "", None).into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains("p2p=&lt;share chain address&gt;"));
         assert!(page.contains("renders these pages in Rust"));
     }
 
     #[test]
     fn the_help_page_points_a_miner_at_the_real_ports() {
-        let page = help(&site(), "pool.example.org", None).into_string();
+        let page = help(&site(), "pool.example.org", None, None).into_string();
         assert!(
             !page.contains("stratum+tcp://"),
             "the node takes no Stratum V1"
@@ -3300,7 +3379,7 @@ mod tests {
 
     #[test]
     fn the_help_page_writes_the_generic_share_address_command() {
-        let page = help(&site(), "", None).into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains(
             "Command: <code>p2poolv2_cli bch-share-address --network &lt;network&gt; &lt;P2PKH address&gt;</code>"
         ));
@@ -3314,7 +3393,7 @@ mod tests {
     /// command must not take one.
     #[test]
     fn the_share_address_command_never_takes_the_payout_address() {
-        let page = help(&site(), "", None).into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(
             !page.contains("bch-share-address --network &lt;network&gt; &lt;payout address&gt;")
         );
@@ -3322,7 +3401,7 @@ mod tests {
 
     #[test]
     fn the_password_bullet_lists_the_options_after_the_p2p_identity() {
-        let page = help(&site(), "", None).into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains(
             "Options: <code>min-payout=&lt;sats&gt;</code> and <code>fee-tolerance=&lt;%&gt;</code> after a comma in the password."
         ));
@@ -3331,7 +3410,7 @@ mod tests {
 
     #[test]
     fn the_no_password_bullet_joins_the_user_identity_and_the_p2p_identity() {
-        let page = help(&site(), "", None).into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains(
             "If miner config has no password field: <code>&lt;payout address&gt;.&lt;worker&gt;,p2p=&lt;share chain address&gt;</code>"
         ));
@@ -3340,7 +3419,7 @@ mod tests {
 
     #[test]
     fn the_pubkey_bullet_pins_the_configured_key() {
-        let page = help(&site(), "", None).into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains(
             "SV2 Authority Pubkey: <code>9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8</code>"
         ));
@@ -3353,7 +3432,7 @@ mod tests {
     fn the_pubkey_bullet_says_not_configured_without_noise_keys() {
         let mut site = site();
         site.sv2_pubkey = None;
-        let page = help(&site, "", None).into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains("SV2 Authority Pubkey: <code>Not configured</code>"));
     }
 
@@ -3361,7 +3440,7 @@ mod tests {
     fn the_pickaxe_command_carries_a_placeholder_without_noise_keys() {
         let mut site = site();
         site.sv2_pubkey = None;
-        let page = help(&site, "", None).into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains("--upstream-key &lt;SV2 authority pubkey&gt; \\"));
         // The status word never lands inside the runnable command.
         assert!(!page.contains("--upstream-key Not configured"));
@@ -3369,7 +3448,7 @@ mod tests {
 
     #[test]
     fn the_pickaxe_upstream_user_carries_the_share_address() {
-        let page = help(&site(), "", None).into_string();
+        let page = help(&site(), "", None, None).into_string();
         // Pickaxe sends --upstream-user as both SV1 username and password,
         // so p2p= must ride in it after a comma.
         assert!(page.contains(
@@ -3381,13 +3460,13 @@ mod tests {
 
     #[test]
     fn the_help_page_does_not_mention_donation() {
-        let page = help(&site(), "", None).into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(!page.contains("donation"));
     }
 
     #[test]
     fn the_pickaxe_launch_block_runs_the_release_binary_name() {
-        let page = help(&site(), "", None).into_string();
+        let page = help(&site(), "", None, None).into_string();
         // Releases ship the binary as `pickaxe`. A source build is
         // `pickaxe_miner` with the same flags, so the page names both and
         // the copy-paste command starts with the release name.
@@ -3398,7 +3477,7 @@ mod tests {
 
     #[test]
     fn the_pickaxe_launch_block_has_no_bullet() {
-        let page = help(&site(), "", None).into_string();
+        let page = help(&site(), "", None, None).into_string();
         // The command sits in a bare code element, not a list item.
         assert!(page.contains("<p>Launch Pickaxe:</p><code>"));
         assert!(!page.contains("Launch Pickaxe:</p><ul><li><code>"));
@@ -3406,14 +3485,14 @@ mod tests {
 
     #[test]
     fn the_password_line_ends_after_the_share_address() {
-        let page = help(&site(), "", None).into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains("Password: <code>p2p=&lt;share chain address&gt;</code>, e.g."));
         assert!(!page.contains("which names who owns your shares"));
     }
 
     #[test]
     fn the_chipnet_badge_uses_the_testnet_prefixes() {
-        let page = help(&site(), "", None).into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains("<code>p2p=tp2pool:qq...</code>"));
         assert!(page.contains("<code>bchtest:qz....bitaxe</code>"));
     }
@@ -3422,7 +3501,7 @@ mod tests {
     fn the_mainnet_badge_uses_the_mainnet_prefixes() {
         let mut site = site();
         site.badge = "mainnet".to_string();
-        let page = help(&site, "", None).into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains("<code>p2p=p2pool:qq...</code>"));
         assert!(page.contains("<code>bitcoincash:qz....bitaxe</code>"));
         assert!(page.contains("--network mainnet bitcoincash:qq...</code>"));
@@ -3432,7 +3511,7 @@ mod tests {
     fn the_regtest_badge_uses_the_regtest_prefixes() {
         let mut site = site();
         site.badge = "regtest".to_string();
-        let page = help(&site, "", None).into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains("<code>p2p=rp2pool:qq...</code>"));
         assert!(page.contains("<code>bchreg:qz....bitaxe</code>"));
         assert!(page.contains("--network regtest bchreg:qq...</code>"));
@@ -3442,7 +3521,7 @@ mod tests {
     fn the_scalenet_badge_uses_the_scalenet_prefixes() {
         let mut site = site();
         site.badge = "scalenet".to_string();
-        let page = help(&site, "", None).into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains("<code>p2p=sp2pool:qq...</code>"));
         assert!(page.contains("<code>bchtest:qz....bitaxe</code>"));
         assert!(page.contains("--network scalenet bchtest:qq...</code>"));
@@ -3452,7 +3531,7 @@ mod tests {
     fn an_unknown_badge_renders_bare_prefixes_and_the_network_placeholder() {
         let mut site = site();
         site.badge = "bitcoin".to_string();
-        let page = help(&site, "", None).into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains(", e.g. <code>p2p=qq...</code>"));
         assert!(page.contains("Example: <code>p2p=qq...,min-payout=10000</code>"));
         assert!(page.contains("Example: <code>qz....bitaxe,p2p=qq...</code>"));
@@ -3470,7 +3549,7 @@ mod tests {
     fn the_help_page_keeps_its_placeholders_without_a_host_or_an_sv2_port() {
         let mut site = site();
         site.sv2_port = None;
-        let page = help(&site, "", None).into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains("&lt;this node&gt;:&lt;sv2 port&gt;"));
     }
 
@@ -3478,7 +3557,7 @@ mod tests {
     /// V2 and, for a Stratum V1 device, the translator.
     #[test]
     fn the_help_page_offers_stratum_v2_and_the_translator_only() {
-        let page = help(&site(), "pool.example", None).into_string();
+        let page = help(&site(), "pool.example", None, None).into_string();
         assert!(!page.contains("stratum+tcp://"));
         assert!(!page.contains("this node's SV1 port"));
         assert!(page.contains("Host: <code>pool.example:3336</code>"));
@@ -3487,7 +3566,7 @@ mod tests {
 
     #[test]
     fn the_help_page_brackets_an_ipv6_host() {
-        let page = help(&site(), "[::1]", None).into_string();
+        let page = help(&site(), "[::1]", None, None).into_string();
         assert!(page.contains("Host: <code>[::1]:3336</code>"));
     }
 
@@ -3711,7 +3790,7 @@ mod tests {
         assert!(overview_html.contains("somebody you trust"));
         assert!(overview_html.contains(r#"href="/trusted_share""#));
 
-        let help_html = help(&site(), "pool.example.org", Some(&share)).into_string();
+        let help_html = help(&site(), "pool.example.org", Some(&share), None).into_string();
         assert!(help_html.contains("Trusted share for a new node"));
         assert!(
             help_html
@@ -3719,14 +3798,14 @@ mod tests {
         );
         assert!(help_html.contains("somebody you trust"));
 
-        let help_empty = help(&site(), "pool.example.org", None).into_string();
+        let help_empty = help(&site(), "pool.example.org", None, None).into_string();
         assert!(help_empty.contains("8,641 shares"));
         assert!(help_empty.contains("somebody you trust"));
     }
 
     #[test]
     fn the_help_page_carries_the_alpha_warning() {
-        let page = help(&site(), "", None).into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains(r#"class="banner-warn""#));
         assert!(page.contains("mine at your own risk"));
         // The banner opens the panel, before the first section.

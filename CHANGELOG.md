@@ -23,6 +23,21 @@ genesis re-pin.
 
 ### Added
 
+- What wallets need to show and own shares, stage 1 of #175. No share-chain
+  rule or store format change:
+  - `GET /chain_info` says which share chain the node is on: `base_chain`,
+    `network`, `genesis_tag`, `rule_tag` and `protocol_string` beside
+    `genesis_blockhash`. A share address names the network and not the pool.
+  - `GET /share_utxos` lists the share outputs that carry an address's payout
+    rights, or shows one output by its outpoint: its units, when it can be
+    spent, whether it is spent or locked in a sale, who holds the right, the
+    address a found block pays, the share's work and whether the window pays
+    for it now.
+  - `GET /share_address`, and a form on `/dashboard/help` that runs no script,
+    give the share address of a wallet's address and the miner's login.
+  - `p2p=self` on Bitcoin Cash stands for the share address of the payout
+    address's own key, for firmware that cuts a password short. The payout
+    address has to be P2PKH, and leaving `p2p=` out never means it.
 - The line a miner signs for an out-of-band transaction names the share
   chain (part of #175): `P2Pool BCH <network> (<genesis tag>): ...`, so a
   signature for one pool is worth nothing on another with the same share key.

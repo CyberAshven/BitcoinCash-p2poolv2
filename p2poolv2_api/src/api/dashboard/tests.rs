@@ -8,6 +8,7 @@ use p2poolv2_lib::accounting::payout::simple_pplns::SimplePplnsShare;
 use p2poolv2_lib::accounting::stats::metrics;
 use p2poolv2_lib::accounting::stats::user::User;
 use p2poolv2_lib::accounting::stats::worker::Worker;
+use p2poolv2_lib::address::bch_share::{BchShareAddress, CashAddrType, encode_cashaddr};
 use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
 use p2poolv2_lib::node::actor::NodeHandle;
 use p2poolv2_lib::sim_overrides::ideal_block_time;
@@ -767,6 +768,70 @@ async fn the_help_page_builds_the_stratum_v2_host_from_the_hosts_header() {
         get_with_headers(&state, "/dashboard/help", WebOptions::default(), &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("Host: <code>&lt;this node&gt;:3336</code>"));
+}
+
+/// A miner gets its share address and its login on the page itself, with
+/// neither the CLI nor a script. The payout may be of a type that could never
+/// own shares.
+#[tokio::test]
+async fn the_help_page_makes_a_share_address_and_a_login() {
+    let (state, _store, _metrics) = build_state(None, Some(BchShareNetwork::Chipnet)).await;
+    let owner = encode_cashaddr("bchtest", CashAddrType::PayToPublicKeyHash, &[0x22; 20]);
+    let payout = encode_cashaddr("bchtest", CashAddrType::PayToScriptHash, &[0x33; 20]);
+    let share_address = BchShareAddress::new(BchShareNetwork::Chipnet, [0x22; 20]).encode();
+
+    let (status, body, _) = get(
+        &state,
+        &format!("/dashboard/help?owner={owner}&payout={payout}&worker=bitaxe"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(&format!(
+        "Share chain address: <code>{share_address}</code>"
+    )));
+    assert!(body.contains(&format!("User: <code>{payout}.bitaxe</code>")));
+    assert!(body.contains(&format!("Password: <code>p2p={share_address}</code>")));
+    assert!(body.contains(&format!("value=\"{owner}\"")));
+    assert!(!body.contains("Short form"));
+    assert!(!body.contains("<script"));
+}
+
+/// The form says why an address cannot own shares and keeps what was typed.
+#[tokio::test]
+async fn the_help_page_explains_an_owner_it_cannot_take() {
+    let (state, _store, _metrics) = build_state(None, Some(BchShareNetwork::Chipnet)).await;
+    let p2sh = encode_cashaddr("bchtest", CashAddrType::PayToScriptHash, &[0x33; 20]);
+
+    let (status, body, _) = get(&state, &format!("/dashboard/help?owner={p2sh}&payout=")).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("only a P2PKH address (q...) can own shares"));
+    assert!(body.contains(&format!("value=\"{p2sh}\"")));
+    assert!(!body.contains("Share chain address: <code>"));
+}
+
+#[tokio::test]
+async fn the_help_page_escapes_what_was_typed() {
+    let (state, _store, _metrics) = build_state(None, Some(BchShareNetwork::Chipnet)).await;
+
+    let (status, body, _) = get(&state, "/dashboard/help?owner=%22%3E%3Cb%3E").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("value=\"&quot;&gt;&lt;b&gt;\""));
+    assert!(!body.contains("<b>"));
+}
+
+/// A Bitcoin miner's share address is a script of its own, not another
+/// spelling of a wallet's key.
+#[tokio::test]
+async fn the_help_page_of_a_bitcoin_node_makes_no_share_address() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+
+    let (status, body, _) = get(&state, "/dashboard/help").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("name=\"owner\""));
 }
 
 #[tokio::test]
