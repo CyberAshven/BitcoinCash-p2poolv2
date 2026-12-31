@@ -234,10 +234,13 @@ async fn followed_pending_lineage_recovers_acceptance_without_transaction_index_
 #[tokio::test(flavor = "current_thread")]
 async fn oldest_valid_win_waits_for_its_delay_instead_of_being_leapfrogged() {
     let mut fixture = runtime_fixture(FakeRpc::new(vec![]), false);
+    // The same win with its category in capitals can be claimed as well, and
+    // it has another id.
     let mut newer = fixture.win.clone();
-    newer.split = String::new();
+    newer.category.make_ascii_uppercase();
     newer.time = fixture.win.time + 1;
     assert_ne!(newer.id(), fixture.win.id());
+    assert!(fixture.claimer.build(&newer, &fixture.vault).is_ok());
     fixture
         .claimer
         .journal
