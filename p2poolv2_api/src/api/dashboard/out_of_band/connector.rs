@@ -6,14 +6,17 @@
 //! connectors. The browser only polls this page; each connector task talks to
 //! its relay and updates the job in memory.
 
+use super::{Outcome, answer};
+use crate::api::auth::is_operator;
+use crate::api::dashboard::pages::out_of_band::Filled;
 use crate::api::dashboard::{DashboardState, error_page, html, site};
 use crate::api::error::ApiError;
-use axum::http::header;
+use crate::api::server::WebOptions;
+use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::node::relay_socket::{self, RelaySocket};
-use p2poolv2_lib::out_of_band::notes::Submitted;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -133,11 +136,8 @@ pub(crate) enum JobStatus {
     /// The wallet is being asked for a signature the connector can check but
     /// not use for a ticket, with a note about why.
     Waiting { wallet: String, note: String },
-    /// The transaction was submitted.
-    Done {
-        submitted: Submitted,
-        way: Option<&'static str>,
-    },
+    /// The wallet signed, and this is what came of the transaction.
+    Told(Outcome),
     /// The session stopped with `reason`.
     Failed { reason: String },
 }
@@ -168,6 +168,12 @@ impl Job {
             connector,
             changed: Instant::now(),
         }
+    }
+
+    /// Put `status` on the session's page.
+    pub(super) fn show(&mut self, status: JobStatus) {
+        self.status = status;
+        self.changed = Instant::now();
     }
 
     pub(super) fn is_live(&self) -> bool {
@@ -283,14 +289,8 @@ pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> 
                     p { (note) }
                     p.form-note { "Waiting for the signature..." }
                 }
-                JobStatus::Done { submitted, way } => {
-                    div.verdict.good role="status" {
-                        strong { "Sent." }
-                        @if let Some(way) = way { " Way: " code { (way) } "." }
-                    }
-                    p { "The node accepted the signed ticket and handed the transaction to the pool." }
-                    p.form-note { "Transaction id " code { (submitted.accepted.id) } }
-                }
+                //* The transaction page tells it: `status_page_for`.
+                JobStatus::Told(_) => {}
                 JobStatus::Failed { reason } => {
                     div.verdict.bad role="status" {
                         strong { "Wallet signing did not complete. " }
@@ -323,9 +323,12 @@ pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> 
     )
 }
 
-/// The status page for a connector session token.
+/// The status page for a connector session token. Once the wallet has signed,
+/// it is the page that a pasted signature leads to.
 pub(super) async fn status_page_for(
     state: &Arc<DashboardState>,
+    web: &WebOptions,
+    headers: &HeaderMap,
     sessions: Option<&Sessions>,
     token: &str,
 ) -> Response {
@@ -335,6 +338,13 @@ pub(super) async fn status_page_for(
         None => None,
     };
     match job {
+        Some(Job {
+            status: JobStatus::Told(outcome),
+            ..
+        }) => {
+            let is_operator = is_operator(app, web, headers);
+            answer(state, web, is_operator, Filled::default(), Some(outcome)).await
+        }
         Some(job) => {
             let page = job_page(&site(app), &job);
             let mut response = html(page).into_response();

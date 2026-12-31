@@ -18,12 +18,16 @@ use super::connector::{
 };
 #[cfg(test)]
 use super::connector::{MAX_SESSIONS, SESSION_LIFETIME, job_page, relay_at};
-use super::{FORM, PAGE, Way};
+use super::{FORM, PAGE, Way, told};
 use crate::api::dashboard::DashboardState;
 use crate::api::endpoints::out_of_band::OutOfBand;
+use crate::api::server::WebOptions;
+use axum::Extension;
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use base64::Engine;
+use bitcoin::Txid;
 use bitcoin::bip32::{ChildNumber, Xpub};
 use bitcoin::consensus::serialize;
 use bitcoin::hashes::{Hash, hash160};
@@ -41,10 +45,11 @@ use p2poolv2_lib::node::relay_socket::RelaySocket;
 use p2poolv2_lib::out_of_band::note::{Claim, KeyHash, Purpose, SignedClaim};
 use p2poolv2_lib::out_of_band::notes::{Announce, NotesHandle, Submitted};
 use p2poolv2_lib::out_of_band::payload::Payload;
+use p2poolv2_lib::out_of_band::service::Refused;
 use p2poolv2_lib::out_of_band::voucher::{self, Voucher};
 use qrcodegen::{QrCode, QrCodeEcc};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::debug;
@@ -85,10 +90,10 @@ pub(super) enum Finish {
         network: BitcoinCashNetwork,
         genesis: bitcoin::BlockHash,
         raw: Vec<Vec<u8>>,
-        way: &'static str,
     },
     /// A public page visitor's voucher.
     Voucher {
+        id: Txid,
         until: u32,
         network: BitcoinCashNetwork,
         raw: Vec<Vec<u8>>,
@@ -242,9 +247,9 @@ pub(super) async fn prepare_operator(
         size: u32::try_from(quote.size).unwrap_or(u32::MAX),
         expiry: commit.expiry,
     };
-    let (purpose, way_name) = match way {
-        Way::Fast => (Purpose::Note, "fast"),
-        Way::Private => (Purpose::Swap, "private"),
+    let purpose = match way {
+        Way::Fast => Purpose::Note,
+        Way::Private => Purpose::Swap,
         _ => return Err("Only Fast and Private use a wallet ticket.".to_string()),
     };
     let genesis = out_of_band.notes.genesis();
@@ -256,7 +261,6 @@ pub(super) async fn prepare_operator(
         network,
         genesis,
         raw,
-        way: way_name,
     };
     Ok((line, finish))
 }
@@ -280,6 +284,7 @@ pub(crate) async fn start_visitor_for_test(
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
     let finish = Finish::Voucher {
+        id: Txid::from_byte_array([0x22; 32]),
         until: 123_456,
         network,
         raw: vec![vec![0xaa]],
@@ -312,6 +317,7 @@ pub(super) async fn prepare_visitor(
     let until = super::commit_at(&payload, status.next_height).expiry;
     let line = voucher::text(network, out_of_band.notes.genesis(), &payload.id(), until);
     let finish = Finish::Voucher {
+        id: payload.id(),
         until,
         network,
         raw: raw(&payload),
@@ -373,12 +379,8 @@ async fn spawn_session(
             reuse,
         )
         .await;
-        let mut state = job.lock().await;
-        state.status = match outcome {
-            Ok((submitted, way)) => JobStatus::Done { submitted, way },
-            Err(reason) => JobStatus::Failed { reason },
-        };
-        state.changed = Instant::now();
+        let status = outcome.unwrap_or_else(|reason| JobStatus::Failed { reason });
+        job.lock().await.show(status);
     });
     Ok(token)
 }
@@ -449,7 +451,7 @@ pub(crate) fn qr_svg(text: &str) -> String {
 /// running pool.
 pub(super) trait Pool {
     async fn worth(&self, keys: &[KeyHash]) -> Option<Vec<u64>>;
-    async fn submit(&self, raw: Vec<Vec<u8>>, announce: Announce) -> Result<Submitted, String>;
+    async fn submit(&self, raw: Vec<Vec<u8>>, announce: Announce) -> Result<Submitted, Refused>;
 }
 
 impl Pool for NotesHandle {
@@ -457,10 +459,8 @@ impl Pool for NotesHandle {
         NotesHandle::worth(self, keys).await
     }
 
-    async fn submit(&self, raw: Vec<Vec<u8>>, announce: Announce) -> Result<Submitted, String> {
-        NotesHandle::submit(self, raw, announce)
-            .await
-            .map_err(|error| error.to_string())
+    async fn submit(&self, raw: Vec<Vec<u8>>, announce: Announce) -> Result<Submitted, Refused> {
+        NotesHandle::submit(self, raw, announce).await
     }
 }
 
@@ -542,7 +542,7 @@ async fn run_session<P: Pool>(
     finish: Finish,
     pool: &P,
     relay: &WalletRelay,
-) -> Result<(Submitted, Option<&'static str>), String> {
+) -> Result<JobStatus, String> {
     run_session_with(
         job,
         credentials,
@@ -568,7 +568,7 @@ async fn run_session_with<P: Pool>(
     saved: Option<SavedPairing>,
     sessions: Option<&Sessions>,
     reuse: bool,
-) -> Result<(Submitted, Option<&'static str>), String> {
+) -> Result<JobStatus, String> {
     let keys = &credentials.keys;
     let secret_hex = hex::encode(credentials.secret);
     let network = match &finish {
@@ -652,14 +652,10 @@ async fn run_session_with<P: Pool>(
         };
         expected_hash = Some(hash);
         let address = BchShareAddress::new(network.share_network(), hash).encode();
-        {
-            let mut state = job.lock().await;
-            state.status = JobStatus::Signing {
-                wallet: pairing.wallet_name.clone(),
-                address,
-            };
-            state.changed = Instant::now();
-        }
+        job.lock().await.show(JobStatus::Signing {
+            wallet: pairing.wallet_name.clone(),
+            address,
+        });
         sequence = ((unix_now() % 1_000_000_000) + 1) * 2;
         pending_request = Some((path.clone(), index));
         send_gift(
@@ -905,11 +901,9 @@ async fn run_session_with<P: Pool>(
                         .await;
                 }
                 if signing_deadline.is_none() {
-                    let mut state = job.lock().await;
-                    state.status = JobStatus::Connecting {
+                    job.lock().await.show(JobStatus::Connecting {
                         wallet: wallet_name.clone(),
-                    };
-                    state.changed = Instant::now();
+                    });
                 }
                 send_gift(
                     &mut ws,
@@ -962,14 +956,10 @@ async fn run_session_with<P: Pool>(
                 };
                 expected_hash = Some(hash);
                 let address = BchShareAddress::new(network.share_network(), hash).encode();
-                {
-                    let mut state = job.lock().await;
-                    state.status = JobStatus::Signing {
-                        wallet: wallet_name,
-                        address,
-                    };
-                    state.changed = Instant::now();
-                }
+                job.lock().await.show(JobStatus::Signing {
+                    wallet: wallet_name,
+                    address,
+                });
                 sequence = ((unix_now() % 1_000_000_000) + 1) * 2;
                 pending_request = Some((path.clone(), index));
                 send_gift(
@@ -1154,58 +1144,62 @@ fn verify_response(
     Ok(())
 }
 
-/// Apply the signed ticket to the service.
+/// Hand the transaction to the service with the wallet's `signature` on its
+/// ticket. The session's page then shows what a pasted signature leads to.
 pub(super) async fn apply_finish<P: Pool>(
     finish: Finish,
     signature: &str,
     pool: &P,
-) -> Result<(Submitted, Option<&'static str>), String> {
-    match finish {
+) -> Result<JobStatus, String> {
+    let (id, answer) = match finish {
         Finish::Claim {
             claim,
             purpose,
             network,
             genesis,
             raw,
-            way,
         } => {
             let note = SignedClaim::wallet(claim, purpose, signature, network, genesis)?;
-            let submitted = pool.submit(raw, Announce::With(note)).await?;
-            Ok((submitted, Some(way)))
+            (claim.id, pool.submit(raw, Announce::With(note)).await)
         }
         Finish::Voucher {
+            id,
             until,
             network: _,
             raw,
         } => {
             let voucher = Voucher::from_base64(signature, until)?;
-            let submitted = pool.submit(raw, Announce::Visitor(Some(voucher))).await?;
-            Ok((submitted, None))
+            let answer = pool.submit(raw, Announce::Visitor(Some(voucher))).await;
+            (id, answer.map_err(Refused::for_visitors))
         }
-    }
+    };
+    Ok(JobStatus::Told(told(id, answer)))
 }
 
 /// The status page for a WizardConnect session token.
 pub(crate) async fn status_page(
     State(dashboard): State<Arc<DashboardState>>,
+    Extension(web): Extension<WebOptions>,
     Path(token): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
     let sessions = dashboard
         .app
         .out_of_band
         .as_ref()
         .map(|out| out.wizard.jobs());
-    status_page_for(&dashboard, sessions, &token).await
+    status_page_for(&dashboard, &web, &headers, sessions, &token).await
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::Outcome;
     use super::*;
     use base64::prelude::BASE64_STANDARD;
-    use bitcoin::Txid;
     use bitcoin::bip32::{ChildNumber, Xpriv, Xpub};
     use bitcoin::hashes::Hash;
     use bitcoin::sign_message::MessageSignature;
+    use std::time::Instant;
     use tokio_tungstenite::connect_async;
 
     fn fake_submitted(txid: Txid) -> Submitted {
@@ -1221,6 +1215,14 @@ mod tests {
                 placed: p2poolv2_lib::out_of_band::service::Placed::Held,
             },
             not_announced: None,
+        }
+    }
+
+    /// The transaction that `status` says the pool took.
+    fn sent(status: &JobStatus) -> Txid {
+        match status {
+            JobStatus::Told(Outcome::Sent { submitted, .. }) => submitted.accepted.id,
+            other => panic!("not sent: {other:?}"),
         }
     }
 
@@ -1267,6 +1269,7 @@ mod tests {
 
     fn voucher_finish(fixture: &Fixture) -> Finish {
         Finish::Voucher {
+            id: fixture.txid,
             until: fixture.until,
             network: fixture.network,
             raw: vec![vec![0xaa]],
@@ -1331,7 +1334,7 @@ mod tests {
         fixture: &Fixture,
         pool: &FakePool,
         wallet: F,
-    ) -> Result<(Submitted, Option<&'static str>), String>
+    ) -> Result<JobStatus, String>
     where
         F: FnOnce(RelaySocket, Keys, PublicKey, String) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -1531,7 +1534,11 @@ mod tests {
             )
         }
 
-        async fn submit(&self, raw: Vec<Vec<u8>>, announce: Announce) -> Result<Submitted, String> {
+        async fn submit(
+            &self,
+            raw: Vec<Vec<u8>>,
+            announce: Announce,
+        ) -> Result<Submitted, Refused> {
             self.submitted.lock().await.replace((raw, announce));
             Ok(fake_submitted(self.txid))
         }
@@ -1768,6 +1775,7 @@ mod tests {
             }
         });
         let finish = Finish::Voucher {
+            id: txid,
             until,
             network,
             raw: vec![vec![0xaa]],
@@ -1793,8 +1801,7 @@ mod tests {
         wallet.await.expect("wallet task");
         relay.abort();
         assert!(sessions.saved().await.is_some());
-        assert_eq!(result.1, None);
-        assert_eq!(result.0.accepted.id, txid);
+        assert_eq!(sent(&result), txid);
         let (raw, announce) = pool.submitted.lock().await.take().expect("submitted");
         assert_eq!(raw, vec![vec![0xaa]]);
         match announce {
@@ -1934,6 +1941,7 @@ mod tests {
         )));
         let sessions = Sessions::default();
         let finish = Finish::Voucher {
+            id: txid,
             until,
             network,
             raw: vec![vec![0xaa]],
@@ -1957,7 +1965,7 @@ mod tests {
         .expect("session succeeds");
         wallet.await.expect("wallet task");
         relay.abort();
-        assert_eq!(result.1, None);
+        assert_eq!(sent(&result), txid);
         let (_, announce) = pool.submitted.lock().await.take().unwrap();
         match announce {
             Announce::Visitor(Some(voucher)) => {
@@ -2094,11 +2102,9 @@ mod tests {
             network,
             genesis,
             raw: vec![vec![0xbb]],
-            way: "fast",
         };
-        let (submitted, way) = apply_finish(finish, &signature, &pool).await.unwrap();
-        assert_eq!(way, Some("fast"));
-        assert_eq!(submitted.accepted.id, txid);
+        let status = apply_finish(finish, &signature, &pool).await.unwrap();
+        assert_eq!(sent(&status), txid);
         let (raw, announce) = pool.submitted.lock().await.take().unwrap();
         assert_eq!(raw, vec![vec![0xbb]]);
         match announce {
@@ -2108,6 +2114,59 @@ mod tests {
             }
             _ => panic!("expected a claim note"),
         }
+    }
+
+    /// A pool that takes nothing.
+    struct RefusingPool(Refused);
+
+    impl Pool for RefusingPool {
+        async fn worth(&self, keys: &[KeyHash]) -> Option<Vec<u64>> {
+            Some(vec![42; keys.len()])
+        }
+
+        async fn submit(
+            &self,
+            _raw: Vec<Vec<u8>>,
+            _announce: Announce,
+        ) -> Result<Submitted, Refused> {
+            Err(self.0.clone())
+        }
+    }
+
+    /// A signature in the form a wallet gives it.
+    const SIGNATURE: &str =
+        "H/mzy5+5Fm+EooCaer1daNEoxZIySWMG5z0nltbDsTQkXLtxnEbYsx50nq6Jn82QZkuEPAeOX8AiOmb2sIdSs7M=";
+
+    /// The other one may be on its way in private.
+    #[tokio::test]
+    async fn a_visitor_does_not_read_which_transaction_spends_the_coin() {
+        let fixture = fixture();
+        let other = format!("{} won the same-block draw", Txid::from_byte_array([7; 32]));
+        let pool = RefusingPool(Refused::Held(other));
+        let status = apply_finish(voucher_finish(&fixture), SIGNATURE, &pool).await;
+        let Ok(JobStatus::Told(Outcome::Refused(refused))) = status else {
+            panic!("{status:?}");
+        };
+        let without_name = "another transaction here spends the same coin";
+        assert_eq!(refused, Refused::Held(without_name.to_string()));
+    }
+
+    /// The node keeps it with its ticket, so the signing did not fail.
+    #[tokio::test]
+    async fn a_signed_transaction_without_a_verdict_waits() {
+        let fixture = fixture();
+        let pool = RefusingPool(Refused::NoVerdict {
+            reason: "the tip moved".to_string(),
+            kept: true,
+        });
+        let status = apply_finish(voucher_finish(&fixture), SIGNATURE, &pool).await;
+        let Ok(JobStatus::Told(Outcome::Waits { id, reason })) = status else {
+            panic!("{status:?}");
+        };
+        assert_eq!(
+            (id, reason.as_deref()),
+            (fixture.txid, Some("the tip moved"))
+        );
     }
 
     #[tokio::test]
@@ -2375,18 +2434,6 @@ mod tests {
         let page = job_page(&site, &signing).into_string();
         assert!(page.contains("bchtest:qtest"));
         assert!(page.contains("Approve the signature request"));
-        assert!(!page.contains("<script"));
-        let sent = Job::new(
-            JobStatus::Done {
-                submitted: fake_submitted(Txid::from_byte_array([0x33; 32])),
-                way: Some("fast"),
-            },
-            PAGE,
-        );
-        let page = job_page(&site, &sent).into_string();
-        assert!(page.contains("Sent."));
-        assert!(page.contains("fast"));
-        assert!(!page.contains("http-equiv=\"refresh\""));
         assert!(!page.contains("<script"));
     }
 }

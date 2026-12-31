@@ -23,10 +23,15 @@ use super::wizard;
 use super::{FORM, PAGE};
 use crate::api::dashboard::DashboardState;
 use crate::api::endpoints::out_of_band::OutOfBand;
+use crate::api::server::WebOptions;
+use axum::Extension;
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+#[cfg(test)]
+use bitcoin::Txid;
 use bitcoin::hashes::{Hash, sha256};
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
@@ -35,7 +40,6 @@ use futures::{SinkExt, StreamExt};
 use hkdf::Hkdf;
 use p2poolv2_lib::address::payout_address::PayoutAddress;
 use p2poolv2_lib::config::BitcoinCashNetwork;
-use p2poolv2_lib::out_of_band::notes::Submitted;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::sync::Arc;
@@ -199,6 +203,7 @@ pub(crate) async fn start_visitor_for_test(
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
     let finish = wizard::Finish::Voucher {
+        id: Txid::from_byte_array([0x22; 32]),
         until: 123_456,
         network,
         raw: vec![vec![0xaa]],
@@ -262,12 +267,8 @@ async fn spawn_session(
             &job, saved, pairing, &line, finish, &notes, &sessions, reuse, &relay,
         )
         .await;
-        let mut state = job.lock().await;
-        state.status = match outcome {
-            Ok((submitted, way)) => JobStatus::Done { submitted, way },
-            Err(reason) => JobStatus::Failed { reason },
-        };
-        state.changed = std::time::Instant::now();
+        let status = outcome.unwrap_or_else(|reason| JobStatus::Failed { reason });
+        job.lock().await.show(status);
     });
     Ok(token)
 }
@@ -1060,7 +1061,7 @@ async fn run_session_on<P: wizard::Pool>(
     sessions: &Sessions,
     reuse: bool,
     relay: &RelayConfig,
-) -> Result<(Submitted, Option<&'static str>), String> {
+) -> Result<JobStatus, String> {
     let network = finish.network();
     let chain = chain_id(network);
     let mut relay = RelayClient::connect(&relay.relay()).await?;
@@ -1081,13 +1082,9 @@ async fn run_session_on<P: wizard::Pool>(
         relay.subscribe(&session.topic).await?;
     }
 
-    {
-        let mut state = job.lock().await;
-        state.status = JobStatus::Connecting {
-            wallet: session.wallet_name.clone(),
-        };
-        state.changed = std::time::Instant::now();
-    }
+    job.lock().await.show(JobStatus::Connecting {
+        wallet: session.wallet_name.clone(),
+    });
     let result =
         run_connected_session(&mut relay, &mut session, chain, line, finish, notes, job).await;
     if reuse {
@@ -1107,7 +1104,7 @@ async fn run_connected_session<P: wizard::Pool>(
     finish: wizard::Finish,
     notes: &P,
     job: &Arc<Mutex<Job>>,
-) -> Result<(Submitted, Option<&'static str>), String> {
+) -> Result<JobStatus, String> {
     let network = finish.network();
     let addresses_value =
         wallet_request(relay, session, chain, "bch_getAddresses", json!({})).await?;
@@ -1119,14 +1116,10 @@ async fn run_connected_session<P: wizard::Pool>(
         .map(str::to_string)
         .collect();
     let chosen = find_share_address(&addresses, network, notes).await?;
-    {
-        let mut state = job.lock().await;
-        state.status = JobStatus::Signing {
-            wallet: session.wallet_name.clone(),
-            address: chosen.address.clone(),
-        };
-        state.changed = std::time::Instant::now();
-    }
+    job.lock().await.show(JobStatus::Signing {
+        wallet: session.wallet_name.clone(),
+        address: chosen.address.clone(),
+    });
     let signature_value = wallet_request(
         relay,
         session,
@@ -1173,18 +1166,21 @@ async fn run_connected_session<P: wizard::Pool>(
 /// The status page for a WalletConnect session token.
 pub(crate) async fn status_page(
     State(dashboard): State<Arc<DashboardState>>,
+    Extension(web): Extension<WebOptions>,
     Path(token): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
     let sessions = dashboard
         .app
         .out_of_band
         .as_ref()
         .map(|out| out.walletconnect.jobs());
-    status_page_for(&dashboard, sessions, &token).await
+    status_page_for(&dashboard, &web, &headers, sessions, &token).await
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::Outcome;
     use super::*;
     use base64::prelude::BASE64_STANDARD;
     use bitcoin::hashes::Hash;
@@ -1192,7 +1188,8 @@ mod tests {
     use bitcoin::{NetworkKind, PrivateKey, Txid};
     use p2poolv2_lib::address::bch_share::{CashAddrType, encode_cashaddr};
     use p2poolv2_lib::out_of_band::note::KeyHash;
-    use p2poolv2_lib::out_of_band::notes::Announce;
+    use p2poolv2_lib::out_of_band::notes::{Announce, Submitted};
+    use p2poolv2_lib::out_of_band::service::Refused;
     use p2poolv2_lib::out_of_band::voucher;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1227,7 +1224,7 @@ mod tests {
             &self,
             _raw: Vec<Vec<u8>>,
             announce: Announce,
-        ) -> Result<Submitted, String> {
+        ) -> Result<Submitted, Refused> {
             *self.submitted.lock().await = Some(announce);
             Ok(Submitted {
                 accepted: p2poolv2_lib::out_of_band::service::Accepted {
@@ -1534,6 +1531,7 @@ mod tests {
 
     fn finish(ticket: &Ticket) -> wizard::Finish {
         wizard::Finish::Voucher {
+            id: ticket.txid,
             until: ticket.until,
             network: BitcoinCashNetwork::Chipnet,
             raw: vec![vec![0xaa]],
@@ -1687,7 +1685,7 @@ mod tests {
         .expect("session succeeds");
         wallet.await.expect("wallet task");
         relay.abort();
-        assert_eq!(result.1, None);
+        assert!(matches!(result, JobStatus::Told(Outcome::Sent { .. })));
         let announce = pool.submitted.lock().await.take().unwrap();
         match announce {
             Announce::Visitor(Some(voucher)) => {
@@ -1772,7 +1770,7 @@ mod tests {
         .expect("session succeeds");
         wallet.await.expect("wallet task");
         relay.abort();
-        assert_eq!(result.1, None);
+        assert!(matches!(result, JobStatus::Told(Outcome::Sent { .. })));
         assert!(pool.submitted.lock().await.is_some());
     }
 
@@ -1949,7 +1947,7 @@ mod tests {
         wallet.await.unwrap();
         relay.abort();
         assert!(waited >= Duration::from_millis(250), "{waited:?}");
-        assert_eq!(result.1, None);
+        assert!(matches!(result, JobStatus::Told(Outcome::Sent { .. })));
         assert!(pool.submitted.lock().await.is_some());
     }
 
@@ -2181,7 +2179,7 @@ mod tests {
         .expect("session succeeds");
         wallet.await.unwrap();
         relay.abort();
-        assert_eq!(result.1, None);
+        assert!(matches!(result, JobStatus::Told(Outcome::Sent { .. })));
         assert!(pool.submitted.lock().await.is_some());
         let saved = sessions.saved().await.expect("session kept");
         assert!(saved.methods.iter().any(|method| method == "bch_extra"));

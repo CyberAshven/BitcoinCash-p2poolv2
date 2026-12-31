@@ -30,12 +30,17 @@ use super::wizard;
 use super::{FORM, PAGE};
 use crate::api::dashboard::DashboardState;
 use crate::api::endpoints::out_of_band::OutOfBand;
+use crate::api::server::WebOptions;
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, KeyInit};
+use axum::Extension;
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+#[cfg(test)]
+use bitcoin::Txid;
 use bitcoin::hashes::{Hash, hash160, sha256};
 use bitcoin::secp256k1::{Parity, PublicKey as SecpPublicKey, SecretKey, XOnlyPublicKey, ecdh};
 use flate2::Compression;
@@ -45,7 +50,6 @@ use futures::{SinkExt, StreamExt};
 use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp};
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::node::relay_socket::RelaySocket;
-use p2poolv2_lib::out_of_band::notes::Submitted;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -211,6 +215,7 @@ pub(crate) async fn start_visitor_for_test(
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
     let finish = wizard::Finish::Voucher {
+        id: Txid::from_byte_array([0x22; 32]),
         until: 123_456,
         network,
         raw: vec![vec![0xaa]],
@@ -310,12 +315,8 @@ async fn spawn_session(
             &relay,
         )
         .await;
-        let mut state = job.lock().await;
-        state.status = match outcome {
-            Ok((submitted, way)) => JobStatus::Done { submitted, way },
-            Err(reason) => JobStatus::Failed { reason },
-        };
-        state.changed = std::time::Instant::now();
+        let status = outcome.unwrap_or_else(|reason| JobStatus::Failed { reason });
+        job.lock().await.show(status);
     });
     Ok(token)
 }
@@ -996,7 +997,7 @@ async fn run_session_on<P: wizard::Pool>(
     sessions: &Sessions,
     reuse: bool,
     relay: &WalletRelay,
-) -> Result<(Submitted, Option<&'static str>), String> {
+) -> Result<JobStatus, String> {
     let keys = Keys::parse(secret_hex).map_err(|error| error.to_string())?;
     let dapp_pubkey = keys.public_key().to_hex();
     let cursor = if reuse { sessions.cursor().await } else { None };
@@ -1028,20 +1029,16 @@ async fn run_session_with_relay<P: wizard::Pool>(
     sessions: &Sessions,
     reuse: bool,
     job: &Arc<Mutex<Job>>,
-) -> Result<(Submitted, Option<&'static str>), String> {
+) -> Result<JobStatus, String> {
     let chain = chain_id(finish.network());
     let session = match saved {
         Some(session) => session,
         None => establish_session(relay, keys, secret_hex, chain, reuse, sessions).await?,
     };
-    {
-        let mut state = job.lock().await;
-        state.status = JobStatus::Waiting {
-            wallet: "CashConnect wallet".to_string(),
-            note: ACTION_NOTE.to_string(),
-        };
-        state.changed = std::time::Instant::now();
-    }
+    job.lock().await.show(JobStatus::Waiting {
+        wallet: "CashConnect wallet".to_string(),
+        note: ACTION_NOTE.to_string(),
+    });
     let proof = match request_ticket_signature(relay, keys, secret_hex, &session, line).await {
         Ok(proof) => proof,
         Err(ActionFailure::SessionGone(reason)) | Err(ActionFailure::Other(reason)) => {
@@ -1065,14 +1062,16 @@ async fn run_session_with_relay<P: wizard::Pool>(
 /// The status page for a CashConnect session token.
 pub(crate) async fn status_page(
     State(dashboard): State<Arc<DashboardState>>,
+    Extension(web): Extension<WebOptions>,
     Path(token): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
     let sessions = dashboard
         .app
         .out_of_band
         .as_ref()
         .map(|out| out.cashconnect.jobs());
-    status_page_for(&dashboard, sessions, &token).await
+    status_page_for(&dashboard, &web, &headers, sessions, &token).await
 }
 
 #[cfg(test)]
@@ -1083,7 +1082,8 @@ mod tests {
     use bitcoin::{NetworkKind, PrivateKey, Txid};
     use p2poolv2_lib::address::bch_share::{CashAddrType, encode_cashaddr};
     use p2poolv2_lib::out_of_band::note::KeyHash;
-    use p2poolv2_lib::out_of_band::notes::Announce;
+    use p2poolv2_lib::out_of_band::notes::{Announce, Submitted};
+    use p2poolv2_lib::out_of_band::service::Refused;
     use p2poolv2_lib::out_of_band::voucher;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use tokio_tungstenite::connect_async;
@@ -1107,7 +1107,7 @@ mod tests {
             &self,
             _raw: Vec<Vec<u8>>,
             announce: Announce,
-        ) -> Result<Submitted, String> {
+        ) -> Result<Submitted, Refused> {
             *self.submitted.lock().await = Some(announce);
             Ok(Submitted {
                 accepted: p2poolv2_lib::out_of_band::service::Accepted {
@@ -1158,6 +1158,7 @@ mod tests {
 
     fn finish(ticket: &Ticket) -> wizard::Finish {
         wizard::Finish::Voucher {
+            id: ticket.txid,
             until: ticket.until,
             network: BitcoinCashNetwork::Chipnet,
             raw: vec![vec![0xaa]],
@@ -1877,11 +1878,7 @@ mod tests {
         mode: WalletMode,
         saved: bool,
         clear_on_gone: bool,
-    ) -> (
-        Result<(Submitted, Option<&'static str>), String>,
-        Sessions,
-        usize,
-    ) {
+    ) -> (Result<JobStatus, String>, Sessions, usize) {
         let ticket = ticket();
         let (sandbox_secret, sandbox_public) = sandbox_key();
         let pool = FakePool {

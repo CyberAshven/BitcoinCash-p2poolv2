@@ -11,7 +11,7 @@ use super::out_of_band::{
 use super::*;
 use crate::api::dashboard::out_of_band::connector::JobStatus;
 use crate::api::dashboard::out_of_band::visit::{MAX_VISIT_BYTES, MAX_VISITS, VISIT_WAIT};
-use crate::api::dashboard::out_of_band::{PAGE, cashconnect, walletconnect, wizard};
+use crate::api::dashboard::out_of_band::{Outcome, PAGE, cashconnect, walletconnect, wizard};
 use bitcoin::hashes::Hash;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::bar::Route;
@@ -338,6 +338,33 @@ async fn a_wallet_connection_shows_its_state_without_script() {
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert!(page.contains("no shares"));
     assert!(!page.contains("<script"));
+}
+
+/// As after a pasted signature, not as a connection that failed.
+#[tokio::test]
+async fn a_transaction_signed_in_a_wallet_waits_for_its_verdict() {
+    let node = PublicNode::new(Vec::new()).await;
+    let id = payload().id();
+    let waits = JobStatus::Told(Outcome::Waits {
+        id,
+        reason: Some("the tip moved".to_string()),
+    });
+    let sessions = &node.state.out_of_band.as_ref().unwrap().wizard;
+    sessions
+        .insert_for_test("deadbeef".to_string(), waits, PAGE)
+        .await;
+    let (status, page, headers) = get_with(
+        &node.state,
+        "/dashboard/transaction/wizard/deadbeef",
+        public(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(page.contains("It waits for its turn."), "{page}");
+    assert!(page.contains(&format!("/dashboard/transaction?id={id}")));
+    assert!(!page.contains("did not complete"));
+    assert!(!page.contains("http-equiv=\"refresh\""));
 }
 
 /// Nobody's shares count before that, on a node that has just started.
