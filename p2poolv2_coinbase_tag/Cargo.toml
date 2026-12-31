@@ -16,3 +16,6 @@ publish.workspace = true
 [lib]
 name = "p2poolv2_coinbase_tag"
 path = "src/lib.rs"
+
+[lints]
+workspace = true

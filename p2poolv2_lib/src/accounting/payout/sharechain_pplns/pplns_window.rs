@@ -106,8 +106,15 @@ const MIN_SIZING_BLOCK_DIFFICULTY: u128 = 1;
 /// declared job must keep them. A validator passes the bits in the share's
 /// own header. Both must use this function, so both size the window from the
 /// same number.
+///
+/// Bits that decode to a target of zero have the highest difficulty, like a
+/// target of one: the division has no result for them.
 pub fn bitcoin_block_difficulty(bits: CompactTarget, network: bitcoin::Network) -> u128 {
-    Target::from_compact(bits).difficulty(network)
+    let target = Target::from_compact(bits);
+    if target == Target::ZERO {
+        return u128::MAX;
+    }
+    target.difficulty(network)
 }
 
 /// The bitcoin block a coinbase pays, as far as its window needs it.
@@ -6661,6 +6668,40 @@ mod tests {
             bitcoin_block_difficulty(CompactTarget::from_consensus(0x1d00ffff), Network::Testnet);
 
         assert_eq!(difficulty, MIN_SIZING_BLOCK_DIFFICULTY);
+    }
+
+    #[test]
+    fn test_a_target_of_zero_has_the_highest_difficulty() {
+        let zero = CompactTarget::from_consensus(0);
+        let negative = CompactTarget::from_consensus(0x1d80_ffff);
+        let one = CompactTarget::from_consensus(0x0101_0000);
+
+        assert_eq!(Target::from_compact(zero), Target::ZERO);
+        assert_eq!(Target::from_compact(negative), Target::ZERO);
+        assert_eq!(Target::from_compact(one), Target::from_hex("0x1").unwrap());
+        assert_eq!(bitcoin_block_difficulty(zero, Network::Bitcoin), u128::MAX);
+        assert_eq!(
+            bitcoin_block_difficulty(negative, Network::Testnet),
+            u128::MAX
+        );
+        assert_eq!(bitcoin_block_difficulty(one, Network::Bitcoin), u128::MAX);
+    }
+
+    #[test]
+    fn test_block_difficulties_match_the_porting_vector() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../docs/porting/vectors/pplns.json"
+        ))
+        .unwrap();
+        let rows = vectors["block_difficulty"]["rows"].as_array().unwrap();
+
+        assert_eq!(rows.len(), 5);
+        for row in rows {
+            let bits = row["bits_compact_hex"].as_str().unwrap();
+            let bits = CompactTarget::from_consensus(u32::from_str_radix(bits, 16).unwrap());
+            let difficulty = bitcoin_block_difficulty(bits, Network::Bitcoin);
+            assert_eq!(row["difficulty"], difficulty.to_string(), "{bits:?}");
+        }
     }
 
     #[test]

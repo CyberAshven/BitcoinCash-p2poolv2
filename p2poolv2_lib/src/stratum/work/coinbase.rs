@@ -374,6 +374,15 @@ pub(crate) fn build_coinbase(
             message: "Empty output distribution".to_string(),
         });
     }
+    // Before the height goes into the scriptSig: a share header carries any
+    // number as its height.
+    let lock_time = height
+        .checked_sub(1)
+        .and_then(|height| u32::try_from(height).ok())
+        .and_then(|height| LockTime::from_height(height).ok())
+        .ok_or_else(|| WorkError {
+            message: "Error getting locktime from height".into(),
+        })?;
 
     let extranonce_bytes = match extranonce {
         Some(bytes) => bytes,
@@ -397,9 +406,6 @@ pub(crate) fn build_coinbase(
     outputs.extend(tree_output.cloned());
     append_default_witness_commitment(&mut outputs, default_witness_commitment);
     place_merge_mining_output(&mut outputs, merge_mining);
-    let lock_time = LockTime::from_height(height as u32 - 1).map_err(|_| WorkError {
-        message: "Error getting locktime from height".into(),
-    })?;
 
     let mut coinbase_tx = Transaction {
         version,
@@ -772,6 +778,49 @@ mod tests {
         let output = &coinbase.output[0];
         assert_eq!(output.value, value);
         assert_eq!(output.script_pubkey, addr.script_pubkey());
+    }
+
+    /// The coinbase of the block at `height`, paying one payee.
+    fn coinbase_at(height: i64) -> Result<Transaction, WorkError> {
+        build_bitcoin_coinbase_transaction(
+            Version::TWO,
+            &[bch_payout(1, 25_000_000)],
+            height,
+            PushBytesBuf::new(),
+            None,
+            b"P2Poolv2",
+            None,
+            0,
+            None,
+        )
+    }
+
+    /// The locktime is the height less one, and a locktime from 500,000,000
+    /// on is a time, so these are the first and the last height with one.
+    #[test]
+    fn test_the_first_and_the_last_height_with_a_locktime_are_built() {
+        assert_eq!(coinbase_at(1).unwrap().lock_time, LockTime::ZERO);
+        assert_eq!(
+            coinbase_at(500_000_000).unwrap().lock_time,
+            LockTime::from_height(499_999_999).unwrap()
+        );
+    }
+
+    /// Every other height is an error: it does not panic, and one past 32
+    /// bits does not get the locktime of a low block.
+    #[test]
+    fn test_a_height_without_a_locktime_is_refused() {
+        for height in [
+            i64::MIN,
+            -1,
+            0,
+            500_000_001,
+            1 << 32,
+            (1 << 32) + 1,
+            i64::MAX,
+        ] {
+            assert!(coinbase_at(height).is_err(), "height {height}");
+        }
     }
 
     #[test]

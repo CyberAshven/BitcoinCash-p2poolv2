@@ -444,7 +444,7 @@ impl NoteBook {
             return Some(Err(early));
         }
         // For as long as one of this node's own.
-        let expiry = self.next_height() - 1 + OWN_NOTE_BLOCKS;
+        let expiry = self.next_height() + OWN_NOTE_BLOCKS - 1;
         let relay = Relay {
             peer: None,
             claim: visitors_claim(payload, expiry)?,

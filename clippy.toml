@@ -1,0 +1,4 @@
+# Allow `.unwrap()` and `.expect()` inside `#[cfg(test)]` and `#[test]` code
+# when a crate opts into `clippy::unwrap_used` or `clippy::expect_used`.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

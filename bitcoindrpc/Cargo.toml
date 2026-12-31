@@ -37,3 +37,6 @@ wiremock = { workspace = true }
 
 [features]
 test-utils = ["wiremock"]
+
+[lints]
+workspace = true

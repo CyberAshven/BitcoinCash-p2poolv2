@@ -723,8 +723,8 @@ impl BchAsert {
 /// `None` where BCHN asserts instead: a zero reference or one above the
 /// limit, a negative tick difference, a non-positive half-life, an
 /// interval that does not divide 600, or a time so far off schedule that
-/// the fixed-point exponent would overflow (`|time_diff - tick_delta| >=
-/// 2^47`).
+/// the fixed-point exponent would overflow (`time_diff - tick_delta` from
+/// 2^47 on, or below `anchor_interval - 2^47`).
 pub fn calculate_asert(
     reference: U256,
     time_diff: i64,
@@ -753,7 +753,7 @@ pub fn calculate_asert(
         return None;
     }
     // C++ and Rust both truncate toward zero in integer division.
-    let exponent = (span - anchor_interval) * 65_536 / half_life;
+    let exponent = (span - anchor_interval).checked_mul(65_536)? / half_life;
     // `>>` on a negative i64 is arithmetic in both: it floors, so the
     // fraction below is always in 0..65536.
     let mut shifts = exponent >> 16;
