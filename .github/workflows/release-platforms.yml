@@ -1,9 +1,11 @@
 name: Release platforms
 
-# Builds and starts the node on macOS, ARM and Windows, where no other check
-# compiles it. It runs on the pull request that merges alpha into main, so a
-# failed build shows before the release tag moves: after that, old and new
-# files would stand side by side on the release page. It publishes nothing.
+# Builds the node on the machines that build a release, and asks it for its
+# version: Ubuntu 22.04 on x64 and ARM, macOS and Windows. The other checks
+# compile it only on a newer Ubuntu. It runs on the pull request that merges
+# alpha into main, so a failed build shows before the release tag moves: after
+# that, old and new files would stand side by side on the release page. It
+# publishes nothing.
 
 on:
   pull_request:
@@ -28,7 +30,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04-arm, windows-2022]
+        # Those that `dist plan` names, and that of release-windows.yml.
+        os: [macos-15, ubuntu-22.04, ubuntu-22.04-arm, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -36,12 +39,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # The profile and the packages of `dist build` in release.yml.
       - name: Build
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          cargo build --release --locked --bins
-          ./target/release/p2poolv2 --version
+          cargo build --profile dist --locked --workspace
+          ./target/dist/p2poolv2 --version
 
       # The settings for LLVM are those of release-windows.yml.
       - name: Build on Windows

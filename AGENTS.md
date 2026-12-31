@@ -43,8 +43,9 @@ This fork, `CyberAshven/BitcoinCash-p2poolv2`, has two branches:
      starts, cut a release with a mainnet share hash on day 2 or 3, and
      another after two weeks.
   2. Merge `alpha` into `main`. The pull request for it also builds the
-     node on macOS, ARM and Windows ("Release platforms"), where no other
-     check compiles it. Wait for all three: a failed build after step 4
+     node on the four machines that build a release ("Release platforms"):
+     Ubuntu 22.04 on x64 and ARM, macOS and Windows. No other check
+     compiles it there. Wait for all four: a failed build after step 4
      leaves old and new files mixed on the release page.
   3. Move the annotated `v0.0.1-alpha` tag to that `main` commit.
   4. Force-push the tag. CI then rebuilds and replaces every release
