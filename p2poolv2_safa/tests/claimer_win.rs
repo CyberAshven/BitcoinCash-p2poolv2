@@ -501,22 +501,26 @@ fn a_win_of_the_retired_deployment_cannot_claim_a_vault_of_this_covenant() {
         commitment: hex::decode("0300000011090500ffff001d").unwrap(),
     };
     assert_ne!(retired_covenant().lock_hash, deployed_covenant().lock_hash);
-    assert!(matches!(
-        build_win_claim(
-            &deployed_covenant(),
-            &deployment,
-            &win,
-            &VaultPoint {
-                txid: RETIRED_GENESIS_TXID.into(),
-                vout: 3,
-            },
-            &vault,
-            &[RETIRED_PAYOUT_SCRIPT.into()],
-            &[RETIRED_DONATION_SCRIPT.into()],
-            1,
-        ),
-        Err(ClaimError::Invalid(_))
-    ));
+    let refused = build_win_claim(
+        &deployed_covenant(),
+        &deployment,
+        &win,
+        &VaultPoint {
+            txid: RETIRED_GENESIS_TXID.into(),
+            vout: 3,
+        },
+        &vault,
+        &[RETIRED_PAYOUT_SCRIPT.into()],
+        &[RETIRED_DONATION_SCRIPT.into()],
+        1,
+    );
+    let Err(ClaimError::Invalid(message)) = refused else {
+        panic!("the win was taken: {refused:?}");
+    };
+    assert!(
+        message.starts_with("the covenant refuses this claim"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -532,22 +536,26 @@ fn real_win_against_another_thread_state_is_invalid() {
         token_amount: 525_000_000_000_000,
         commitment: hex::decode("020000002e130600ffff001d").unwrap(),
     };
-    assert!(matches!(
-        build_win_claim(
-            &deployed_covenant(),
-            &deployment,
-            &win,
-            &VaultPoint {
-                txid: GENESIS_TXID.into(),
-                vout: 2
-            },
-            &vault,
-            &[PAYOUT_SCRIPT.into()],
-            &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()],
-            1,
-        ),
-        Err(ClaimError::Invalid(_))
-    ));
+    let refused = build_win_claim(
+        &deployed_covenant(),
+        &deployment,
+        &win,
+        &VaultPoint {
+            txid: GENESIS_TXID.into(),
+            vout: 2,
+        },
+        &vault,
+        &[PAYOUT_SCRIPT.into()],
+        &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()],
+        1,
+    );
+    let Err(ClaimError::Invalid(message)) = refused else {
+        panic!("the win was taken: {refused:?}");
+    };
+    assert!(
+        message.starts_with("the covenant refuses this claim"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -563,22 +571,26 @@ fn real_win_against_another_state_of_the_same_thread_is_invalid() {
         token_amount: 525_000_000_000_000,
         commitment: hex::decode("000000002f130600ffff001d").unwrap(),
     };
-    assert!(matches!(
-        build_win_claim(
-            &deployed_covenant(),
-            &deployment,
-            &win,
-            &VaultPoint {
-                txid: GENESIS_TXID.into(),
-                vout: 0
-            },
-            &vault,
-            &[PAYOUT_SCRIPT.into()],
-            &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()],
-            1,
-        ),
-        Err(ClaimError::Invalid(_))
-    ));
+    let refused = build_win_claim(
+        &deployed_covenant(),
+        &deployment,
+        &win,
+        &VaultPoint {
+            txid: GENESIS_TXID.into(),
+            vout: 0,
+        },
+        &vault,
+        &[PAYOUT_SCRIPT.into()],
+        &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()],
+        1,
+    );
+    let Err(ClaimError::Invalid(message)) = refused else {
+        panic!("the win was taken: {refused:?}");
+    };
+    assert!(
+        message.starts_with("the covenant refuses this claim"),
+        "{message}"
+    );
 }
 
 /// A top-up moves the vault to another outpoint with more satoshis and leaves
