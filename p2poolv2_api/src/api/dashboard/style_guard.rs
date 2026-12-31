@@ -876,6 +876,24 @@ fn the_chart_empty_note_holds_the_svg_figure_height() {
     );
 }
 
+/// On a phone the chart's time range buttons go to a line of their own
+/// instead of running off the card.
+#[test]
+fn the_chart_heading_wraps_on_a_narrow_screen() {
+    let css = without_comments(&read(&assets_dir().join("pages.css")));
+    assert!(
+        css.contains(
+            ".panel h2.hashrate-head {\n  display: flex;\n  align-items: center;\n  \
+             flex-wrap: wrap;"
+        ),
+        "pages.css must let the chart heading wrap where its buttons do not fit"
+    );
+    assert!(
+        css.contains(".panel h2.hashrate-head .range-group {\n  margin-left: auto;\n}"),
+        "pages.css must not hold the range buttons at a width a phone does not have"
+    );
+}
+
 #[test]
 fn the_blocks_note_holds_its_height_before_data_arrives() {
     let css = without_comments(&read(&assets_dir().join("pages.css")));
