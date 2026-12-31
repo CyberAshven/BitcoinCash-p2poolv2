@@ -728,7 +728,7 @@ What has moved its vaults so far:
 | `a85e6e7ab92b834ec3a48ab377714410b134da94a21cdc6fdd1c43ca4d31e5a8` | 0 | First claim: 2,357 bytes, 2,448-satoshi fee; 4,900,500,000 units to the miner, 50,000,000 donation, 49,500,000 fee recipient | 398,155, 339,021 | 398,211 |
 | `a337032f5f51f3ec5a25911fd199ad8874f77cae15dce905ad9969215b92ca91` | 0 | Top-up of 500,000 satoshis: 1,725 bytes, 1,900-satoshi fee from the giver's coin | none | 398,285 |
 | `bcb42dc219d4eec7215e01493e02a848e5c1b72286982cf19021c89c636a28fa` | 0 | Second claim, with a win from before the top-up: 2,453 bytes, 2,544-satoshi fee; the same three amounts | 398,285, 339,034 | 398,293 |
-| `4ef7085af7784a4f1a50ab4e900a05ebfa3fbd3496f2f59312ca8a44da3a0ac6` | 1 | First claim of this thread: 2,453 bytes, 2,544-satoshi fee; the same three amounts | 398,283, 339,034 | THREAD1BLOCK |
+| `4ef7085af7784a4f1a50ab4e900a05ebfa3fbd3496f2f59312ca8a44da3a0ac6` | 1 | First claim of this thread: 2,453 bytes, 2,544-satoshi fee; the same three amounts | 398,283, 339,034 | 398,298 |
 
 The claimer of thread 0 was killed after it had written the second win into
 its journal. A new one, set to wait 1 to 5 seconds, kept the time that the
