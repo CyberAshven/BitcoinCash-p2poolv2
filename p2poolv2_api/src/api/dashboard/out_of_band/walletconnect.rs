@@ -1568,14 +1568,15 @@ mod tests {
 
     /// Answer the node's proposal as a wallet that shares `account` and allows
     /// what is asked for, with a ping on each topic. Returns the topic and the
-    /// key of the session.
+    /// key of the session, and the methods the node asked for.
     async fn approve(
         ws: &mut RelaySocket,
         pairing_topic: &str,
         pairing_key: &[u8; 32],
         account: &str,
-    ) -> (String, [u8; 32]) {
+    ) -> (String, [u8; 32], Value) {
         let proposal = read_wallet_message(ws, pairing_key).await;
+        let methods = proposal["params"]["optionalNamespaces"]["bch"]["methods"].clone();
         assert_eq!(proposal["method"], "wc_sessionPropose");
         let ping = json!({"id": 55, "jsonrpc": "2.0", "method": "wc_pairingPing", "params": {}});
         wallet_publish(ws, pairing_topic, pairing_key, ping).await;
@@ -1610,7 +1611,7 @@ mod tests {
                 "namespaces": {
                     "bch": {
                         "accounts": [account],
-                        "methods": proposal["params"]["optionalNamespaces"]["bch"]["methods"],
+                        "methods": methods,
                         "events": ["addressesChanged"],
                     }
                 },
@@ -1622,7 +1623,7 @@ mod tests {
             },
         });
         wallet_publish(ws, &session_topic, &session_key, settle).await;
-        (session_topic, session_key)
+        (session_topic, session_key, methods)
     }
 
     /// Read on until this node sends the wallet a message that `matches`.
@@ -1690,7 +1691,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
             let account = format!("bch:bchtest:{}", ticket_for_wallet.address);
-            let (session_topic, session_key) =
+            let (session_topic, session_key, _) =
                 approve(&mut ws, &pairing_topic, &pairing_key, &account).await;
             saw_proposal_wallet.store(false, Ordering::Relaxed);
             wallet_serve(
@@ -1996,7 +1997,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
             let mainnet = "bch:bitcoincash:qtest";
-            let (_, session_key) = approve(&mut ws, &pairing_topic, &pairing_key, mainnet).await;
+            let (_, session_key, _) = approve(&mut ws, &pairing_topic, &pairing_key, mainnet).await;
             wait_for(&mut ws, &session_key, |message| message["id"] == 77).await
         });
         let error = run_session_on(
@@ -2147,9 +2148,11 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
             let account = format!("bch:bchtest:{}", ticket.address);
-            let (topic, key) = approve(&mut ws, &pairing_topic, &pairing_key, &account).await;
+            let (topic, key, methods) =
+                approve(&mut ws, &pairing_topic, &pairing_key, &account).await;
             let addresses = json!([ticket.address, paid_address]);
-            show_addresses(&mut ws, &topic, &key, addresses).await
+            let next = show_addresses(&mut ws, &topic, &key, addresses).await;
+            (methods, next)
         });
         let sessions = Sessions::default();
         let status = run_session_on(
@@ -2166,8 +2169,9 @@ mod tests {
         .unwrap();
         //* The key that has shares keeps them.
         assert_login(&status, owner, paid);
-        let next = wallet.await.unwrap();
+        let (methods, next) = wallet.await.unwrap();
         relay.abort();
+        assert_eq!(methods, json!(["bch_getAddresses"]));
         assert_eq!(next["method"], "wc_sessionDelete");
         assert!(sessions.saved().await.is_none());
     }
