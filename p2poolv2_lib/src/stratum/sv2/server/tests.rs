@@ -28,6 +28,8 @@ use crate::test_utils::{
     test_verify_payout_outputs_request,
 };
 use crate::test_utils::{make_test_share_address, setup_test_chain_store_handle};
+#[cfg(target_os = "linux")]
+use crate::utils::tcp_listener::ACCEPT_ERROR_DELAY;
 use binary_sv2::U256;
 use binary_sv2::{B016M, B032, B064K, B0255, Seq064K};
 use bitcoin::consensus::{deserialize, serialize};
@@ -108,6 +110,42 @@ async fn withdrawing_work_closes_the_sv2_connection() {
         .expect("withdrawal must close a connection holding previous work")
         .unwrap();
     assert_eq!(permits.available_permits(), 1);
+}
+
+/// A node with no file descriptor left cannot take the miner that waits at its
+/// port, so every accept fails at once. The listener keeps trying, and the
+/// pause between two attempts keeps it from filling the disk with one error.
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn a_failing_accept_is_retried_after_a_pause() {
+    let (log, _capture) = TestLog::capture();
+    let (_shutdown_sender, shutdown) = watch::channel(());
+    let started = Instant::now();
+
+    let served = timeout(
+        ACCEPT_ERROR_DELAY * 3,
+        serve(
+            TcpListenerSet::refusing_accepts(),
+            Arc::new(Semaphore::new(1)),
+            PoolTransactionCache::new(),
+            None,
+            None,
+            None,
+            None,
+            false,
+            shutdown,
+        ),
+    )
+    .await;
+
+    assert!(served.is_err(), "the listener stopped on a failed accept");
+    let pauses = started.elapsed().as_millis() / ACCEPT_ERROR_DELAY.as_millis();
+    let failures = log.text().matches("Stratum V2 accept failed").count();
+    assert!(failures >= 2, "{failures} attempts");
+    assert!(
+        failures as u128 <= pauses + 1,
+        "{failures} attempts within {pauses} pauses"
+    );
 }
 
 #[tokio::test]

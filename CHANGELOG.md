@@ -1163,6 +1163,14 @@ genesis re-pin.
 
 ### Fixed
 
+- A node that runs out of open files no longer fills its disk with one line.
+  Every accept on the Stratum V2 port then fails at once while the miner that
+  asked keeps waiting, and the node tried again without a pause: 1.4 GB of
+  `Stratum V2 accept failed` in 14 seconds. It now waits 100 ms after a failed
+  accept, as the Electrum server did, and takes the miner once files are free
+  again. The compose files for Docker and Umbrel set the limit to 65,536 files,
+  as the systemd units do: Docker 29 and later give a container 1,024. No
+  share-chain rule, message or store change.
 - A node restarted in the middle of its first share-chain sync now finishes it.
   With more than 512 shares stored but not yet validated, it confirmed 512 of
   them after every start and then hardly any, and its log filled with
