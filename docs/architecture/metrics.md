@@ -257,8 +257,9 @@ persisted: at startup `work_since_last_block_from_chain` sums the difficulty
 of the confirmed shares above the last accepted find (or genesis), so work
 already done survives a restart. A find has no share when its hash met a
 minimum-difficulty target and was too weak for one, which is ordinary on
-chipnet. The sum then starts above the height the share chain had when that
-find reset the counter, kept beside its effort snapshot (store schema 14b).
+chipnet. The sum then starts above the height the share chain had just after
+that find reset the counter, kept beside its effort snapshot (store schema
+14b).
 A find without a share from before this height was kept is passed over when a
 find at a greater Bitcoin Cash height has a share or a kept height. When it
 is the newest find, the counter starts at zero with a warning: counting back

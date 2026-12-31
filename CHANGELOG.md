@@ -1242,11 +1242,12 @@ genesis re-pin.
   share. On chipnet a block at minimum difficulty can have a hash that is
   enough for the block and too weak for a share. One such block made every
   start begin at zero. The node now keeps the height the share chain had when a
-  found block reset the effort, and counts from there. A block without a share
-  that was found before this change is passed over when a later one has its
-  share or its height; while it is the newest, the effort starts at zero with a
-  warning. No share-chain rule or message change. The store holds one small
-  entry more for each found block, which an older version does not read.
+  found block reset the effort, and counts from there when that block has no
+  share. A block without a share that was found before this change is passed
+  over when a later one has its share or its height; while it is the newest,
+  the effort starts at zero with a warning. No share-chain rule or message
+  change. The store holds one small entry more for each block that resets the
+  effort, which an older version does not read.
 - A miner on a job at the minimum is paid for all of its work. Such a job
   credits a full share with no more than a weak share, and a device keeps to
   itself every hash below its own difficulty. The node allowed that

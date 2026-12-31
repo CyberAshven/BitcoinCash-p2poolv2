@@ -493,6 +493,46 @@ fn test_effort_snapshot_without_a_share_chain_has_no_reset_height() {
     );
 }
 
+/// A height of the share chain that cannot be read costs that height alone:
+/// the snapshot is written all the same.
+#[test]
+fn test_effort_snapshot_is_kept_when_the_confirmed_height_is_unreadable() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let block_height = store.db.cf_handle(&ColumnFamily::BlockHeight).unwrap();
+    store
+        .db
+        .put_cf(&block_height, "meta:top_confirmed_height", [1u8])
+        .unwrap();
+    assert!(matches!(
+        store.get_top_confirmed_height(),
+        Err(StoreError::Serialization(_))
+    ));
+    let block = accepted_block(100);
+    let snapshot = EffortSnapshot {
+        work: 460.5,
+        network_difficulty: Some(447_000.0),
+    };
+    assert!(store.record_accepted_found_block(&block).unwrap());
+
+    store
+        .set_accepted_found_block_effort(&block.bitcoin_blockhash, snapshot)
+        .unwrap();
+
+    assert_eq!(
+        store
+            .get_effort_reset_height(&block.bitcoin_blockhash)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .get_accepted_found_block_effort(&block.bitcoin_blockhash)
+            .unwrap(),
+        Some(snapshot)
+    );
+}
+
 /// An accepted block at `bitcoin_height` whose hash is that height's low
 /// byte repeated.
 fn accepted_block(bitcoin_height: u64) -> FoundBlock {

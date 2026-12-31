@@ -1045,12 +1045,13 @@ pub fn work_since_last_block_from_chain(
 /// genesis share's when no block has been accepted yet. A block BCHN accepted
 /// and a Bitcoin Cash reorganisation later orphaned still counts: the live
 /// counter reset when BCHN accepted it and is not wound back when it is
-/// orphaned, so a restart starts the window where the running node had.
+/// orphaned, so a restart does not count back past it either.
 ///
 /// A found block without that height (no share, and accepted before the
 /// height of a reset was kept) is passed over when one at a greater Bitcoin
-/// Cash height has it: that one was found later, so the window starts above
-/// both. Otherwise the block may be the newest, and its error is returned.
+/// Cash height has it: that one was normally found later, so the window
+/// starts above both. Otherwise the block may be the newest, and its error is
+/// returned.
 fn effort_anchor_height(chain_store_handle: &ChainStoreHandle) -> Result<u32, StoreError> {
     let genesis_hash = chain_store_handle
         .get_genesis_blockhash()
@@ -1081,20 +1082,20 @@ fn effort_anchor_height(chain_store_handle: &ChainStoreHandle) -> Result<u32, St
 }
 
 /// The confirmed height at which `found_block` ended a round: its share's, or
-/// for a block without a share the height of the confirmed chain when it reset
-/// the running counter. A block has no share when its hash met a
+/// for a block without a share the height of the confirmed chain kept when it
+/// reset the running counter. A block has no share when its hash met a
 /// minimum-difficulty target and was too weak for one.
 fn round_end_height(
     chain_store_handle: &ChainStoreHandle,
     found_block: &FoundBlock,
 ) -> Result<u32, StoreError> {
     match share_confirmed_height(chain_store_handle, &found_block.share_blockhash) {
-        Ok(share_height) => Ok(share_height),
-        Err(error) => chain_store_handle
+        Err(StoreError::NotFound(missing)) => chain_store_handle
             .store_handle()
             .store()
             .get_effort_reset_height(&found_block.bitcoin_blockhash)?
-            .ok_or(error),
+            .ok_or(StoreError::NotFound(missing)),
+        share_height => share_height,
     }
 }
 
@@ -1936,6 +1937,53 @@ mod tests {
         assert!(store.record_accepted_found_block(&without_share).unwrap());
         store
             .set_accepted_found_block_effort(&without_share.bitcoin_blockhash, snapshot)
+            .unwrap();
+        let mut next_share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(blocks[3].block_hash().to_string())
+            .time(1_700_000_004)
+            .add_transaction(test_funding_transaction(funding_outpoint(&blocks[3]), 4))
+            .build();
+        next_share.template_merkle_branches = vec![TxMerkleNode::from_byte_array([4u8; 32])];
+        confirm_test_block(&chain_store_handle, &next_share).await;
+
+        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+
+        let expected = bitcoin::Target::from_compact(next_share.header.bits).difficulty_float();
+        assert_eq!(work, expected);
+    }
+
+    /// The first find after an update to a node that keeps the height of a
+    /// reset: the older find has neither its share nor a height, and is passed
+    /// over because the newest one, also without a share, has its height.
+    #[tokio::test]
+    async fn test_effort_seed_passes_over_an_older_found_block_without_a_kept_height() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 3).await;
+        let older = FoundBlock {
+            bitcoin_height: 900_000,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([1u8; 32]),
+            share_blockhash: bitcoin::BlockHash::from_byte_array([0xee; 32]),
+            bitcoin_time: 1_700_000_001,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let newest = FoundBlock {
+            bitcoin_height: 900_001,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([2u8; 32]),
+            share_blockhash: bitcoin::BlockHash::from_byte_array([0xef; 32]),
+            bitcoin_time: 1_700_000_003,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let snapshot = EffortSnapshot {
+            work: 2.0,
+            network_difficulty: None,
+        };
+        let store = chain_store_handle.store_handle().store();
+        assert!(store.record_accepted_found_block(&older).unwrap());
+        assert!(store.record_accepted_found_block(&newest).unwrap());
+        store
+            .set_accepted_found_block_effort(&newest.bitcoin_blockhash, snapshot)
             .unwrap();
         let mut next_share = TestShareBlockBuilder::new()
             .prev_share_blockhash(blocks[3].block_hash().to_string())

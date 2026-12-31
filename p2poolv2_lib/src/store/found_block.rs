@@ -33,6 +33,7 @@ use bitcoin::consensus::encode::{self, Decodable, Encodable};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use tracing::warn;
 
 /// Size of the big endian bitcoin height prefix in a block record key.
 const HEIGHT_KEY_PREFIX_LENGTH: usize = 8;
@@ -455,10 +456,15 @@ impl Store {
     }
 
     /// Keep the effort snapshot taken when a find reset the block effort
-    /// metric, and the height of the confirmed share chain at that moment,
-    /// written right after [`Self::record_accepted_found_block`] inserts the
-    /// accepted block. Both are annotations: if they cannot be written the
-    /// accepted block still stands, without effort.
+    /// metric, and the height of the confirmed share chain, written right
+    /// after [`Self::record_accepted_found_block`] inserts the accepted
+    /// block. Both are annotations: if they cannot be written the accepted
+    /// block still stands, without effort, and a height that cannot be read
+    /// is logged and left out.
+    ///
+    /// The height is read here, just after the reset. An effort counted from
+    /// it leaves out a share confirmed between the two, so it can be too low
+    /// by that share and never too high.
     pub(crate) fn set_accepted_found_block_effort(
         &self,
         bitcoin_blockhash: &BlockHash,
@@ -482,7 +488,9 @@ impl Store {
             ),
             // No share chain yet, so there is no height to keep.
             Err(StoreError::NotFound(_)) => {}
-            Err(error) => return Err(error),
+            Err(error) => warn!(
+                "Cannot keep the share chain height for found block {bitcoin_blockhash}: {error}"
+            ),
         }
         self.commit_batch(batch)?;
         Ok(())
@@ -498,9 +506,10 @@ impl Store {
         self.get_effort_entry(effort_key(bitcoin_blockhash))
     }
 
-    /// The height of the confirmed share chain when an accepted block reset
-    /// the block effort metric, `None` for a block without a snapshot or one
-    /// accepted before this height was kept.
+    /// The height the confirmed share chain had just after an accepted block
+    /// reset the block effort metric, `None` for a block without a snapshot,
+    /// one accepted before this height was kept or one whose height could not
+    /// be read then.
     pub fn get_effort_reset_height(
         &self,
         bitcoin_blockhash: &BlockHash,
