@@ -101,8 +101,9 @@ genesis re-pin.
   banner. No share-chain rule, P2P message, or store format change.
 - tSAFA runs on chipnet since 2026-12-31 with the current SAFA covenant
   (#402). `p2poolv2_safa/README.md` has its genesis, its parameters and its
-  claims. The tests replay the pool's win of the first claim and build the
-  transaction that is on the chain.
+  claims. The tests replay the pool's wins of the first three claims, one of
+  them from a topped-up vault, and build the transactions that are on the
+  chain.
 
 ### Breaking
 

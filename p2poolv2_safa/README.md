@@ -514,10 +514,10 @@ flags for an inspection pass.
 Mainnet uses the same command and code. Supply a mainnet `deployment.json`
 and corresponding vault, token file, recipients, node and fresh journal
 in the config; no chipnet deployment or outpoint is built into the claimer.
-The unchanged win of the first claim on chipnet,
-`test_data/tsafa-live-win-2026-12-31.jsonl`, is replayed offline in nextest
-against the deployed covenant, read back from its recorded redeem script,
-and gives the transaction that is on the chain
+The unchanged wins of the first three claims on chipnet
+(`test_data/tsafa-live-win-2026-12-31*.jsonl`) are replayed offline in
+nextest against the deployed covenant, read back from its recorded redeem
+script, and give the transactions that are on the chain
 ([fixtures](#fixtures-and-the-covenants-bytes)).
 
 ## One-minute blocks (CHIP-2025-03)
@@ -682,14 +682,15 @@ proof. Three kinds of fixture pin those bytes:
 |---|---|---|
 | `tsafa-chipnet-fixture.json`, `tsafa-chipnet-claim.json`, `tsafa-chipnet-claim-result.json`, `parity/cases.json` | Synthetic: a placeholder category, a proof mined in the test at an easy token target, and what the commands print | Regenerated offline: `cargo test -p p2poolv2_safa --test fixture -- --ignored regenerate_recorded_fixtures`, then review the difference |
 | `tsafa-chipnet-deployed-2026-12-31.json` | The record of the deployment that runs on chipnet: its parameters and redeem script | Never: its vaults stay locked to this script. The tests read the deployed covenant back from it |
-| `tsafa-live-win-2026-12-31.jsonl` | The win of that deployment's first claim: thread 0, height 398,155, at the real token difficulty | Cannot be regenerated: it needs a pool mining the deployed token |
+| `tsafa-live-win-2026-12-31.jsonl`, `tsafa-live-win-2026-12-31-second.jsonl`, `tsafa-live-win-2026-12-31-thread-1.jsonl` | The wins of that deployment's first three claims: thread 0 at heights 398,155 and 398,285, thread 1 at height 398,283, at the real token difficulty | Cannot be regenerated: they need a pool mining the deployed token |
+| `tsafa-chipnet-top-up-2026-12-31.json` | The top-up of thread 0's vault, as it is on the chain | Never: it is history |
 | `tsafa-chipnet-deployed-2026-10-29.json`, `tsafa-live-win.jsonl` | The record of the retired deployment, and a win the live pool mined for it at height 330,015 | Never: they are history. The tests run the retired covenant on chipnet's blocks around the switch, and show that its win claims no vault of the covenant above |
 
-The tests that replay the live win (`tests/claimer_win.rs`, the claimer's
-runtime tests) read the deployed covenant from its record. The claim they
-build has the txid of the claim on the chain. A later change to `safa.cash`
-does not touch them, and it does not touch the vaults either: `cargo safa`
-then serves another address. On a new chipnet deployment, record its
+The tests that replay the live wins (`tests/claimer_win.rs`, the claimer's
+runtime tests) read the deployed covenant from its record. The claims they
+build have the txids of the claims on the chain. A later change to
+`safa.cash` does not touch them, and it does not touch the vaults either:
+`cargo safa` then serves another address. On a new chipnet deployment, record its
 deployment file beside the old ones and new live wins from its pool, with
 the constants the tests keep beside them (category, genesis txid, the
 claimed vault's state and the claim's txid), and point those tests at the
@@ -725,6 +726,13 @@ What has moved its vaults so far:
 | Transaction | Thread | What | Coinbase height, lock height | In block |
 |---|---|---|---|---|
 | `a85e6e7ab92b834ec3a48ab377714410b134da94a21cdc6fdd1c43ca4d31e5a8` | 0 | First claim: 2,357 bytes, 2,448-satoshi fee; 4,900,500,000 units to the miner, 50,000,000 donation, 49,500,000 fee recipient | 398,155, 339,021 | 398,211 |
+| `a337032f5f51f3ec5a25911fd199ad8874f77cae15dce905ad9969215b92ca91` | 0 | Top-up of 500,000 satoshis: 1,725 bytes, 1,900-satoshi fee from the giver's coin | none | 398,285 |
+| `bcb42dc219d4eec7215e01493e02a848e5c1b72286982cf19021c89c636a28fa` | 0 | Second claim, with a win from before the top-up: 2,453 bytes, 2,544-satoshi fee; the same three amounts | 398,285, 339,034 | 398,293 |
+| `4ef7085af7784a4f1a50ab4e900a05ebfa3fbd3496f2f59312ca8a44da3a0ac6` | 1 | First claim of this thread: 2,453 bytes, 2,544-satoshi fee; the same three amounts | 398,283, 339,034 | THREAD1BLOCK |
+
+The claimer of thread 0 was killed after it had written the second win into
+its journal. A new one, set to wait 1 to 5 seconds, kept the time that the
+journal had planned for that win and claimed it from the topped-up vault.
 
 **Retired: the deployment of 2026-10-29.** It has the covenant as it was
 then, which counts every block as ten minutes
