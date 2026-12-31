@@ -123,7 +123,7 @@ pub struct PayoutRight {
     /// string: its exact work, or its parent's weak work when it was mined at
     /// the minimum difficulty. The holder is credited with it less the share's
     /// donation and fee, plus a part of the uncles and weak shares it carries
-    /// (`weight` of `/miner`).
+    /// (`weight` of `/miner`, which has 10 or more for one of work).
     pub share_work: String,
     /// Whether a block found by the next share would pay for this one, when
     /// that block builds on the same one as the tip share's. It would not

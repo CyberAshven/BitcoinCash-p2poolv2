@@ -529,7 +529,8 @@ The payout right:
 share's own donation and fee off it, also after a sale, and adds a part of the
 work of the uncles and weak shares it carries. [`/miner`](#get-miner) with the
 `payout_address` lists the result as `weight`, and `share_work` as
-`difficulty`.
+`difficulty`. The two are in different units: a share with nothing taken off or
+added has a `weight` of 10 times its `share_work`, times `window.weight_scale`.
 
 `paid_by_window` takes the next block to build on the same Bitcoin Cash block
 as the tip share's. A new Bitcoin Cash block can change it before the next
