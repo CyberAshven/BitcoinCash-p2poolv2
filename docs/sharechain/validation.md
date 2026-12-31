@@ -71,6 +71,25 @@ coinbase rebuild below checks the draw it leads to
 ([Share chain redesign](small-miners-design.md#4-payout-levels)). Bitcoin
 shares carry no level.
 
+### The coinbase limit (Bitcoin Cash)
+
+A Stratum V1 device takes the whole coinbase of a job and has little room for
+it, while the coinbase grows by 34 bytes with every miner it pays. From share
+version 3 on a share may therefore say how long its own coinbase may be, and
+the payees that do not fit are paid through the payout tree, as in a token
+share ([Pool size](pool-size.md#a-shares-own-limit)).
+
+The limit is a code from 0 to 31 in the same byte as the payout level: the
+level takes the low three bits, the code the five above. Code 0 is no limit,
+the normal case, and leaves the byte what it is in version 2. Code `c` above 0
+is `(4 + (c - 1) % 4) * 125 * 2^((c - 1) / 4)` bytes, divisions rounded down:
+500, 625, 750, 875, 1,000, 1,250 and so on up to 96,000
+(`shares/coinbase_limit.rs`). A share of version 1 or 2 with a code above 0
+does not decode, as before version 3 existed.
+
+Every share may set any limit, or none. A node checks only that the coinbase
+is the one the limit leads to.
+
 Share headers carry everything needed to check the target, but only once all
 of a header's ancestors are known. During the first sync a node therefore
 checks proof of work in order, after the headers have arrived; in normal
@@ -254,7 +273,9 @@ carries. The rebuild covers:
   commitment output is invalid;
 - how the payouts become outputs: the hybrid payout of plan decision 14,
   every payee paid directly within the share's coinbase limit (1,000,000
-  bytes, or 3,072 for a token share) and the rest through one payout tree
+  bytes, 3,072 for a token share, or the share's own when that is lower:
+  [The coinbase limit](#the-coinbase-limit-bitcoin-cash)) and the rest
+  through one payout tree
   output, whose tree the node rebuilds too; payee, donation and fee scripts
   must be P2PKH, P2SH20 or P2SH32
   ([Hybrid payouts](../architecture/bch-hybrid-payouts.md)).
@@ -322,6 +343,12 @@ to, and changes three rules:
    ([The difficulty band](#the-difficulty-band-bitcoin-cash));
 3. a token share is checked by the known block it builds on, not by pinned
    switch heights ([Token shares](#token-shares-pass-the-asert-header-check)).
+
+Version 3 adds one rule to those: a share may limit the length of its own
+coinbase ([The coinbase limit](#the-coinbase-limit-bitcoin-cash)). A chain
+moves up one version at a time. A desire for version 3 counts as one for
+version 2 too, so a chain at version 1 whose miners desire 3 passes through
+version 2 on the way.
 
 Every share, uncle and weak share is held to the rules of the version in its
 own header, whenever it is checked. Bitcoin Cash nodes see none of this: a

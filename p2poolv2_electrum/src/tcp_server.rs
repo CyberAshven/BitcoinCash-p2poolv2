@@ -55,7 +55,11 @@ pub(crate) async fn run_server(
     shutdown: CancellationToken,
     ready_tx: Option<mpsc::UnboundedSender<SocketAddr>>,
 ) -> Result<(), ElectrumServerError> {
-    let (mut listener, local_address) = bind(config).await?;
+    let (mut listener, local_address) = tokio::select! {
+        bound = bind(config) => bound?,
+        // A port that is taken keeps the bind waiting for up to a minute.
+        _ = shutdown.cancelled() => return Ok(()),
+    };
 
     // Publish the first tip before accepting. Subscribing to events first
     // means a tip change during the read still wakes the watcher.

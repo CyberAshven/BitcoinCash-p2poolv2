@@ -6,17 +6,25 @@
 //! connectors. The browser only polls this page; each connector task talks to
 //! its relay and updates the job in memory.
 
-use crate::api::dashboard::{DashboardState, error_page, html, site};
+use super::login::HELP;
+use super::{Outcome, answer};
+use crate::api::auth::is_operator;
+use crate::api::dashboard::pages::out_of_band::{Filled, TITLE};
+use crate::api::dashboard::{DashboardState, connector_redirect, error_page, html, site};
 use crate::api::error::ApiError;
-use axum::http::header;
+use crate::api::server::WebOptions;
+use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
 use p2poolv2_lib::config::BitcoinCashNetwork;
-use p2poolv2_lib::out_of_band::notes::Submitted;
+use p2poolv2_lib::node::relay_socket::{self, RelaySocket};
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
+use tokio::time::timeout;
+use tracing::warn;
 
 /// The CAIP-2 chain id for `network`, as the wallet connectors carry it.
 pub(super) fn chain_id(network: BitcoinCashNetwork) -> &'static str {
@@ -55,6 +63,45 @@ pub(super) fn token() -> String {
     hex::encode(random_bytes::<16>())
 }
 
+/// How long a relay may take to answer a connection. Through Tor it takes
+/// several seconds.
+const RELAY_WAIT: Duration = Duration::from_secs(30);
+
+/// A relay where a wallet and this node meet, and the Tor proxy this node
+/// reaches it through, if any.
+#[derive(Debug, Clone)]
+pub(super) struct WalletRelay {
+    pub(super) url: String,
+    pub(super) proxy: Option<String>,
+}
+
+impl WalletRelay {
+    /// A connection to it, or why there is none, for the page. The page does
+    /// not get the error of the proxy, which names the proxy's address.
+    pub(super) async fn connect(&self) -> Result<RelaySocket, String> {
+        let connection = relay_socket::connect(&self.url, self.proxy.as_deref());
+        let reached = timeout(RELAY_WAIT, connection)
+            .await
+            .unwrap_or_else(|_| Err(format!("no answer in {} s", RELAY_WAIT.as_secs())));
+        if self.proxy.is_none() {
+            return reached;
+        }
+        reached.map_err(|error| {
+            warn!("No wallet can connect while its relay is out of reach through Tor: {error}");
+            "this node's Tor proxy did not connect to it".to_string()
+        })
+    }
+}
+
+/// The relay a test runs on `address`, reached directly.
+#[cfg(test)]
+pub(super) fn relay_at(address: std::net::SocketAddr) -> WalletRelay {
+    WalletRelay {
+        url: format!("ws://{address}"),
+        proxy: None,
+    }
+}
+
 /// How long a finished or stale session stays in memory.
 pub(super) const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 60);
 
@@ -62,7 +109,8 @@ pub(super) const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 60);
 pub(super) const MAX_SESSIONS: usize = 64;
 
 /// Which connector a status page belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Connector {
     Wizard,
     WalletConnect,
@@ -75,6 +123,15 @@ impl Connector {
             Self::Wizard => "Open this link in a WizardConnect wallet, or scan the code:",
             Self::WalletConnect => "Open this link in a WalletConnect wallet, or scan the code:",
             Self::CashConnect => "Open this link in a CashConnect wallet, or scan the code:",
+        }
+    }
+
+    /// Its name in the address of a page.
+    pub(super) fn path(self) -> &'static str {
+        match self {
+            Self::Wizard => "wizard",
+            Self::WalletConnect => "walletconnect",
+            Self::CashConnect => "cashconnect",
         }
     }
 }
@@ -91,11 +148,11 @@ pub(crate) enum JobStatus {
     /// The wallet is being asked for a signature the connector can check but
     /// not use for a ticket, with a note about why.
     Waiting { wallet: String, note: String },
-    /// The transaction was submitted.
-    Done {
-        submitted: Submitted,
-        way: Option<&'static str>,
-    },
+    /// The wallet signed, and this is what came of the transaction.
+    Told(Outcome),
+    /// The wallet's addresses for a miner's login: the one that owns the
+    /// shares, and the one that is paid.
+    Login { owner: String, payout: String },
     /// The session stopped with `reason`.
     Failed { reason: String },
 }
@@ -126,6 +183,12 @@ impl Job {
             connector,
             changed: Instant::now(),
         }
+    }
+
+    /// Put `status` on the session's page.
+    pub(super) fn show(&mut self, status: JobStatus) {
+        self.status = status;
+        self.changed = Instant::now();
     }
 
     pub(super) fn is_live(&self) -> bool {
@@ -196,6 +259,28 @@ impl Sessions {
         let job = Arc::new(Mutex::new(Job::new(status, back)));
         self.add(token, job).await;
     }
+
+    /// How the session under `token` ended, once it has.
+    #[cfg(test)]
+    pub(crate) async fn end_of(&self, token: &str) -> JobStatus {
+        let ended = async {
+            loop {
+                let job = self.get(token).await.unwrap();
+                if !job.is_live() {
+                    return job.status;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(Duration::from_secs(5), ended)
+            .await
+            .expect("the session goes on")
+    }
+}
+
+/// The name of the page at `path`, which a session leads back to.
+fn page_name(path: &str) -> &'static str {
+    if path == HELP { "Help" } else { TITLE }
 }
 
 /// The status page body for a connector session.
@@ -224,22 +309,16 @@ pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> 
                     p { (note) }
                     p.form-note { "Waiting for the signature..." }
                 }
-                JobStatus::Done { submitted, way } => {
-                    div.verdict.good role="status" {
-                        strong { "Sent." }
-                        @if let Some(way) = way { " Way: " code { (way) } "." }
-                    }
-                    p { "The node accepted the signed ticket and handed the transaction to the pool." }
-                    p.form-note { "Transaction id " code { (submitted.accepted.id) } }
-                }
+                //* Another page tells it: `status_page_for`.
+                JobStatus::Told(_) | JobStatus::Login { .. } => {}
                 JobStatus::Failed { reason } => {
                     div.verdict.bad role="status" {
-                        strong { "Wallet signing did not complete. " }
+                        strong { "The wallet connection ended without a result. " }
                         (reason)
                     }
                 }
             }
-            p { a href=(job.back()) { "Back to Get a transaction mined" } }
+            p { a href=(job.back()) { "Back to " (page_name(job.back())) } }
         }
     };
     crate::api::dashboard::pages::layout(
@@ -264,9 +343,13 @@ pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> 
     )
 }
 
-/// The status page for a connector session token.
+/// The status page for a connector session token. Once the wallet has signed,
+/// it is the page that a pasted signature leads to, and once the wallet has
+/// shown its addresses, the form they are for.
 pub(super) async fn status_page_for(
     state: &Arc<DashboardState>,
+    web: &WebOptions,
+    headers: &HeaderMap,
     sessions: Option<&Sessions>,
     token: &str,
 ) -> Response {
@@ -276,6 +359,17 @@ pub(super) async fn status_page_for(
         None => None,
     };
     match job {
+        Some(Job {
+            status: JobStatus::Told(outcome),
+            ..
+        }) => {
+            let is_operator = is_operator(app, web, headers);
+            answer(state, web, is_operator, Filled::default(), Some(outcome)).await
+        }
+        Some(Job {
+            status: JobStatus::Login { owner, payout },
+            ..
+        }) => connector_redirect(&format!("{HELP}?owner={owner}&payout={payout}")),
         Some(job) => {
             let page = job_page(&site(app), &job);
             let mut response = html(page).into_response();
@@ -287,7 +381,7 @@ pub(super) async fn status_page_for(
         None => error_page(
             app,
             ApiError::NotFound(
-                "This wallet connection expired or does not exist. Open Get a transaction mined and try again."
+                "This wallet connection expired or does not exist. Go back and connect the wallet again."
                     .to_string(),
             ),
         ),
@@ -320,5 +414,13 @@ mod tests {
             wanted_network_class(BitcoinCashNetwork::Scalenet),
             bitcoin::Network::Testnet
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_that_takes_the_connection_and_says_nothing_is_given_up() {
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = relay_at(silent.local_addr().unwrap());
+        let reached = relay.connect().await;
+        assert_eq!(reached.err().as_deref(), Some("no answer in 30 s"));
     }
 }

@@ -106,6 +106,7 @@ pub(crate) fn router(
             get(|| async { Redirect::to("/signin") }),
         )
         .merge(out_of_band::visit::page_route())
+        .merge(out_of_band::login::connect_route())
         .with_state(Arc::new(DashboardState {
             app,
             history,
@@ -1027,6 +1028,7 @@ async fn help(
             owner: owner.unwrap_or_default().to_string(),
             payout: payout.unwrap_or_default().to_string(),
             worker: worker.unwrap_or_default().to_string(),
+            connects_wallets: state.out_of_band.is_some(),
         }
     });
     html(pages::help(

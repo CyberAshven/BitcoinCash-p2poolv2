@@ -124,6 +124,13 @@ miner of a large pool finds weak shares at once, as on a new share chain.
 | 8053 | Freedom Names DNS server (optional: `freedom_names_dns`) | the P2Poolv2 node | localhost only |
 | 9090, 3000 | Prometheus, Grafana (optional) | you | localhost or a reverse proxy |
 
+Linux gives outgoing connections the ports 32768 to 60999, so one of them can
+hold port 46884, or 50001 of the Electrum server, when the node starts. The
+node then waits up to 70 seconds for port 46884 and ends if it is still taken;
+the Electrum server goes on trying. The setting
+`net.ipv4.ip_local_reserved_ports=46884,50001` (`sysctl`, or `sysctls` of a
+container) keeps outgoing connections off both.
+
 Mainnet and chipnet each have a P2Poolv2 DNS seed, which a node uses by
 default. A node also finds peers in `[network] dial_peers`, through Nostr and
 at an address built into it ([P2P network](p2p-network.md#finding-peers)).

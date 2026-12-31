@@ -29,8 +29,10 @@ share transaction root (`ShareCommitment::hash` in
   `0x24`, then its wanted bits, band cap and minimum, four bytes each
   ([Share validation](validation.md#the-difficulty-band-bitcoin-cash));
 - on Bitcoin Cash, right after the band, the share's payout level: tag
-  `0x25`, then the one-byte level `k`, 1 to 7
-  ([Coinbase payouts](../payouts/coinbase.md#payout-levels));
+  `0x25`, then one byte: the level `k`, 1 to 7, in the low three bits
+  ([Coinbase payouts](../payouts/coinbase.md#payout-levels)), and from share
+  version 3 on the code of the share's coinbase limit in the five above, 0 for
+  none ([Share validation](validation.md#the-coinbase-limit-bitcoin-cash));
 - on Bitcoin Cash, after the payout level, the share's weak shares: tag
   `0x26`, then its 4-byte weak ratio, the 2-byte count of the weak shares
   its body carries, the 2-byte count of those that ask and the 32-byte weak

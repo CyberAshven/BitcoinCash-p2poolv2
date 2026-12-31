@@ -1214,6 +1214,7 @@ async fn test_out_of_band_quote() {
         max_inputs: 500,
         service,
         notes: notes.handle,
+        wallet_relay_proxy: None,
     };
     Arc::get_mut(&mut state).unwrap().out_of_band = Some(handles.into());
     let quote = Quote {
