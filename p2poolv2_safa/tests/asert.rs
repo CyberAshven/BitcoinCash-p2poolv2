@@ -224,16 +224,16 @@ fn real_chipnet_blocks_around_the_activation_carry_the_bits_computed_for_them() 
 /// not a minimum-difficulty block, where it computes a target more than
 /// eight times too hard. This covenant accepts them all.
 #[test]
-fn the_deployed_covenant_refuses_chipnet_blocks_after_the_switch() {
+fn the_retired_covenant_refuses_chipnet_blocks_after_the_switch() {
     let chipnet = safa::network_parameters("chipnet").unwrap();
     let after = FunctionCaller::for_parameters(&chipnet);
-    let before = FunctionCaller::with_library(deployed_library());
+    let before = FunctionCaller::with_library(retired_library());
     let reference = safa::set_compact(chipnet.anchor_bits).unwrap();
     let mut refused = Vec::with_capacity(8);
     eprintln!("height  nBits     before: ASERT at its own time  after: ASERT at its own time");
     for (height, time, bits) in CHIPNET_AROUND_ACTIVATION {
         let time_diff = i64::from(time) - i64::from(chipnet.anchor_parent_time);
-        // The deployed Function 6: [reference time_diff height_diff half_life].
+        // The retired Function 6: [reference time_diff height_diff half_life].
         let computed_before = stack_number(
             &ok(before.call(
                 6,

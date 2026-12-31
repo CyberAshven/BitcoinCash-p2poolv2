@@ -10,24 +10,27 @@ use p2poolv2_safa::claimer::config::VaultPoint;
 use p2poolv2_safa::claimer::wins::{
     ClaimError, build_win_claim, candidates, parse_win, resolve_script, resolve_split,
 };
-use p2poolv2_safa::{Emission, SplitCommitment, Vault, create_covenant, hash256, split_preimage};
+use p2poolv2_safa::{SplitCommitment, Vault, hash256, split_preimage};
 use serde_json::{Value, json};
-use test_utils::deployed_covenant;
+use test_utils::{deployed_covenant, retired_covenant};
 
-const LIVE_WIN: &[u8] = include_bytes!("../test_data/tsafa-live-win.jsonl");
-const CATEGORY_WIRE: &str = "fe00873edd1d64852faa9dcea2c9b16e9041a8fdf1a353314ba4a0d94e2d641e";
-const CATEGORY_DISPLAY: &str = "1e642d4ed9a0a44b3153a3f1fda841906eb1c9a2ce9daa2f85641ddd3e8700fe";
-const PAYOUT_SCRIPT: &str = "76a914c40a24bf5b3cfe561cf36afea1b59fe61383e80688ac";
-const DONATION_SCRIPT: &str = "76a914b25a2f0a68073fad864f684bf26e350b4526354b88ac";
-const GENESIS_TXID: &str = "8c5ecd6d4ce039490c233c9399cc1e591720218fd9712dc8c00edc172a06c471";
+const LIVE_WIN: &[u8] = include_bytes!("../test_data/tsafa-live-win-2026-12-31.jsonl");
+const CATEGORY_WIRE: &str = "83a740e51c79e5a11f072e26034f88acd037af2424fb73f19c32a90c7c224569";
+const CATEGORY_DISPLAY: &str = "6945227c0ca9329cf173fb2424af37d0ac884f03262e071fa1e5791ce540a783";
+const PAYOUT_SCRIPT: &str = "76a9146cd7cc80aa9be16ec5e11c4d5e87a2aae8c5603a88ac";
+const DONATION_SCRIPT: &str = "76a914480a613c3e4791e526f068aae413f6393f82fde288ac";
+const FEE_SCRIPT: &str = "76a914f3534dc3d8ddb774576045cb2e8d2568abb15ad788ac";
+const GENESIS_TXID: &str = "134a4d7f189d841f1104a9ff6838400e301c20638d7251eb75ca3bff98c9b7b9";
+const FIRST_CLAIM_TXID: &str = "a85e6e7ab92b834ec3a48ab377714410b134da94a21cdc6fdd1c43ca4d31e5a8";
 
 #[test]
 fn parses_live_win_height_from_bip34_coinbase() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
-    assert_eq!(win.height().unwrap(), 330_015);
+    assert_eq!(win.height().unwrap(), 398_155);
     assert_eq!(win.channel, 1);
-    assert_eq!(win.job, 1);
-    assert_eq!(win.time, 1_793_288_105);
+    assert_eq!(win.job, 18);
+    assert_eq!(win.time, 1_798_675_530);
+    assert_eq!(win.target_bits.as_deref(), Some("1d00f9af"));
 }
 
 #[test]
@@ -84,43 +87,43 @@ fn selects_oldest_coinbase_height_first() {
     let fixture: Value =
         serde_json::from_str(include_str!("../test_data/tsafa-chipnet-claim.json")).unwrap();
     older.proof = fixture["proof"].as_str().unwrap().to_owned();
-    let selected = candidates(&[current, older], 329_000, 330_015, &[], &[]);
+    let selected = candidates(&[current, older], 329_000, 398_155, &[], &[]);
     assert_eq!(selected.len(), 2);
     assert_eq!(selected[0].height().unwrap(), 329_001);
-    assert_eq!(selected[1].height().unwrap(), 330_015);
+    assert_eq!(selected[1].height().unwrap(), 398_155);
 }
 
 #[test]
 fn excludes_win_at_current_state_height() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
-    assert!(candidates(&[win], 330_015, 330_020, &[], &[]).is_empty());
+    assert!(candidates(&[win], 398_155, 398_160, &[], &[]).is_empty());
 }
 
 #[test]
 fn defers_win_above_tip_height() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
-    assert!(candidates(&[win], 330_001, 330_014, &[], &[]).is_empty());
+    assert!(candidates(&[win], 398_126, 398_154, &[], &[]).is_empty());
 }
 
 #[test]
 fn never_selects_dropped_win_again() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
     let dropped = vec![win.id()];
-    assert!(candidates(&[win], 330_001, 330_015, &[], &dropped).is_empty());
+    assert!(candidates(&[win], 398_126, 398_155, &[], &dropped).is_empty());
 }
 
 #[test]
 fn never_selects_claimed_win_again() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
     let claimed = vec![win.id()];
-    assert!(candidates(&[win], 330_001, 330_015, &claimed, &[]).is_empty());
+    assert!(candidates(&[win], 398_126, 398_155, &claimed, &[]).is_empty());
 }
 
 #[test]
 fn rotation_duplicates_are_selected_only_once() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
     assert_eq!(
-        candidates(&[win.clone(), win], 330_001, 330_015, &[], &[]).len(),
+        candidates(&[win.clone(), win], 398_126, 398_155, &[], &[]).len(),
         1
     );
 }
@@ -151,9 +154,25 @@ fn unknown_payout_script_is_skippable() {
 }
 
 #[test]
-fn resolves_live_donation_split_and_zero_fee_slot() {
+fn resolves_live_donation_and_fee_split() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
-    let split = resolve_split(&win.split, &[DONATION_SCRIPT.into()]).unwrap();
+    let split = resolve_split(&win.split, &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()]).unwrap();
+    assert_eq!(split["donation_bps"], 100);
+    assert_eq!(split["donation_script"], DONATION_SCRIPT);
+    assert_eq!(split["fee_bps"], 100);
+    assert_eq!(split["fee_script"], FEE_SCRIPT);
+}
+
+#[test]
+fn resolves_a_donation_with_a_zero_fee_slot() {
+    let preimage = split_preimage(&SplitCommitment {
+        donation_bps: 100,
+        donation_hash: hash256(&hex::decode(DONATION_SCRIPT).unwrap()),
+        fee_bps: 0,
+        fee_hash: vec![0; 32],
+    })
+    .unwrap();
+    let split = resolve_split(&hex::encode(preimage), &[DONATION_SCRIPT.into()]).unwrap();
     assert_eq!(split["donation_bps"], 100);
     assert_eq!(split["donation_script"], DONATION_SCRIPT);
     assert_eq!(split["fee_bps"], 0);
@@ -193,8 +212,11 @@ fn absent_split_requires_no_scripts() {
     assert_eq!(resolve_split("", &[]).unwrap(), Value::Null);
 }
 
+/// The first claim of the chipnet deployment, as Knuth and BCHN accepted it
+/// in block 398,211: what the claimer builds from the pool's win is the
+/// transaction on the chain.
 #[test]
-fn real_pool_win_builds_and_verifies_against_deployed_tsafa_vault() {
+fn real_pool_win_builds_the_claim_that_is_on_chipnet() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
     let deployment = json!({
         "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
@@ -204,7 +226,7 @@ fn real_pool_win_builds_and_verifies_against_deployed_tsafa_vault() {
         category: hex::decode(CATEGORY_DISPLAY).unwrap(),
         value: 2_000_000,
         token_amount: 525_000_000_000_000,
-        commitment: hex::decode("0300000011090500ffff001dba7d451a").unwrap(),
+        commitment: hex::decode("000000002e130600ffff001d").unwrap(),
     };
     let claim = build_win_claim(
         &deployed_covenant(),
@@ -212,36 +234,35 @@ fn real_pool_win_builds_and_verifies_against_deployed_tsafa_vault() {
         &win,
         &VaultPoint {
             txid: GENESIS_TXID.into(),
-            vout: 3,
+            vout: 0,
         },
         &vault,
         &[PAYOUT_SCRIPT.into()],
-        &[DONATION_SCRIPT.into()],
+        &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()],
         1,
     )
     .unwrap();
-    assert_eq!(claim["coinbase_height"], 330_015);
-    assert_eq!(
-        claim["txid"],
-        "e30dc911a420cae10ba767c4eaf22ee720f56400d8099cfcd943050631d6a47f"
-    );
-    assert_eq!(claim["size"], 2_345);
-    assert_eq!(claim["size_bound"], 2_513);
-    assert_eq!(claim["fee_sats"], "2513");
-    assert_eq!(claim["target_bits"], "1d023ffd");
-    assert_eq!(claim["next_state"], "030000001f090500fd3f021dd2872d1a");
-    assert_eq!(claim["reward"], "1250000000");
-    assert_eq!(claim["shares"]["miner"], "1237500000");
-    assert_eq!(claim["shares"]["donation"], "12500000");
-    assert_eq!(claim["shares"]["fee"], "0");
+    assert_eq!(claim["coinbase_height"], 398_155);
+    assert_eq!(claim["txid"], FIRST_CLAIM_TXID);
+    assert_eq!(claim["size"], 2_357);
+    assert_eq!(claim["size_bound"], 2_448);
+    assert_eq!(claim["fee_sats"], "2448");
+    assert_eq!(claim["target_bits"], "1d00f9af");
+    assert_eq!(claim["next_target_bits"], "1d00faa5");
+    assert_eq!(claim["next_state"], "000000004b130600a5fa001d");
+    assert_eq!(claim["reward"], "5000000000");
+    assert_eq!(claim["shares"]["miner"], "4900500000");
+    assert_eq!(claim["shares"]["donation"], "50000000");
+    assert_eq!(claim["shares"]["fee"], "49500000");
     let transaction =
         decode_transaction_bch(&hex::decode(claim["hex"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(transaction.locktime, 330_015);
-    assert_eq!(transaction.inputs[0].outpoint_index, 3);
-    assert_eq!(transaction.outputs.len(), 3);
+    assert_eq!(transaction.locktime, 339_021);
+    assert_eq!(transaction.inputs[0].outpoint_index, 0);
+    assert_eq!(transaction.outputs.len(), 4);
+    assert_eq!(transaction.outputs[0].value_satoshis, 1_995_152);
     assert_eq!(
         transaction.outputs[0].token.as_ref().unwrap().amount,
-        524_998_750_000_000
+        524_995_000_000_000
     );
     assert_eq!(
         transaction.outputs[1].locking_bytecode,
@@ -251,38 +272,47 @@ fn real_pool_win_builds_and_verifies_against_deployed_tsafa_vault() {
         transaction.outputs[2].locking_bytecode,
         hex::decode(DONATION_SCRIPT).unwrap()
     );
+    assert_eq!(
+        transaction.outputs[3].locking_bytecode,
+        hex::decode(FEE_SCRIPT).unwrap()
+    );
 }
 
-/// The live win commits to the deployed covenant's `lock_hash`. The covenant
-/// `safa.cash` compiles to now has another, so the same win cannot claim a
-/// vault of it: a new deployment needs wins mined for it.
+/// A win commits to the `lock_hash` it was mined for. This one was mined for
+/// the retired deployment of 2026-10-29, so it claims no vault of the covenant
+/// `safa.cash` compiles to now.
 #[test]
-fn real_win_cannot_claim_a_vault_of_the_current_covenant() {
-    let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
+fn a_win_of_the_retired_deployment_cannot_claim_a_vault_of_this_covenant() {
+    let win = parse_win(
+        include_bytes!("../test_data/tsafa-live-win.jsonl"),
+        "fe00873edd1d64852faa9dcea2c9b16e9041a8fdf1a353314ba4a0d94e2d641e",
+    )
+    .unwrap()
+    .unwrap();
+    let category = "1e642d4ed9a0a44b3153a3f1fda841906eb1c9a2ce9daa2f85641ddd3e8700fe";
     let deployment = json!({
         "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
-        "category": CATEGORY_DISPLAY,
+        "category": category,
     });
-    let current = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
-    assert_ne!(current.lock_hash, deployed_covenant().lock_hash);
     let vault = Vault {
-        category: hex::decode(CATEGORY_DISPLAY).unwrap(),
+        category: hex::decode(category).unwrap(),
         value: 2_000_000,
         token_amount: 525_000_000_000_000,
-        commitment: hex::decode("0300000011090500ffff001dba7d451a").unwrap(),
+        commitment: hex::decode("0300000011090500ffff001d").unwrap(),
     };
+    assert_ne!(retired_covenant().lock_hash, deployed_covenant().lock_hash);
     assert!(matches!(
         build_win_claim(
-            &current,
+            &deployed_covenant(),
             &deployment,
             &win,
             &VaultPoint {
-                txid: GENESIS_TXID.into(),
+                txid: "8c5ecd6d4ce039490c233c9399cc1e591720218fd9712dc8c00edc172a06c471".into(),
                 vout: 3,
             },
             &vault,
-            &[PAYOUT_SCRIPT.into()],
-            &[DONATION_SCRIPT.into()],
+            &["76a914c40a24bf5b3cfe561cf36afea1b59fe61383e80688ac".into()],
+            &["76a914b25a2f0a68073fad864f684bf26e350b4526354b88ac".into()],
             1,
         ),
         Err(ClaimError::Invalid(_))
@@ -300,7 +330,7 @@ fn real_win_against_another_thread_state_is_invalid() {
         category: hex::decode(CATEGORY_DISPLAY).unwrap(),
         value: 2_000_000,
         token_amount: 525_000_000_000_000,
-        commitment: hex::decode("0200000011090500ffff001dba7d451a").unwrap(),
+        commitment: hex::decode("020000002e130600ffff001d").unwrap(),
     };
     assert!(matches!(
         build_win_claim(
@@ -313,7 +343,7 @@ fn real_win_against_another_thread_state_is_invalid() {
             },
             &vault,
             &[PAYOUT_SCRIPT.into()],
-            &[DONATION_SCRIPT.into()],
+            &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()],
             1,
         ),
         Err(ClaimError::Invalid(_))
@@ -331,7 +361,7 @@ fn real_win_against_another_state_of_the_same_thread_is_invalid() {
         category: hex::decode(CATEGORY_DISPLAY).unwrap(),
         value: 2_000_000,
         token_amount: 525_000_000_000_000,
-        commitment: hex::decode("0300000012090500ffff001dba7d451a").unwrap(),
+        commitment: hex::decode("000000002f130600ffff001d").unwrap(),
     };
     assert!(matches!(
         build_win_claim(
@@ -340,19 +370,21 @@ fn real_win_against_another_state_of_the_same_thread_is_invalid() {
             &win,
             &VaultPoint {
                 txid: GENESIS_TXID.into(),
-                vout: 3
+                vout: 0
             },
             &vault,
             &[PAYOUT_SCRIPT.into()],
-            &[DONATION_SCRIPT.into()],
+            &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()],
             1,
         ),
         Err(ClaimError::Invalid(_))
     ));
 }
 
+/// A top-up moves the vault to another outpoint with more satoshis and leaves
+/// its state alone, so a win from before it still claims.
 #[test]
-fn real_win_can_claim_an_amm_moved_vault_with_the_same_commitment() {
+fn real_win_can_claim_a_topped_up_vault_with_the_same_commitment() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
     let deployment = json!({
         "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
@@ -361,8 +393,8 @@ fn real_win_can_claim_an_amm_moved_vault_with_the_same_commitment() {
     let vault = Vault {
         category: hex::decode(CATEGORY_DISPLAY).unwrap(),
         value: 3_000_000,
-        token_amount: 524_000_000_000_000,
-        commitment: hex::decode("0300000011090500ffff001dba7d451a").unwrap(),
+        token_amount: 525_000_000_000_000,
+        commitment: hex::decode("000000002e130600ffff001d").unwrap(),
     };
     let claim = build_win_claim(
         &deployed_covenant(),
@@ -374,7 +406,7 @@ fn real_win_can_claim_an_amm_moved_vault_with_the_same_commitment() {
         },
         &vault,
         &[PAYOUT_SCRIPT.into()],
-        &[DONATION_SCRIPT.into()],
+        &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()],
         1,
     )
     .unwrap();
@@ -385,11 +417,8 @@ fn real_win_can_claim_an_amm_moved_vault_with_the_same_commitment() {
         transaction.inputs[0].outpoint_transaction_hash,
         vec![0xaa; 32]
     );
-    assert_eq!(claim["next_state"], "030000001f090500fd3f021dd2872d1a");
-    assert_ne!(
-        claim["txid"],
-        "e30dc911a420cae10ba767c4eaf22ee720f56400d8099cfcd943050631d6a47f"
-    );
+    assert_eq!(claim["next_state"], "000000004b130600a5fa001d");
+    assert_ne!(claim["txid"], FIRST_CLAIM_TXID);
 }
 
 #[test]
@@ -403,7 +432,7 @@ fn underfunded_vault_still_drops_a_win_committed_to_another_state() {
         category: hex::decode(CATEGORY_DISPLAY).unwrap(),
         value: 800,
         token_amount: 525_000_000_000_000,
-        commitment: hex::decode("0300000012090500ffff001dba7d451a").unwrap(),
+        commitment: hex::decode("000000002f130600ffff001d").unwrap(),
     };
     let error = build_win_claim(
         &deployed_covenant(),
@@ -411,11 +440,11 @@ fn underfunded_vault_still_drops_a_win_committed_to_another_state() {
         &win,
         &VaultPoint {
             txid: GENESIS_TXID.into(),
-            vout: 3,
+            vout: 0,
         },
         &vault,
         &[PAYOUT_SCRIPT.into()],
-        &[DONATION_SCRIPT.into()],
+        &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()],
         1,
     )
     .unwrap_err();
@@ -433,7 +462,7 @@ fn depleted_token_reserve_still_drops_a_win_committed_to_another_state() {
         category: hex::decode(CATEGORY_DISPLAY).unwrap(),
         value: 2_000_000,
         token_amount: 0,
-        commitment: hex::decode("0300000012090500ffff001dba7d451a").unwrap(),
+        commitment: hex::decode("000000002f130600ffff001d").unwrap(),
     };
     let error = build_win_claim(
         &deployed_covenant(),
@@ -441,11 +470,11 @@ fn depleted_token_reserve_still_drops_a_win_committed_to_another_state() {
         &win,
         &VaultPoint {
             txid: GENESIS_TXID.into(),
-            vout: 3,
+            vout: 0,
         },
         &vault,
         &[PAYOUT_SCRIPT.into()],
-        &[DONATION_SCRIPT.into()],
+        &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()],
         1,
     )
     .unwrap_err();
