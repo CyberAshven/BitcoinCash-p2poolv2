@@ -100,9 +100,9 @@ fn code_for(kind: &str, folder: &str) -> String {
 #[test]
 fn test_code_uses_every_declared_package() {
     // The first name of a path: `use NAME` or `NAME::`, not the `NAME::` in
-    // `crate::NAME::`.
+    // `crate::NAME::` or in `.NAME::<T>()`.
     let first_name =
-        Regex::new(r"(?m)\buse\s+(?:::)?(\w+)|(?:^|[^\w:])(?:::)?(\w+)::").expect("a pattern");
+        Regex::new(r"(?m)\buse\s+(?:::)?(\w+)|(?:^|[^\w:.])(?:::)?(\w+)::").expect("a pattern");
     let mut unused = Vec::new();
     for (folder, manifest) in crates() {
         for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
