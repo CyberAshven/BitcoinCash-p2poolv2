@@ -456,7 +456,10 @@ node holds no transactions and the service is off.
   operator's pairing stays in memory for later tickets, until the node stops
   or the wallet ends it, does not answer or owns no shares here. A node that
   hides its IP address reaches the wallets' relays through Tor
-  ([P2P network](../p2p-network.md#onion-peers)). "Sign with
+  ([P2P network](../p2p-network.md#onion-peers)). The form for a miner's login
+  on the help page connects a wallet the same way, asks for its addresses and
+  no signature, and ends the connection
+  ([Connecting a miner](../connecting-a-miner.md#the-two-addresses)). "Sign with
   CashConnect" pairs a CashConnect v1 wallet over its Nostr kind 5001 channel
   (`bch-cc-v1:`) and runs the P2Pool template's `signTicket` action, but
   CashConnect signs template actions with a sandboxed CashConnect key derived

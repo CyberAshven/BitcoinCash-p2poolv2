@@ -425,7 +425,8 @@ Bitcoin node.
 A share address and a wallet's P2PKH address name the same key and differ in
 the prefix and the checksum alone, so the answer reads neither the store nor
 the share chain. The form on `/dashboard/help` gives the same answer without
-scripts, and `p2poolv2_cli bch-share-address` converts an address offline.
+scripts and can read the addresses from a connected wallet, and
+`p2poolv2_cli bch-share-address` converts an address offline.
 
 **Query parameters:**
 

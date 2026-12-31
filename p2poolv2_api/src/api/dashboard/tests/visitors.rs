@@ -363,7 +363,7 @@ async fn a_transaction_signed_in_a_wallet_waits_for_its_verdict() {
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert!(page.contains("It waits for its turn."), "{page}");
     assert!(page.contains(&format!("/dashboard/transaction?id={id}")));
-    assert!(!page.contains("did not complete"));
+    assert!(!page.contains("ended without a result"));
     assert!(!page.contains("http-equiv=\"refresh\""));
 }
 

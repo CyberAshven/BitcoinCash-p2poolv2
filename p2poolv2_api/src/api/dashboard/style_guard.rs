@@ -769,6 +769,7 @@ fn every_page() -> String {
             owner: WALLET_ADDRESS.to_string(),
             payout: WALLET_ADDRESS.to_string(),
             worker: "bitaxe".to_string(),
+            connects_wallets: true,
             answer: Some(describe_share_address(
                 BchShareNetwork::Chipnet,
                 WALLET_ADDRESS,

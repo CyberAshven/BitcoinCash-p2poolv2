@@ -61,6 +61,17 @@ or Pickaxe sends the identity to the instance.
   from the payout address
   ([Share chain address format](architecture/address-format.md)).
 
+The form's buttons "Fill in with WizardConnect" and "Fill in with
+WalletConnect" read both addresses from the miner's wallet instead. The
+instance asks the wallet for its addresses and for no signature, and then ends
+the connection. An address with shares in the pool in the last week stays
+their owner; otherwise the wallet's first receiving address is paid and its
+second owns the shares. A wallet that names one address gets it for both. With
+WizardConnect the instance learns every receiving and change address of the
+wallet, later ones too, so on an instance that should not know them the two
+addresses are better typed in. The buttons are there while the instance's
+out-of-band service is on.
+
 Firmware that cuts a password short can send `p2p=self`, which stands for the
 payout address's own key ([Miner options](miner-options.md#options)).
 

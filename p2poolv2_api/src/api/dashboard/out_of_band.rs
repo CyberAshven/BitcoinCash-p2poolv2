@@ -50,6 +50,7 @@ use tracing::warn;
 
 pub(crate) mod cashconnect;
 pub(crate) mod connector;
+pub(crate) mod login;
 pub(crate) mod visit;
 pub(crate) mod walletconnect;
 pub(crate) mod wizard;

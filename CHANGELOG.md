@@ -34,7 +34,9 @@ genesis re-pin.
     address a found block pays, the share's work and whether the window pays
     for it now.
   - `GET /share_address`, and a form on `/dashboard/help` that runs no script,
-    give the share address of a wallet's address and the miner's login.
+    give the share address of a wallet's address and the miner's login. The
+    form can also read the addresses from a wallet connected over WizardConnect
+    or WalletConnect, on a node whose out-of-band service is on.
   - `p2p=self` on Bitcoin Cash stands for the share address of the payout
     address's own key, for firmware that cuts a password short. The payout
     address has to be P2PKH, and leaving `p2p=` out never means it.

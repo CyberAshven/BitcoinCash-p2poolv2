@@ -27,7 +27,9 @@ A miner needs two addresses, on two different chains:
   ```
 
   The form on a node's `/dashboard/help` does the same and writes out the
-  whole login.
+  whole login. It can take both addresses from a wallet connected over
+  WizardConnect or WalletConnect
+  ([The two addresses](connecting-a-miner.md#the-two-addresses)).
 
   If the node sets `miner_address`, that address owns every share and miners
   need none.
