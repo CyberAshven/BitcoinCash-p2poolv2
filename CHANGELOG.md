@@ -1482,7 +1482,7 @@ genesis re-pin.
   share-chain rule, message or store change.
 - The node's Docker image writes debug lines only when it is told to. It set
   `RUST_LOG=debug`, which wins over `level` under `[logging]` in the config, so
-  a node started from the image alone wrote 1.9 GB to its console while it
+  a node started from the image alone wrote 3.0 GB to its console while it
   synced 108,750 shares, and as much to its log file. The `level` of the config
   counts now, `info` unless somebody changed it. `RUST_LOG` still wins where it
   is set, as in `docker/.env.sample` and in the Umbrel packages.
