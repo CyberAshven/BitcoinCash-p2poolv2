@@ -451,7 +451,9 @@ and rejects a P2SH address, because a share is owned by a P2PKH script.
 
 A node does the same at `GET /share_address` and in the form on
 `/dashboard/help`, which runs no script. Both also write out the miner's login
-([API](../../p2poolv2_api/README.md#get-share_address)).
+([API](../../p2poolv2_api/README.md#get-share_address)). The form can read the
+addresses from a connected wallet
+([Connecting a miner](../connecting-a-miner.md#the-two-addresses)).
 
 The share owner's key signs share transactions the way a Bitcoin Cash
 wallet does (`SIGHASH_FORKID`, ECDSA or Bitcoin Cash Schnorr), checked by

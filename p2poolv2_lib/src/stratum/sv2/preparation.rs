@@ -79,8 +79,9 @@ impl std::error::Error for PreparationError {}
 ///
 /// The payouts follow the Bitcoin Cash hybrid payout at the limit the
 /// descriptor's merge-mining commitment sets (T for a token commitment,
-/// BCH's transaction limit for the exact empty one), as the validator
-/// rebuilds them, and the coinbase must fit that limit. A suffix past the
+/// BCH's transaction limit for the exact empty one), or at the one the token
+/// carries when that is lower (`ShareCommitment::coinbase_limit`), as the
+/// validator rebuilds them, and the coinbase must fit that limit. A suffix past the
 /// 65,535 bytes of a core Job Declaration field is prepared all the same:
 /// a client declares it with `0x4C54` chunks (`super::large_templates`).
 pub fn prepare_coinbase(
@@ -124,7 +125,8 @@ pub fn prepare_declared_coinbase(
     descriptor
         .validate(u64::from(height))
         .map_err(|error| PreparationError::Invalid(error.to_owned()))?;
-    let split = bch_split_for_commitment(&descriptor.merge_mining);
+    let split =
+        bch_split_for_commitment(&descriptor.merge_mining).within(commitment.coinbase_limit);
     let payouts = build_pplns_outputs(
         value,
         weights,

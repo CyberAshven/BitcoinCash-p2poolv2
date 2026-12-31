@@ -2789,11 +2789,13 @@ mod tests {
     use crate::shares::bch_trade::{
         Coin, TradeKey, build_claim_transaction, build_lock_transaction, build_refund_transaction,
     };
+    use crate::shares::coinbase_limit::CoinbaseLimit;
     use crate::shares::merge_mining::MergeMiningCommitment;
     use crate::shares::share_block::ShareTransaction;
     use crate::shares::share_commitment::ShareCommitment;
     use crate::shares::share_version::{
-        BCH_SHARE_VERSION_4, MAX_SUPPORTED_SHARE_VERSION, SHARE_VERSION_VOTE_DEPTH, ShareVersion,
+        BCH_SHARE_VERSION_3, BCH_SHARE_VERSION_4, MAX_SUPPORTED_SHARE_VERSION,
+        SHARE_VERSION_VOTE_DEPTH, ShareVersion,
     };
     use crate::shares::weak::PrunedWeakShares;
     use crate::shares::witness_commitment::WitnessCommitment;
@@ -8539,6 +8541,174 @@ mod tests {
         assert!(result.is_ok(), "{}", result.unwrap_err());
         assert_eq!(producer_payouts.outputs.len(), 79);
         assert!(coinbase.total_size() <= 3_072);
+    }
+
+    /// 120 P2PKH payees, the smallest first.
+    fn weights_of_120_payees() -> PplnsWeights {
+        PplnsWeights::without_levels(
+            (1..=120u8)
+                .map(|byte| {
+                    (
+                        PayoutAddress::from(Address::p2pkh(
+                            PubkeyHash::from_byte_array([byte; 20]),
+                            Network::Regtest,
+                        )),
+                        u128::from(byte) * 1_000,
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// A share of version 3 whose header sets `limit` on its coinbase and
+    /// whose coinbase pays [`weights_of_120_payees`] as `split` splits them,
+    /// which need not be the header's own limit; `tokens` is its merge-mining
+    /// root.
+    fn share_limited_and_split(
+        limit: CoinbaseLimit,
+        split: PayoutSplit,
+        tokens: Option<MergeMiningCommitment>,
+    ) -> ShareBlock {
+        let mut share = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .share_version(ShareVersion {
+                version: BCH_SHARE_VERSION_3,
+                desired_version: BCH_SHARE_VERSION_3,
+            })
+            .coinbase_limit(limit)
+            .build();
+        share.header.bitcoin_height = 702;
+        share.header.pool_merge_mining = tokens;
+        let payouts = build_pplns_outputs(
+            312_500_000,
+            &weights_of_120_payees(),
+            &None,
+            None,
+            &None,
+            None,
+            split,
+        )
+        .unwrap();
+        let coinbase = build_coinbase(
+            Version::TWO,
+            &payouts.outputs,
+            702,
+            PushBytesBuf::from(&[0u8]),
+            None,
+            b"P2Poolv2",
+            Some(ShareCommitment::from_share_block(&share).hash()),
+            TEST_COINBASE_NSECS,
+            Some(&[0u8; EXTRANONCE1_SIZE + EXTRANONCE2_SIZE]),
+            Some(share.header.merge_mining_commitment()),
+            payouts.tree_output().as_ref(),
+        )
+        .unwrap();
+        share.template_merkle_branches.clear();
+        share.header.bitcoin_header.merkle_root =
+            TxMerkleNode::from_raw_hash(coinbase.compute_txid().to_raw_hash());
+        share.bitcoin_coinbase = coinbase;
+        share
+    }
+
+    fn check_payout_to_120_payees(share: &ShareBlock) -> Result<(), ValidationError> {
+        let mut window = PplnsWindow::default();
+        window.expect_network().return_const(Network::Regtest);
+        window
+            .expect_get_weights_from_start_hash()
+            .returning(|_, _, _| Ok(weights_of_120_payees()));
+        validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_bitcoin_payout(
+                share,
+                &ChainStoreHandle::default(),
+                Arc::new(RwLock::new(window)),
+            )
+    }
+
+    const NO_TOKEN_SPLIT: PayoutSplit = PayoutSplit::BchHybrid {
+        coinbase_limit: BCH_MAX_TX_SIZE,
+    };
+
+    /// A share that limits its coinbase to 2,000 bytes pays 48 of 120 payees
+    /// directly and 72 through the payout tree, and a peer rebuilds exactly
+    /// that from its header.
+    #[test]
+    fn a_share_with_a_coinbase_limit_is_rebuilt_within_it() {
+        let limit = CoinbaseLimit::at_most(2_000).unwrap();
+        let split = PayoutSplit::BchHybrid {
+            coinbase_limit: 2_000,
+        };
+        let share = share_limited_and_split(limit, split, None);
+
+        let result = check_payout_to_120_payees(&share);
+
+        assert!(result.is_ok(), "{}", result.unwrap_err());
+        assert!(share.bitcoin_coinbase.total_size() <= 2_000);
+        //* Output 0, 48 payees, the tree, the padding and the commitment.
+        assert_eq!(share.bitcoin_coinbase.output.len(), 52);
+    }
+
+    /// A share that says its coinbase is limited and pays everybody directly
+    /// all the same is refused: every node must build one and the same
+    /// coinbase from a header.
+    #[test]
+    fn a_share_paying_past_its_own_coinbase_limit_is_refused() {
+        let limit = CoinbaseLimit::at_most(2_000).unwrap();
+        let share = share_limited_and_split(limit, NO_TOKEN_SPLIT, None);
+
+        assert!(check_payout_to_120_payees(&share).is_err());
+    }
+
+    /// A share that sends payees to the payout tree without saying in its
+    /// header that its coinbase is limited is refused.
+    #[test]
+    fn a_share_using_the_tree_without_a_coinbase_limit_is_refused() {
+        let split = PayoutSplit::BchHybrid {
+            coinbase_limit: 2_000,
+        };
+        let share = share_limited_and_split(CoinbaseLimit::NONE, split, None);
+
+        assert!(check_payout_to_120_payees(&share).is_err());
+    }
+
+    /// A token share keeps to 3,072 bytes though its own limit is higher.
+    #[test]
+    fn a_token_share_keeps_the_token_limit_below_a_higher_one_of_its_own() {
+        let tokens = MergeMiningCommitment {
+            root: [0x44; 32],
+            height: 1,
+            salt: 3,
+        };
+        let share = share_limited_and_split(
+            CoinbaseLimit::at_most(6_000).unwrap(),
+            bch_split_for_commitment(&tokens),
+            Some(tokens),
+        );
+
+        let result = check_payout_to_120_payees(&share);
+
+        assert!(result.is_ok(), "{}", result.unwrap_err());
+        assert!(share.bitcoin_coinbase.total_size() <= 3_072);
+    }
+
+    /// A token share whose own limit is below 3,072 bytes keeps to its own.
+    #[test]
+    fn a_token_share_keeps_a_lower_coinbase_limit_of_its_own() {
+        let tokens = MergeMiningCommitment {
+            root: [0x44; 32],
+            height: 1,
+            salt: 3,
+        };
+        let split = PayoutSplit::BchHybrid {
+            coinbase_limit: 2_000,
+        };
+        let share =
+            share_limited_and_split(CoinbaseLimit::at_most(2_000).unwrap(), split, Some(tokens));
+
+        let result = check_payout_to_120_payees(&share);
+
+        assert!(result.is_ok(), "{}", result.unwrap_err());
+        assert!(share.bitcoin_coinbase.total_size() <= 2_000);
     }
 
     /// A token share whose window pays 118 miners, the donation key and a

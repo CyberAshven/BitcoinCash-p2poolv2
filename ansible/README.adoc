@@ -196,6 +196,7 @@ Nginx is configured once per host (not per instance), Debian/Ubuntu only. The co
 - Visitors without a login: nginx adds none to their requests. `public_dashboard` is on for the instance it opens (the one whose `api_port` is the host's `p2poolv2_api_port`), so anyone reads its dashboard and can send from the page "Get a transaction mined"
 - Your own login, passed on: the Admin button on the dashboard asks for it. Only with it do the node's own routes answer, such as `/metrics` and `/blocked_ips`
 - Requests of up to 3 MB (`p2poolv2_nginx_max_body_size`), for the transactions sent from that page
+- At most 20 connections of one visitor at a time (`p2poolv2_nginx_connections_each`), so that one visitor cannot take the node's web port from the others. Here and in the rate limit, one visitor is an IPv4 address or an IPv6 /64
 
 The role owns a single site, `p2poolv2.conf`, and leaves other sites on the host alone. To replace a hand-written site, list it in `p2poolv2_nginx_remove_sites`; it is removed only after `p2poolv2.conf` is in place. Every reload runs `nginx -t` first, so a broken config fails the play while nginx keeps serving the previous one.
 

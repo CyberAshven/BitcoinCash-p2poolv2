@@ -50,6 +50,7 @@ use tracing::warn;
 
 pub(crate) mod cashconnect;
 pub(crate) mod connector;
+pub(crate) mod login;
 pub(crate) mod visit;
 pub(crate) mod walletconnect;
 pub(crate) mod wizard;
@@ -124,6 +125,7 @@ struct Pasted {
 }
 
 /// What came of the last button pressed.
+#[derive(Debug, Clone)]
 pub(crate) enum Outcome {
     /// They were checked and not sent.
     Checked(Checked),
@@ -149,6 +151,7 @@ pub(crate) enum Outcome {
 }
 
 /// What a sender chooses a way in by.
+#[derive(Debug, Clone)]
 pub(crate) struct Checked {
     pub(crate) quote: Quote,
     /// What an envelope's commit says; none before the first template.
@@ -158,6 +161,7 @@ pub(crate) struct Checked {
 }
 
 /// What a visitor sent with nothing behind it.
+#[derive(Debug, Clone)]
 pub(crate) struct Unpaid {
     pub(crate) payload: Payload,
     /// Whether a signature came with it.
