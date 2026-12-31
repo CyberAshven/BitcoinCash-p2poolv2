@@ -9,7 +9,7 @@
 
 use crate::format::{fmt_bp, url_component};
 use base64::Engine;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::HashSet;
 
 /// The largest batch of share hashes `/found_block_shares` accepts in one
@@ -49,7 +49,7 @@ impl RequestError {
 }
 
 /// Where the API is and how to authenticate to it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Connection {
     /// API base URL without a trailing slash, e.g. `http://127.0.0.1:46884`.
     pub base: String,
@@ -58,9 +58,33 @@ pub struct Connection {
 }
 
 impl Connection {
+    /// The connection to `base`, with the login of `saved` only when it was
+    /// saved for that same address. Another address, one from a link for
+    /// example, opens without a login.
+    pub fn with_saved_login(base: &str, saved: Option<Connection>) -> Self {
+        let base = base.trim_end_matches('/');
+        saved
+            .filter(|saved| saved.base == base && !saved.password.is_empty())
+            .unwrap_or_else(|| Self {
+                base: base.to_string(),
+                ..Self::default()
+            })
+    }
+
+    /// The text the browser keeps for this connection.
+    pub fn to_storage(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// The connection a text from [Connection::to_storage] stands for, or
+    /// `None` when it is something else.
+    pub fn from_storage(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
+
     /// Base64 `user:password`, or `None` when either half is missing. A
-    /// leftover user with no password (the password is session-only) must
-    /// not become a half-empty token the node would refuse.
+    /// user entered under Settings without a password must not become a
+    /// half-empty token the node would refuse.
     pub fn credentials(&self) -> Option<String> {
         if self.user.is_empty() || self.password.is_empty() {
             return None;
@@ -868,6 +892,75 @@ mod tests {
             "wss://pool.example/ws?token=dTpwdw%3D%3D"
         );
         assert_eq!(connection.credentials().as_deref(), Some("dTpwdw=="));
+    }
+
+    fn saved_login(base: &str) -> Connection {
+        Connection {
+            base: base.into(),
+            user: "u".into(),
+            password: "pw".into(),
+        }
+    }
+
+    #[test]
+    fn test_a_saved_login_is_used_for_its_own_address() {
+        let saved = saved_login("https://pool.example");
+        for base in ["https://pool.example", "https://pool.example/"] {
+            let connection = Connection::with_saved_login(base, Some(saved.clone()));
+            assert_eq!(connection, saved);
+        }
+    }
+
+    #[test]
+    fn test_a_saved_login_is_not_sent_to_another_address() {
+        for base in [
+            "https://other.example",
+            "http://pool.example",
+            "https://pool.example:8443",
+            "https://pool.example.other.example",
+            "https://pool.example@other.example",
+            "https://pool.example/other",
+            "",
+        ] {
+            let connection =
+                Connection::with_saved_login(base, Some(saved_login("https://pool.example")));
+            assert_eq!(connection.base, base);
+            assert_eq!(connection.user, "");
+            assert_eq!(connection.password, "");
+            assert_eq!(connection.credentials(), None);
+            assert!(!connection.websocket_url().contains("token="));
+        }
+    }
+
+    #[test]
+    fn test_a_stored_login_comes_back_with_its_address() {
+        for base in ["https://pool.example", ""] {
+            let login = Connection {
+                user: "operator".into(),
+                password: r#"p"w\ :@ü"#.into(),
+                ..saved_login(base)
+            };
+            let stored = Connection::from_storage(&login.to_storage());
+            assert_eq!(stored, Some(login.clone()));
+            assert_eq!(Connection::with_saved_login(base, stored), login);
+        }
+        for text in ["", "pw", r#"{"user":"u","password":"pw"}"#] {
+            assert_eq!(Connection::from_storage(text), None);
+        }
+    }
+
+    #[test]
+    fn test_a_connection_without_a_saved_password_has_no_user() {
+        let no_password = Connection {
+            password: String::new(),
+            ..saved_login("https://pool.example")
+        };
+        for saved in [None, Some(no_password)] {
+            let connection = Connection::with_saved_login("https://pool.example", saved);
+            assert_eq!(connection.base, "https://pool.example");
+            assert_eq!(connection.user, "");
+            assert_eq!(connection.credentials(), None);
+        }
     }
 
     #[test]

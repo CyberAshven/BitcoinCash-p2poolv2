@@ -1702,6 +1702,14 @@ genesis re-pin.
 
 ### Security
 
+- A link can no longer take the operator's API login out of the web app
+  (`p2poolv2_web`). `?api=` in the page URL chooses the node the app reads,
+  and the app sent the login saved in that tab to whatever address stood
+  there: in the header of every request and in the `/ws` URL. With two nodes
+  open in two tabs, a reload could send the password of the first node to the
+  second. A saved login now goes only to the API URL it was saved with. Sign
+  in once more under Settings after the update. The pages under `/dashboard`
+  were not affected.
 - Reading the API can no longer hold up share processing. The REST API and
   the dashboard's pages read the store on threads of their own, at most four
   reads at a time. They used to read on the threads that check shares, so
