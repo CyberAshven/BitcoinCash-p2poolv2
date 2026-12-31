@@ -1382,6 +1382,7 @@ mod tests {
     use crate::test_utils::multiplied_compact_target_as_work;
     use bitcoin::consensus;
     use bitcoin::hashes::Hash;
+    use rocksdb::DBCompressionType;
     use tempfile::tempdir;
 
     /// A store set up by this build reopens: `setup_genesis` writes the
@@ -1935,6 +1936,68 @@ mod tests {
         assert_eq!(hashes.len(), 2);
         assert!(hashes.contains(&hash1));
         assert!(hashes.contains(&hash2));
+    }
+
+    /// RocksDB before 11.5.0 wrote Snappy.
+    #[test]
+    fn test_store_reads_what_snappy_compressed() {
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path().to_str().unwrap();
+        let mut options = RocksDbOptions::default();
+        options.set_compression_type(DBCompressionType::Snappy);
+        let shares = ColumnFamilyDescriptor::new(ColumnFamily::Share, options);
+        let db = DB::open_cf_descriptors(&Store::db_options(), path, [shares]).unwrap();
+        let share_cf = db.cf_handle(&ColumnFamily::Share).unwrap();
+        db.put_cf(&share_cf, b"key", [7; 100_000]).unwrap();
+        db.flush_cf(&share_cf).unwrap();
+        assert!(db.live_files().unwrap()[0].size < 50_000);
+        drop(share_cf);
+        drop(db);
+
+        let store = Store::new(path.to_string(), false).unwrap();
+        let share_cf = store.db.cf_handle(&ColumnFamily::Share).unwrap();
+        let value = store.db.get_cf(&share_cf, b"key").unwrap().unwrap();
+        assert!(value == [7; 100_000]);
+    }
+
+    /// RocksDB writes LZ4 since 11.5.0.
+    #[test]
+    fn test_store_reads_what_lz4_compressed() {
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path().to_str().unwrap();
+        let mut options = RocksDbOptions::default();
+        options.set_compression_type(DBCompressionType::Lz4);
+        let shares = ColumnFamilyDescriptor::new(ColumnFamily::Share, options);
+        let db = DB::open_cf_descriptors(&Store::db_options(), path, [shares]).unwrap();
+        let share_cf = db.cf_handle(&ColumnFamily::Share).unwrap();
+        db.put_cf(&share_cf, b"key", [7; 100_000]).unwrap();
+        db.flush_cf(&share_cf).unwrap();
+        assert!(db.live_files().unwrap()[0].size < 50_000);
+        drop(share_cf);
+        drop(db);
+
+        let store = Store::new(path.to_string(), false).unwrap();
+        let share_cf = store.db.cf_handle(&ColumnFamily::Share).unwrap();
+        let value = store.db.get_cf(&share_cf, b"key").unwrap().unwrap();
+        assert!(value == [7; 100_000]);
+    }
+
+    #[test]
+    fn test_other_compressions_are_not_built_in() {
+        let temp_dir = tempdir().unwrap();
+        let mut options = Store::db_options();
+
+        options.set_compression_type(DBCompressionType::Zstd);
+        let refusal = DB::open(&options, temp_dir.path()).unwrap_err();
+        assert!(refusal.to_string().contains("not linked"), "{refusal}");
+
+        options.set_compression_type(DBCompressionType::Zlib);
+        let refusal = DB::open(&options, temp_dir.path()).unwrap_err();
+        assert!(refusal.to_string().contains("not linked"), "{refusal}");
+
+        options.set_compression_type(DBCompressionType::Bz2);
+        let refusal = DB::open(&options, temp_dir.path()).unwrap_err();
+        assert!(refusal.to_string().contains("not linked"), "{refusal}");
     }
 
     /// Open the store at `path` writable as a bare RocksDB database, every

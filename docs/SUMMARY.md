@@ -97,7 +97,7 @@
 - [Simulation overview](simulation/overview.md)
 - [Simulation runbook](simulation/RUNBOOK.md)
 - [Network simulation: what limits P2Pool on BCH](simulation/network-sim.md)
-- [Dependency upgrades](dependency-upgrades.md)
+- [Dependencies](dependency-upgrades.md)
 
 # Upstream background (Bitcoin)
 

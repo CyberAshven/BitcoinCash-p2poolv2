@@ -6,13 +6,19 @@ Benchmarks for the PPLNS window payout computation.
 
 === pplns_window
 
-Measures two operations on a fully loaded PPLNS window (120,960 confirmed
-entries with 10% uncle ratio):
+Measures three operations on a PPLNS window filled to its payout depth
+(127,008 confirmed entries with 10% uncle ratio):
 
-* `get_address_difficulty_map_full_window` -- walks the entire window
-  computing per-miner difficulty from the maintained running tally.
-* `update_incremental` -- loads 960 new entries into a pre-filled window
-  with eviction.
+* `get_distribution_from_start_hash_full_window` -- the payout walk over the
+  whole window, as the producer and the validator do it for each share.
+* `off_confirmed_anchor/get_distribution_from_start_hash_1500_deep` -- the
+  same walk from a block 1,500 blocks off the confirmed chain.
+* `prune_unreferenced_keys_full_window` -- the sweep of stale keys that runs
+  after each update.
+
+=== sum_u64
+
+* `group_by_sum_210k_u64_tuples` -- groups 210,000 pairs and sums them.
 
 == Running
 
@@ -24,15 +30,20 @@ Or directly with cargo:
 
     cargo bench --package p2poolv2_lib --bench pplns_window --features test-utils
 
-Results are saved in `target/criterion/` with HTML reports at
-`target/criterion/report/index.html`.
+A word at the end runs only the benchmarks whose name contains it:
+
+    cargo bench --package p2poolv2_lib --bench pplns_window --features test-utils -- prune
+
+Each benchmark runs for five seconds and prints the median, the fastest and
+the slowest time of one run. To judge a change, run it before and after on a
+quiet machine; nothing is saved in between.
 
 == Profiling
 
 To generate a flamegraph (requires `perf` and `cargo-flamegraph`):
 
-    just bench-flamegraph get_address_difficulty_map_full_window
-    just bench-flamegraph update_incremental
+    just bench-flamegraph
+    just bench-flamegraph p2poolv2_lib pplns_window prune_unreferenced_keys_full_window
 
 This produces `flamegraph_<name>.svg` in the project root. Open in a
 browser for interactive exploration.

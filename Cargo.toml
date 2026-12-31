@@ -124,14 +124,18 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = { version = "0.2.3" }
 config = { version = "0.15", default-features = false, features = ["toml"] }
 serde = { version = "1.0", features = ["derive"] }
-clap = { version = "4.0", features = ["derive", "env"] }
+# Its defaults without `color`, which six more crates are for.
+clap = { version = "4.0", default-features = false, features = ["std", "derive", "env", "help", "usage", "error-context", "suggestions"] }
 hex = "0.4.3"
 # On the digest 0.11 generation. libp2p-noise still pulls sha2 0.10 through
 # snow, so digest 0.10 remains in the tree until snow moves. The known-answer
 # tests in p2poolv2_lib/src/auth.rs pin the HMAC output across upgrades.
 hmac = "0.13"
 sha2 = "0.11"
-rocksdb = { version = "0.25.0", features = ["multi-threaded-cf"] }
+# Only the two compressions a store can hold: RocksDB writes LZ4 by default
+# since 11.5.0 and wrote Snappy before. Its defaults also build Zstandard,
+# zlib and bzip2, which no store of ours was ever written with.
+rocksdb = { version = "0.25.0", default-features = false, features = ["bindgen-runtime", "multi-threaded-cf", "lz4", "snappy"] }
 async-trait = "0.1.83"
 thiserror = "2.0.8"
 serde_json = "1.0.135"
@@ -145,24 +149,23 @@ base64 = "0.23.1"
 # unmaintained (RUSTSEC-2026-0543).
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 tokio-util = { version = "0.7.15", features = ["codec"] }
-tokio-stream = "0.1.17"
 bitcoindrpc = { path = "bitcoindrpc" }
 p2poolv2_wallet = { path = "p2poolv2_wallet" }
 p2poolv2_coinbase_tag = { path = "p2poolv2_coinbase_tag" }
 p2poolv2_config = { path = "p2poolv2_config" }
 p2poolv2_api = { path = "p2poolv2_api" }
 p2poolv2_electrum = { path = "p2poolv2_electrum" }
-p2poolv2_lib = { path = "p2poolv2_lib", features = ["test-utils"] }
+# Without `test-utils`: what is written here also goes into the shipped node.
+# Crates whose tests need the helpers name the feature under dev-dependencies.
+p2poolv2_lib = { path = "p2poolv2_lib" }
 reqwest = { version = "0.13", default-features = false, features = ["json", "default-tls"] }
 mockall = "0.15"
 mockall_double = "0.3.1"
 tempfile = "3.15.0"
-proptest = "1.5"
 tokio-test = "0.4.3"
 wiremock = "0.6.2"
 dashmap = "6"
 uint = "0.10"
-criterion = { version = "0.8", features = ["html_reports"] }
 tower = "0.5"
 rand = "0.10"
 temp-env = "0.3.6"

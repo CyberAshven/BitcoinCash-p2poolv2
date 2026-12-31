@@ -340,6 +340,7 @@ Before introducing a new utility, helper, or dependency:
 - search the workspace for an existing implementation
 - reuse existing abstractions
 - avoid duplicate helper functions
+- add a package only after the steps in `docs/dependency-upgrades.md`
 
 ## Performance matters.
 

@@ -841,6 +841,14 @@ genesis re-pin.
   The log now says when a feed stands and warns once for each outage; before,
   a wrong address or a node without ZeroMQ went unnoticed. 16 packages are gone
   from `Cargo.lock`.
+- The node is built from 387 outside packages, before this and the change above
+  it was 426. The helpers of its tests are no longer compiled into it, the lock
+  that keeps a second node off the node key and the peer book comes from the
+  standard library, and RocksDB is built with the two compressions a store can
+  hold, LZ4 and Snappy. The help texts of the programs have no colours any
+  more. A build needs a C++ compiler, clang, CMake and git from the system and
+  no `-dev` packages. `docs/dependency-upgrades.md` says when a package may
+  come in, and a test holds it in place.
 - Release builds check the integer arithmetic of the workspace crates for
   overflow (`overflow-checks = true`); dependencies keep the release default.
   With `panic = "abort"` an overflow stops the node instead of going on with a
