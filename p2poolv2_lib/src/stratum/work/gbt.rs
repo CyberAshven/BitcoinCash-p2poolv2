@@ -1807,6 +1807,81 @@ mod gbt_server_tests {
         );
     }
 
+    /// A node can announce a block before its templates build on it. Its
+    /// answer then still names the old parent, and `start_gbt` must ask again
+    /// quickly instead of keeping every miner on that parent until the
+    /// 10-second poll. The repeated old template is not sent again.
+    #[tokio::test]
+    async fn start_gbt_asks_again_when_a_template_is_behind_the_announced_block() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        let old_template =
+            include_str!("../../../../bitcoindrpc/test_data/bchn-regtest-template.json");
+        let mut next_json: serde_json::Value = serde_json::from_str(old_template).unwrap();
+        next_json["height"] = serde_json::json!(103);
+        next_json["previousblockhash"] = serde_json::json!("11".repeat(32));
+        let params = serde_json::json!([{
+            "capabilities": ["coinbasevalue", "coinbase/append", "workid"],
+        }]);
+        // The first poll, the answer to the announcement and one retry.
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .and(body_partial_json(
+                serde_json::json!({"method": "getblocktemplate"}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "result": serde_json::from_str::<serde_json::Value>(old_template).unwrap(),
+                    "error": null,
+                    "id": 0
+                })),
+            )
+            .up_to_n_times(3)
+            .with_priority(1)
+            .mount(&mock_server)
+            .await;
+        mock_method(
+            &mock_server,
+            "getblocktemplate",
+            params,
+            next_json.to_string(),
+        )
+        .await;
+        mock_method(
+            &mock_server,
+            "getdifficulty",
+            serde_json::json!([]),
+            "1".into(),
+        )
+        .await;
+
+        let (zmq_trigger_tx, zmq_trigger_rx) = mpsc::channel(4);
+        let (template_tx, mut template_rx) = mpsc::channel(10);
+        let _handle = tokio::spawn(start_gbt(
+            bitcoinrpc_config,
+            template_tx,
+            10,
+            bitcoin::Network::Regtest,
+            Chain::BitcoinCash,
+            false,
+            zmq_trigger_rx,
+        ));
+        let mut heights = Vec::new();
+        for _ in 0..3 {
+            let received = tokio::time::timeout(Duration::from_secs(3), template_rx.recv())
+                .await
+                .expect("a template within three seconds")
+                .expect("channel open");
+            let NotifyCmd::SendToAll { template } = received else {
+                panic!("expected SendToAll");
+            };
+            heights.push(template.height);
+            if heights.len() == 1 {
+                zmq_trigger_tx.send(()).await.unwrap();
+            }
+        }
+        assert_eq!(heights, [102, 102, 103]);
+    }
+
     /// Over a one-minute refusal outage with a 10-second poll interval,
     /// `TemplateRetry` backs off through 500 ms, 1 s, 2 s, and 4 s inside the
     /// 10-second window and then returns `None` for the rest of the minute so
