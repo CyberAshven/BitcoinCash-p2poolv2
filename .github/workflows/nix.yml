@@ -46,10 +46,12 @@ jobs:
           sudo apt-get install -y -q nix-bin nix-setup-systemd
           sudo git config --system --add safe.directory "$PWD"
 
+      # Without the option Nix updates a lock file that does not fit the flake
+      # and builds from versions that nobody pinned.
       - name: Build the node
         run: |
-          sudo --preserve-env=NIX_CONFIG nix build --print-build-logs .#p2poolv2_node
+          sudo --preserve-env=NIX_CONFIG nix build --no-update-lock-file --print-build-logs .#p2poolv2_node
           ./result/bin/p2poolv2 --version
 
       - name: Open the development shell
-        run: sudo --preserve-env=NIX_CONFIG nix develop --command cargo --version
+        run: sudo --preserve-env=NIX_CONFIG nix develop --no-update-lock-file --command cargo --version

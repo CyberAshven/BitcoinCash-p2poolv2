@@ -57,8 +57,12 @@
 
         # All committed files.  crane's own filter keeps Rust and Cargo files only,
         # and the crates also include others at build time: genesis blocks, the
-        # dashboard's stylesheets, fonts and logos, a table, a contract.
-        src = ./.;
+        # dashboard's stylesheets, fonts and logos, a table, a contract.  With a
+        # name, so that the folder is called the same in each build step.
+        src = pkgs.lib.cleanSourceWith {
+          src = ./.;
+          name = "p2poolv2-source";
+        };
 
         # Common args shared across all crane builds
         commonArgs = {
