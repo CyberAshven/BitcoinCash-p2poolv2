@@ -16,12 +16,18 @@
 //! read from a file or a hidden prompt, never from the command line, and is
 //! never generated here. The seller's 32-byte secret is read the same way:
 //! the seller picks it, for example with `openssl rand -hex 32`.
+//!
+//! On the share chain `line` needs no key: the owner signs a line of text in
+//! their wallet instead.
+
+mod line;
 
 use bitcoin::consensus::encode::{deserialize_hex, serialize_hex};
 use bitcoin::hashes::Hash;
 use bitcoin::hex::{DisplayHex, FromHex};
 use bitcoin::{Amount, OutPoint, PubkeyHash, ScriptBuf, Transaction, Txid};
 use clap::{Args, Subcommand, ValueEnum};
+use line::LineCommand;
 use p2poolv2_lib::address::bch_share::{self, encode_p2sh32_cashaddr};
 use p2poolv2_lib::config::{BitcoinCashNetwork, Chain, parse_payout_address};
 use p2poolv2_lib::shares::bch_asert::TickSchedule;
@@ -189,6 +195,17 @@ pub enum TradeCommand {
         #[arg(long)]
         transaction: String,
     },
+    /// Give, lock, claim or take back shares by signing a line of text in the
+    /// wallet that has the key
+    ///
+    /// Each command prints the line and the address to sign it with; the same
+    /// command with the wallet's signature in --signature prints the
+    /// transaction. Nodes take such a transaction once the share chain is at
+    /// version 4.
+    Line {
+        #[command(subcommand)]
+        command: LineCommand,
+    },
 }
 
 /// Run a `bch-trade` subcommand and print its JSON result.
@@ -263,6 +280,7 @@ pub fn execute(command: &TradeCommand) -> Result<(), Box<dyn Error>> {
             redeem_script,
             transaction,
         } => extract_secret(redeem_script, transaction)?,
+        TradeCommand::Line { command } => line::execute(command)?,
     };
     println!("{}", serde_json::to_string_pretty(&output)?);
     Ok(())

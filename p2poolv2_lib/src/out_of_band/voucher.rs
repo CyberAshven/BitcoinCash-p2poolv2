@@ -67,7 +67,7 @@ pub fn ticket_text(
 /// A wallet's signature from text, in base64, perhaps copied with its lines
 /// broken. Its first byte says which kind of address made it; addresses that
 /// begin with another prefix than `q` are not Bitcoin Cash addresses.
-pub(crate) fn signature_from_base64(signature: &str) -> Result<MessageSignature, String> {
+pub fn signature_from_base64(signature: &str) -> Result<MessageSignature, String> {
     let signature: String = signature.split_whitespace().collect();
     let bytes = BASE64_STANDARD
         .decode(signature)
