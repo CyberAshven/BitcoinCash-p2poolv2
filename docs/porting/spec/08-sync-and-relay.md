@@ -327,7 +327,7 @@ Reference policy (`lib/node/request_response_handler/block_fetcher/mod.rs`):
 | Rule | Value | Source |
 |---|---|---|
 | Request | `GetData::Block(hash)`, one hash per request | `dispatch_pending_requests`, `:602` |
-| Preferred peer | While current: the peer whose headers or share named the hash. While not current, for a carried weak share's parent (section 8), or for a retry (section 5.3): none | `share_headers.rs:778`; `handle_fetch_blocks`, `:369`; `queue_blocks`, `:402` |
+| Preferred peer | While current: the peer whose headers or share named the hash. While not current, for a carried weak share's parent (section 8), or for a retry (section 5.3): none | `share_headers.rs:778`; `handle_fetch_blocks`, `block_fetcher/mod.rs:369`; `queue_blocks`, `:402` |
 | Without a preferred peer, or when it is full | Round robin over the peers in the fetcher, skipping full ones, refused peers, and peers that failed the hash (section 5.3) | `peer_selector.rs:103`, `select_peer_for_block`; `:81`, `select_peer_excluding` |
 | Peers in the fetcher | Every non-refused share-chain peer, sent to the fetcher whenever one sends its first handshake or stops being lookup only, so round robin covers peers whose header sync has not ended; also any non-refused peer whose header page or share led to a fetch; refused peers are removed until disconnect (`handle_peer_refused`, `:343`), and a deep-split stop drains queues and halts dispatch (`handle_deep_split_stopped`, `:350`) | `handle_peers_updated`, `:325`; `handle_fetch_blocks`, `:369`; `handle_peer_removed`, `:534`; `lib/node/request_response_handler/mod.rs:326`, `update_block_fetcher_peers` |
 | In flight per peer | 16 | `MAX_IN_FLIGHT_PER_PEER`, `:27` |
