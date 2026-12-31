@@ -255,7 +255,12 @@ duplicate acceptance resets it only once. This makes it a pool "round luck"
 metric (>100% means the pool is overdue for a block). No counter is
 persisted: at startup `work_since_last_block_from_chain` sums the difficulty
 of the confirmed shares above the last accepted find (or genesis), so work
-already done survives a restart. Uncles are excluded so it tracks the
+already done survives a restart. A find has no share when its hash met a
+minimum-difficulty target and was too weak for one, which is ordinary on
+chipnet. Such a find is passed over when a find at a greater Bitcoin Cash
+height has its share. When the newest find has none, the counter starts at
+zero with a warning: counting back past that find would overstate the effort.
+Uncles are excluded so it tracks the
 same confirmed-chain work basis as `sharechain_work_total`.
 `network_difficulty` is the
 mainnet-relative difficulty (`difficulty_float`) of the chain difficulty in

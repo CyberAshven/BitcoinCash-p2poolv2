@@ -347,7 +347,7 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
 
     if let Err(error) = preflight::wait_for_bitcoin_node_synced(
         &config.bitcoinrpc,
-        Duration::from_secs(300),
+        preflight::SYNC_POLL,
         exit_sender.subscribe(),
     )
     .await

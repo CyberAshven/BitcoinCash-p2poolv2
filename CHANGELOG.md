@@ -1239,6 +1239,13 @@ genesis re-pin.
   template `bits` when it cannot be resolved. Dashboard, `/hashrate` and
   `/metrics` all read the corrected value. No share-chain rule or wire
   change.
+- The pool effort is restored after a restart even when an old found block has
+  no share. On chipnet a block at minimum difficulty can have a hash that is
+  enough for the block and too weak for a share. One such block made every
+  start begin at zero. It is now passed over when a block found at a greater
+  Bitcoin Cash height has its share; when the newest found block has none, the
+  effort still starts at zero with a warning. No share-chain rule, message or
+  store change.
 - A miner on a job at the minimum is paid for all of its work. Such a job
   credits a full share with no more than a weak share, and a device keeps to
   itself every hash below its own difficulty. The node allowed that
@@ -1424,6 +1431,14 @@ genesis re-pin.
   and wallets on the other address family could not connect. An address
   that fails to bind is logged and skipped; the server stops only when none
   binds (upstream `p2poolv2` #903; Stratum V2 is this fork's own).
+- A node that runs out of open files no longer fills its disk with one line.
+  Every accept on the Stratum V2 port then fails at once while the miner that
+  asked keeps waiting, and the node tried again without a pause: 1.4 GB of
+  `Stratum V2 accept failed` in 14 seconds. It now waits 100 ms after a failed
+  accept, as the Electrum server did, and takes the miner once files are free
+  again. The compose files for Docker and Umbrel set the limit to 65,536 files,
+  as the systemd units do: Docker 29 and later give a container 1,024. No
+  share-chain rule, message or store change.
 - `network.max_requests_per_second = 0` is refused when the config loads. It
   used to pass, and the per-peer rate limiter then panicked on the first
   peer connection (upstream `p2poolv2` #895).
@@ -1526,6 +1541,11 @@ genesis re-pin.
   longer makes the node panic after it has opened its store and waited for
   its Bitcoin node. The node now refuses to start at once and logs the
   reason as an error.
+- A node that starts while its Bitcoin node says "syncing" for a moment goes
+  on within seconds. It asked again only after 300 seconds, so one such
+  answer, which a synced Knuth gives now and then, left a restarted pool
+  without work for five minutes. It now asks again after 1, 2, 4 seconds and
+  so on, and once a minute during a long sync.
 - A read-only store open (`p2poolv2_cli --db-path`, `verify_chain`) opens
   every column family with its own options. It had reopened them with
   default options, without the merge operators of the height, child, txid
