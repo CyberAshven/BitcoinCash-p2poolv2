@@ -1263,8 +1263,12 @@ genesis re-pin.
   for it for up to 70 seconds, and no longer ends right after its start with
   `Address already in use`. It still ends when the port is taken after that, and
   at once when a server answers on it. The Electrum server waits in the same
-  way. The default ports of both, 46884 and 50001, lie in the range from which
-  Linux takes the ports of outgoing connections.
+  way and goes on trying after that. The default ports of both, 46884 and 50001,
+  lie in the range from which Linux takes the ports of outgoing connections.
+- `nix build` can build the node again. The flake handed the crates Rust and
+  Cargo files and the genesis blocks only, so the build stopped at the first
+  other file that a crate includes. It hands over all committed files now, and a
+  workflow builds the package every week and when the flake changes.
 - `/miner` and `/payouts` count payout addresses that lock with one script as
   one payee, as the coinbase does. A hand-made share can name a script under
   another network class; `/payouts` then listed the same address twice, each
