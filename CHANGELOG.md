@@ -1158,6 +1158,12 @@ genesis re-pin.
 
 ### Fixed
 
+- After a block announcement the node asks again within half a second when the
+  template it gets still builds on the old parent, up to four times in ten
+  seconds. Knuth announces a block before its templates build on it, so the
+  pool took the old template for the new one and kept its miners on the old
+  parent until the next poll, up to ten seconds. No share-chain rule, message
+  or store change.
 - A node restarted in the middle of its first share-chain sync now finishes it.
   With more than 512 shares stored but not yet validated, it confirmed 512 of
   them after every start and then hardly any, and its log filled with

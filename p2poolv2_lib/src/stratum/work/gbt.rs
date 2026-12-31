@@ -124,6 +124,61 @@ impl TemplateContact {
     }
 }
 
+/// Whether the node's templates have reached the block that woke the template
+/// task. A node announces a block on its P2P port before it has connected it
+/// (Knuth), and until then answers `getblocktemplate` with a template on the
+/// old parent.
+#[derive(Debug, Default)]
+struct AnnouncedBlock {
+    /// Parent and bits of the latest template. New bits on the same parent
+    /// are news too: a test network's minimum-difficulty rule brings them.
+    latest: Option<(String, String)>,
+    waiting: bool,
+    /// The old template was sent once since the announcement.
+    repeated: bool,
+}
+
+/// What to do with a template, by [`AnnouncedBlock::received`].
+#[derive(Debug, PartialEq, Eq)]
+enum Arrival {
+    /// Send it; the next one is due at the regular poll.
+    Current,
+    /// Send it, and ask again soon: it is still on the old parent.
+    Behind,
+    /// Ask again soon and send nothing: the miners have this work.
+    StillBehind,
+}
+
+impl AnnouncedBlock {
+    /// A block was announced, or something else asked for a new template.
+    fn announced(&mut self) {
+        self.waiting = true;
+        self.repeated = false;
+    }
+
+    /// Stop waiting: the fast retries are used up and the poll goes on. A
+    /// wake-up without a new block, such as a second announcement of the
+    /// same one, ends here.
+    fn give_up(&mut self) {
+        self.waiting = false;
+    }
+
+    fn received(&mut self, template: &BlockTemplate) -> Arrival {
+        let on = (template.previousblockhash.clone(), template.bits.clone());
+        if self.latest.as_ref() != Some(&on) {
+            self.latest = Some(on);
+            self.waiting = false;
+        }
+        if !self.waiting {
+            Arrival::Current
+        } else if std::mem::replace(&mut self.repeated, true) {
+            Arrival::StillBehind
+        } else {
+            Arrival::Behind
+        }
+    }
+}
+
 /// Withdraw mining work if `contact` says the node has given no template for
 /// too long.
 async fn withdraw_if_lost(contact: &mut TemplateContact, result_tx: &NotifySender) {
@@ -540,9 +595,10 @@ async fn fetch_template(
 
 /// Fetch a block template for `chain` and forward it to the notifier.
 ///
-/// Returns `Ok(true)` when a template was sent, `Ok(false)` when no usable
-/// template arrived (withdrawing work if the outage passes
-/// `LOST_CONTACT_AFTER`), or `Err` on a fatal rule refusal.
+/// Returns `Ok(true)` when a current template was sent, `Ok(false)` when the
+/// node must be asked again soon: no usable template arrived (withdrawing work
+/// if the outage passes `LOST_CONTACT_AFTER`), or one that is behind the
+/// announced block (`AnnouncedBlock`). Returns `Err` on a fatal rule refusal.
 async fn fetch_and_send_template(
     bitcoind: &BitcoindRpcClient,
     network: bitcoin::Network,
@@ -550,18 +606,21 @@ async fn fetch_and_send_template(
     light_log: Option<&mut LightTemplateLog>,
     result_tx: &NotifySender,
     contact: &mut TemplateContact,
+    announced: &mut AnnouncedBlock,
 ) -> Result<bool, WorkError> {
     match fetch_template(bitcoind, network, chain, light_log).await? {
         TemplateOutcome::Ready(template) => {
             note_template(contact);
-            if result_tx
-                .send(NotifyCmd::SendToAll { template })
-                .await
-                .is_err()
+            let arrival = announced.received(&template);
+            if arrival != Arrival::StillBehind
+                && result_tx
+                    .send(NotifyCmd::SendToAll { template })
+                    .await
+                    .is_err()
             {
                 error!("Failed to send block template to channel");
             }
-            Ok(true)
+            Ok(arrival == Arrival::Current)
         }
         TemplateOutcome::Unavailable => {
             withdraw_if_lost(contact, result_tx).await;
@@ -596,7 +655,9 @@ async fn get_block_template(
 /// When a fetch fails transiently, retry with doubling waits starting at
 /// [`FAST_RETRY_INITIAL_DELAY`] within [`FAST_RETRY_WINDOW`] before returning
 /// to `poll_interval`, so a node catching up on a new block delivers a
-/// template promptly without flooding a node that stays busy or down.
+/// template promptly without flooding a node that stays busy or down. A
+/// template that is still on the old parent after a block was announced is
+/// asked for again the same way.
 /// With `light_templates` (`template_source = "rpc_light"`, Bitcoin Cash)
 /// each fetch asks for a light template first, falling back to full templates
 /// when a node offers no usable light one.
@@ -665,6 +726,7 @@ async fn start_gbt_with_retry(
     let mut light_log = light_templates.then(LightTemplateLog::default);
     let mut contact = TemplateContact::new(Instant::now());
     let mut retry = TemplateRetry::new(retry_policy);
+    let mut announced = AnnouncedBlock::default();
 
     loop {
         tokio::select! {
@@ -676,6 +738,7 @@ async fn start_gbt_with_retry(
                     light_log.as_mut(),
                     &result_tx,
                     &mut contact,
+                    &mut announced,
                 )
                 .await?
                 {
@@ -684,12 +747,16 @@ async fn start_gbt_with_retry(
                     }
                 } else if let Some(delay) = retry.failed(Instant::now(), poll_duration) {
                     interval.reset_after(delay);
+                } else {
+                    announced.give_up();
                 }
             }
             result = zmq_trigger_rx.recv() => {
                 match result {
                     Some(_) => {
                         debug!("Received ZMQ block notification");
+                        announced.announced();
+                        retry = TemplateRetry::new(retry_policy);
                         if fetch_and_send_template(
                             &bitcoind,
                             network,
@@ -697,6 +764,7 @@ async fn start_gbt_with_retry(
                             light_log.as_mut(),
                             &result_tx,
                             &mut contact,
+                            &mut announced,
                         )
                         .await?
                         {
@@ -1828,13 +1896,11 @@ mod gbt_server_tests {
             .and(body_partial_json(
                 serde_json::json!({"method": "getblocktemplate"}),
             ))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "result": serde_json::from_str::<serde_json::Value>(old_template).unwrap(),
-                    "error": null,
-                    "id": 0
-                })),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": serde_json::from_str::<serde_json::Value>(old_template).unwrap(),
+                "error": null,
+                "id": 0
+            })))
             .up_to_n_times(3)
             .with_priority(1)
             .mount(&mock_server)
@@ -1880,6 +1946,74 @@ mod gbt_server_tests {
             }
         }
         assert_eq!(heights, [102, 102, 103]);
+    }
+
+    fn template_on(parent: &str, bits: &str) -> BlockTemplate {
+        let mut template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+        ))
+        .unwrap();
+        template.previousblockhash = parent.into();
+        template.bits = bits.into();
+        template
+    }
+
+    #[test]
+    fn a_poll_without_an_announcement_is_always_current() {
+        let mut announced = AnnouncedBlock::default();
+        for _ in 0..3 {
+            assert_eq!(
+                announced.received(&template_on("a", "1d00ffff")),
+                Arrival::Current
+            );
+        }
+    }
+
+    #[test]
+    fn the_old_parent_after_an_announcement_is_sent_once_and_asked_again() {
+        let mut announced = AnnouncedBlock::default();
+        announced.received(&template_on("a", "1d00ffff"));
+        announced.announced();
+        assert_eq!(
+            announced.received(&template_on("a", "1d00ffff")),
+            Arrival::Behind
+        );
+        assert_eq!(
+            announced.received(&template_on("a", "1d00ffff")),
+            Arrival::StillBehind
+        );
+        assert_eq!(
+            announced.received(&template_on("b", "1d00ffff")),
+            Arrival::Current
+        );
+        assert_eq!(
+            announced.received(&template_on("b", "1d00ffff")),
+            Arrival::Current
+        );
+    }
+
+    #[test]
+    fn new_bits_on_the_same_parent_answer_an_announcement() {
+        let mut announced = AnnouncedBlock::default();
+        announced.received(&template_on("a", "1a152686"));
+        announced.announced();
+        assert_eq!(
+            announced.received(&template_on("a", "1d00ffff")),
+            Arrival::Current
+        );
+    }
+
+    #[test]
+    fn after_the_fast_retries_the_poll_sends_the_same_parent_again() {
+        let mut announced = AnnouncedBlock::default();
+        announced.received(&template_on("a", "1d00ffff"));
+        announced.announced();
+        announced.received(&template_on("a", "1d00ffff"));
+        announced.give_up();
+        assert_eq!(
+            announced.received(&template_on("a", "1d00ffff")),
+            Arrival::Current
+        );
     }
 
     /// Over a one-minute refusal outage with a 10-second poll interval,
