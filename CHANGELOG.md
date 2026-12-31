@@ -1194,6 +1194,13 @@ genesis re-pin.
 
 ### Fixed
 
+- A node that syncs no longer takes an honest peer for one on a refused branch
+  when a page of headers ends with an uncle at the height of a pinned share. The
+  uncle is refused because the pinned share has that height, which says nothing
+  about the peer; only a share on top of the uncle does. A node with one peer
+  got no more headers until that connection closed. With pages of 600 headers
+  this hits about one node in 600 that was offline with a part of the chain. No
+  share-chain rule, message or store change.
 - `/miner` and `/payouts` count payout addresses that lock with one script as
   one payee, as the coinbase does. A hand-made share can name a script under
   another network class; `/payouts` then listed the same address twice, each
