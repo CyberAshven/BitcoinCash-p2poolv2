@@ -123,8 +123,8 @@ pub struct PayoutRight {
     /// string: its exact work, or its parent's weak work when it was mined at
     /// the minimum difficulty.
     pub credited_work: String,
-    /// Whether a block found by the next share would pay for this one: not
-    /// among the newest 100, nor past the end of the window.
+    /// Whether a block found by the next share would pay for this one: it is
+    /// mature, and not past the end of the window.
     pub in_pplns_window: bool,
 }
 
@@ -443,7 +443,8 @@ mod tests {
     /// the buyer, with its payout right, and 0.6 back to the seller. Share 4
     /// carries a lock of share 3 in the trading contract, which burns the
     /// units of share 2 as a second input. That one has no output to move a
-    /// right to. All four are too new for a block to pay them yet.
+    /// right to. Each share has the work of a block, so the window of three
+    /// blocks' work ends at share 2.
     async fn build_test_state() -> (Arc<AppState>, Vec<ShareBlock>, tempfile::TempDir) {
         let (chain_store_handle, temp_dir) =
             setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Regtest).await;
