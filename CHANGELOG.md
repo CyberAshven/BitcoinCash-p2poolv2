@@ -1670,7 +1670,7 @@ genesis re-pin.
 - The node raises its limit of open files to 65,536 when it starts, or as far
   as the system lets it, and logs the number. A shell and a plain `docker run`
   start it with 1,024, which allowed at most 921 miners. Such a node now takes
-  up to 58,982; set `max_connections` if its memory allows fewer.
+  up to 58,982; set `max_connections` in `[stratum]` if its memory allows fewer.
 - On a public node (`public_dashboard`) with no login configured, the node's
   own routes answered everyone: `/metrics`, `/blocked_ips`, with which a
   stranger could cut off its peers, `/jd_prepare` and `/share_transaction`.
