@@ -742,18 +742,39 @@ mod tests {
 
     /// Between the height of the tip and the share there the chain can lose
     /// that height. The store then answers as one without any share does, and
-    /// the wallet has to ask again.
+    /// the wallet has to ask again. The tip is read before the rights and once
+    /// more after the outputs.
     #[tokio::test]
     async fn test_a_tip_that_is_gone_is_asked_for_again() {
         let (state, shares, _temp_dir) = build_test_state().await;
         let (without_shares, _empty_dir) =
             setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Regtest).await;
+        let rights = state
+            .pplns_window
+            .as_ref()
+            .unwrap()
+            .share_rights_at(shares[4].block_hash(), &state.chain_store_handle)
+            .await
+            .unwrap();
+        let no_rights = Lookup::Holder {
+            holder: ShareOwner::CashP2pkh(PAYOUT),
+            newest_height: u32::MAX,
+            limit: 1,
+        };
 
-        let there = confirmed_tip(&state.chain_store_handle);
-        let gone = confirmed_tip(&without_shares);
+        let gone_after = answer_at(&rights, &no_rights, &without_shares, &state.app_config);
+        let state = AppState {
+            chain_store_handle: without_shares,
+            ..Arc::unwrap_or_clone(state)
+        };
+        let gone_before = share_utxos(
+            State(Arc::new(state)),
+            Query(address_query(share_address(MINER))),
+        )
+        .await;
 
-        assert_eq!(there.unwrap(), shares[4].block_hash());
-        assert!(matches!(gone, Err(ApiError::ServiceUnavailable(_))));
+        assert!(matches!(gone_before, Err(ApiError::ServiceUnavailable(_))));
+        assert!(matches!(gone_after, Err(ApiError::ServiceUnavailable(_))));
     }
 
     /// The change of a sale has no payout right, so only its outpoint finds
