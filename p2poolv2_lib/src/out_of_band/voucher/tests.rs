@@ -8,16 +8,20 @@ use bitcoin::secp256k1::{Message, PublicKey, SecretKey};
 /// What Bitcoin Cash Node 29.2.0 (`signmessagewithprivkey`) signs the line in
 /// [`the_line_a_miner_signs`] with, for the key of seven in each byte.
 const SIGNATURE: &str =
-    "ID//pdUMtExuClYLZ8TosMxBbeBg/e/gsLNe21YvEvbRZry4POAulvoMjumwuDD+WJc5bWSBxupukRHTfqF95/o=";
+    "H5tLyDuZ6OmPZpAM6JlhNi+d+CRtzDiemOIhS9gMIke8fChiUTldJ2PrJqH/vNzZWs4utSfNkKFSow5Sx9++ySQ=";
 
 /// The same for that key in its long form.
 const LONG_KEY_SIGNATURE: &str =
-    "HD//pdUMtExuClYLZ8TosMxBbeBg/e/gsLNe21YvEvbRZry4POAulvoMjumwuDD+WJc5bWSBxupukRHTfqF95/o=";
+    "G5tLyDuZ6OmPZpAM6JlhNi+d+CRtzDiemOIhS9gMIke8fChiUTldJ2PrJqH/vNzZWs4utSfNkKFSow5Sx9++ySQ=";
 
 /// The last height of that line.
 const EXPIRY: u32 = 1_989;
 
 const REGTEST: BitcoinCashNetwork = BitcoinCashNetwork::Regtest;
+
+fn genesis() -> BlockHash {
+    BlockHash::from_byte_array([0x11; 32])
+}
 
 fn id() -> Txid {
     Txid::from_byte_array([0x22; 32])
@@ -30,8 +34,14 @@ fn public_key(seed: u8) -> PublicKey {
 
 /// What the wallet with the key of `seed` signs for the payload `id`, up to
 /// the block at `expiry`.
-pub(crate) fn voucher(seed: u8, network: BitcoinCashNetwork, id: &Txid, expiry: u32) -> Voucher {
-    let digest = signed_msg_hash(&text(network, id, expiry));
+pub(crate) fn voucher(
+    seed: u8,
+    network: BitcoinCashNetwork,
+    genesis: BlockHash,
+    id: &Txid,
+    expiry: u32,
+) -> Voucher {
+    let digest = signed_msg_hash(&text(network, genesis, id, expiry));
     let message = Message::from_digest(digest.to_byte_array());
     let secret = SecretKey::from_slice(&[seed; 32]).unwrap();
     let signature = Secp256k1::new().sign_ecdsa_recoverable(&message, &secret);
@@ -53,8 +63,8 @@ fn read_with(first: u8, length: usize) -> Result<Voucher, String> {
 #[test]
 fn the_line_a_miner_signs() {
     assert_eq!(
-        text(REGTEST, &id(), EXPIRY),
-        "P2Pool regtest: my shares vouch for \
+        text(REGTEST, genesis(), &id(), EXPIRY),
+        "P2Pool BCH regtest (11111111): my shares vouch for \
          2222222222222222222222222222222222222222222222222222222222222222 until block 1989"
     );
 }
@@ -64,10 +74,10 @@ fn a_wallets_signature_gives_the_key_it_was_made_with() {
     let signed = Voucher::from_base64(SIGNATURE, EXPIRY).unwrap();
     let key = bitcoin::PublicKey::new(public_key(7));
     let key = key.pubkey_hash().to_byte_array();
-    assert_eq!(signed.key_hash(REGTEST, &id()), Some(key));
+    assert_eq!(signed.key_hash(REGTEST, genesis(), &id()), Some(key));
     // The other tests sign with this instead.
-    let signed = voucher(7, REGTEST, &id(), EXPIRY);
-    assert_eq!(signed.key_hash(REGTEST, &id()), Some(key));
+    let signed = voucher(7, REGTEST, genesis(), &id(), EXPIRY);
+    assert_eq!(signed.key_hash(REGTEST, genesis(), &id()), Some(key));
 }
 
 /// It stands for another address, which may own shares as well.
@@ -76,19 +86,21 @@ fn a_key_in_its_long_form_has_a_hash_of_its_own() {
     let signed = Voucher::from_base64(LONG_KEY_SIGNATURE, EXPIRY).unwrap();
     let key = bitcoin::PublicKey::new_uncompressed(public_key(7));
     let key = key.pubkey_hash().to_byte_array();
-    assert_eq!(signed.key_hash(REGTEST, &id()), Some(key));
+    assert_eq!(signed.key_hash(REGTEST, genesis(), &id()), Some(key));
 }
 
 #[test]
 fn a_signature_is_good_for_one_line_only() {
-    let signed = voucher(7, REGTEST, &id(), EXPIRY);
-    let key = signed.key_hash(REGTEST, &id());
+    let signed = voucher(7, REGTEST, genesis(), &id(), EXPIRY);
+    let key = signed.key_hash(REGTEST, genesis(), &id());
     let other_id = Txid::from_byte_array([0x23; 32]);
-    assert_ne!(signed.key_hash(REGTEST, &other_id), key);
+    assert_ne!(signed.key_hash(REGTEST, genesis(), &other_id), key);
     let scalenet = BitcoinCashNetwork::Scalenet;
-    assert_ne!(signed.key_hash(scalenet, &id()), key);
+    assert_ne!(signed.key_hash(scalenet, genesis(), &id()), key);
+    let other_genesis = BlockHash::from_byte_array([0x99; 32]);
+    assert_ne!(signed.key_hash(REGTEST, other_genesis, &id()), key);
     let later = Voucher::from_base64(SIGNATURE, EXPIRY + 1).unwrap();
-    assert_ne!(later.key_hash(REGTEST, &id()), key);
+    assert_ne!(later.key_hash(REGTEST, genesis(), &id()), key);
 }
 
 #[test]

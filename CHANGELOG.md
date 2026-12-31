@@ -23,6 +23,30 @@ genesis re-pin.
 
 ### Added
 
+- What wallets need to show and own shares, stage 1 of #175. No share-chain
+  rule or store format change:
+  - `GET /chain_info` says which share chain the node is on: `base_chain`,
+    `network`, `genesis_tag`, `rule_tag` and `protocol_string` beside
+    `genesis_blockhash`. A share address names the network and not the pool.
+  - `GET /share_utxos` lists the share outputs that carry an address's payout
+    rights, or shows one output by its outpoint: its units, when it can be
+    spent, whether it is spent or locked in a sale, who holds the right, the
+    address a found block pays, the share's work and whether the window pays
+    for it now.
+  - `GET /share_address`, and a form on `/dashboard/help` that runs no script,
+    give the share address of a wallet's address and the miner's login.
+  - `p2p=self` on Bitcoin Cash stands for the share address of the payout
+    address's own key, for firmware that cuts a password short. The payout
+    address has to be P2PKH, and leaving `p2p=` out never means it.
+- The line a miner signs for an out-of-band transaction names the share
+  chain (part of #175): `P2Pool BCH <network> (<genesis tag>): ...`, so a
+  signature for one pool is worth nothing on another with the same share key.
+  P2P message version 3: nodes on it trade out-of-band messages only with each
+  other. Nodes on version 2 keep peering and pass on shares as before, but
+  need the update to see out-of-band transactions again. A line signed before
+  the update has to be signed again. `p2poolv2_cli out-of-band sign-note` takes
+  `--genesis` for another share chain. No share-chain rule or store format
+  change.
 - The WASM dashboard polls its overview panels on the 30-second timer and
   its visible chart tab on a 60-second timer, so hidden chart resources are
   not fetched. `/sharechain` is polled only on the Sharechain tab,

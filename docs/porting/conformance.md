@@ -25,7 +25,7 @@ way to find an encoding or arithmetic bug.
       Cash it sends `HandshakeWithMessageVersion` (17) with its message
       version, reproduces the handshake vector of that version
       (`handshake_message_version_1_height_42_tip_h5` or
-      `handshake_message_version_2_height_42_tip_h5`), sends each peer only
+      `handshake_message_version_3_height_42_tip_h5`), sends each peer only
       the messages of that peer's version, and keeps peering with a peer that
       gives a newer version ([02](spec/02-wire-messages.md) section 6.9a).
 - [ ] Encodes and decodes every message of [02](spec/02-wire-messages.md)
@@ -105,7 +105,7 @@ way to find an encoding or arithmetic bug.
 
 ## Out-of-band payloads (optional)
 
-For a port that gives message version 2. One that stays on version 1 skips
+For a port that gives message version 3. One that stays on version 1 skips
 this and loses no share.
 
 - [ ] Reproduces the `out_of_band_` frames of

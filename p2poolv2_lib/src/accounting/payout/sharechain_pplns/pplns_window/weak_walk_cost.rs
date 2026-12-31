@@ -47,7 +47,7 @@ const REWARD: u64 = 312_500_000;
 /// Column names of the one line each case prints.
 const REPORT_COLUMNS: &str = concat!(
     "shares,weak_per_share,share_miners,home_miners,payees,",
-    "load_ms,walk_ms,build_ms,build_ms_token,",
+    "load_ms,walk_ms,rights_ms,build_ms,build_ms_token,",
     "coinbase_outputs,tree_payees",
 );
 
@@ -383,11 +383,24 @@ fn validation_cost_with_weak_share_credits() {
         assert_eq!(payees, share_miners.min(shares) + home_miners, "{case}");
         assert!(weights.weights.values().all(|weight| *weight > 0), "{case}");
 
+        //* `/share_utxos` takes this snapshot once per anchor, under the
+        //* window's write lock.
+        let started = Instant::now();
+        let snapshot = window
+            .share_rights_snapshot(
+                tip_hash,
+                (1_u128 << 80).into(),
+                &MockChainStoreHandle::default(),
+            )
+            .unwrap_or_else(|error| panic!("{case} rights: {error}"));
+        let rights_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        assert_eq!(snapshot.records.len(), shares, "{case}");
+
         let (build_ms, coinbase_outputs) = median_build_ms(&weights, false, &case);
         let (build_ms_token, tree_payees) = median_build_ms(&weights, true, &case);
         println!(
             "{shares},{weak_per_share},{share_miners},{home_miners},{payees},\
-             {load_ms:.1},{walk_ms:.2},{build_ms:.2},{build_ms_token:.2},\
+             {load_ms:.1},{walk_ms:.2},{rights_ms:.2},{build_ms:.2},{build_ms_token:.2},\
              {coinbase_outputs},{tree_payees}"
         );
     }

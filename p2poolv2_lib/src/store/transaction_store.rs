@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{ColumnFamily, Store, writer::StoreError};
+use crate::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
 use crate::shares::share_block::{
     ShareTransaction, SpendingPrevouts, Txids, extract_spending_prevouts,
     first_coinbase_after_index_zero,
@@ -175,6 +176,34 @@ impl Decodable for StoredTxOut {
 pub struct OutputOrigin {
     pub is_coinbase: bool,
     pub coinbase_root: CoinbaseRoot,
+}
+
+impl OutputOrigin {
+    /// Height of the share that mined the oldest coinbase the output descends
+    /// from, or `None` when it is not known.
+    pub fn coinbase_root_height(self) -> Option<u32> {
+        match self.coinbase_root {
+            CoinbaseRoot::Height(height) => Some(height),
+            CoinbaseRoot::Unknown => None,
+        }
+    }
+
+    /// Height of the first share that `check_prevouts` lets spend a coinbase
+    /// output. `None` for any other output, since only a coinbase output
+    /// matures, and for one whose root is not known.
+    pub fn first_spendable_height(self, depths: ChainDepths) -> Option<u32> {
+        self.coinbase_root_height()
+            .filter(|_| self.is_coinbase)
+            .map(|height| height.saturating_add(depths.coinbase_maturity as u32))
+    }
+
+    /// Height of the last share that `check_prevouts` lets spend the output
+    /// before it expires. `None` when its root is not known: no share may
+    /// spend it.
+    pub fn last_spendable_height(self, depths: ChainDepths) -> Option<u32> {
+        self.coinbase_root_height()
+            .map(|height| height.saturating_add(depths.payout_depth as u32))
+    }
 }
 
 /// A TxIn stored in the Inputs CF together with its witness.
@@ -598,17 +627,33 @@ impl Store {
     /// Looks up the output in the Outputs column family using the
     /// key format `{txid}:{vout}`.
     pub(crate) fn get_output(&self, txid: &Txid, vout: u32) -> Result<bitcoin::TxOut, StoreError> {
+        self.get_output_with_origin(&OutPoint::new(*txid, vout))
+            .map(|(output, _output_origin)| output)
+    }
+
+    /// Retrieve a single transaction output together with its `OutputOrigin`.
+    ///
+    /// Reads that one row, however many outputs the transaction has. Returns
+    /// `NotFound` if the row is missing.
+    pub(crate) fn get_output_with_origin(
+        &self,
+        outpoint: &OutPoint,
+    ) -> Result<(bitcoin::TxOut, OutputOrigin), StoreError> {
         let outputs_cf = self.db.cf_handle(&ColumnFamily::Outputs).unwrap();
-        let output_key = outpoint_key(txid, vout);
+        let output_key = outpoint_key(&outpoint.txid, outpoint.vout);
         match self.db.get_cf::<&[u8]>(&outputs_cf, output_key.as_ref())? {
             Some(data) => {
                 let stored: StoredTxOut = encode::deserialize(&data).map_err(|_| {
                     StoreError::Serialization("Failed to deserialize output".to_string())
                 })?;
-                Ok(stored.tx_out)
+                let output_origin = OutputOrigin {
+                    is_coinbase: stored.is_coinbase,
+                    coinbase_root: stored.coinbase_root,
+                };
+                Ok((stored.tx_out, output_origin))
             }
             None => Err(StoreError::NotFound(format!(
-                "Output not found for {txid}:{vout}"
+                "Output not found for {outpoint}"
             ))),
         }
     }

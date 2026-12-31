@@ -1286,6 +1286,33 @@ async fn test_peers_route_without_auth_returns_401_on_private_node() {
     assert_eq!(status, http::StatusCode::UNAUTHORIZED);
 }
 
+/// Both answer from public data, so a public node serves them to everybody.
+/// This one is on Bitcoin, which has neither.
+#[tokio::test]
+async fn test_share_ownership_routes_need_a_login_on_a_private_node_only() {
+    let (state, _temp_dir, _base64_credentials) = build_auth_test_state().await;
+    let private_app = build_router(state.clone(), state.app_config.clone());
+    let public_app = build_router_with_history(
+        state.clone(),
+        state.app_config.clone(),
+        Arc::new(dashboard::history::HashrateHistory::default()),
+        WebOptions {
+            public: true,
+            web_root: None,
+        },
+    );
+
+    let (private_address, _) = get_json(private_app.clone(), "/share_address?owner=q").await;
+    let (private_outputs, _) = get_json(private_app, "/share_utxos?address=q").await;
+    let (public_address, _) = get_json(public_app.clone(), "/share_address?owner=q").await;
+    let (public_outputs, _) = get_json(public_app, "/share_utxos?address=q").await;
+
+    assert_eq!(private_address, http::StatusCode::UNAUTHORIZED);
+    assert_eq!(private_outputs, http::StatusCode::UNAUTHORIZED);
+    assert_eq!(public_address, http::StatusCode::NOT_FOUND);
+    assert_eq!(public_outputs, http::StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn test_hashrate_route_serves_history() {
     let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;

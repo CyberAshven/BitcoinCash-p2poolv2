@@ -44,8 +44,9 @@ use bitcoin::{Address, Amount, CompressedPublicKey, Network, Transaction};
 use bitcoindrpc::BitcoindRpcClient;
 use bitcoindrpc::test_utils::{mock_submit_block_with_any_body, setup_mock_bitcoin_rpc};
 use p2poolv2_config::DEFAULT_VERSION_MASK;
-use p2poolv2_wallet::bch_share::encode_payout_address;
-use p2poolv2_wallet::bch_share::{BchShareAddress, BchShareNetwork};
+use p2poolv2_wallet::bch_share::{
+    BchShareAddress, BchShareNetwork, CashAddrType, encode_cashaddr, encode_payout_address,
+};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use std::sync::RwLock;
 use tempfile::TempDir;
@@ -2920,6 +2921,47 @@ async fn a_bitcoin_cash_channel_with_a_taproot_share_address_is_refused() {
         .await
         .unwrap();
 
+    let mut refused_payload = payload(&refused[0]);
+    let refusal = OpenMiningChannelError::from_bytes(&mut refused_payload).unwrap();
+    assert_eq!(refusal.error_code.as_utf8_or_hex(), "invalid-share-address");
+}
+
+/// With `p2p=self` the key that the payout address pays owns the channel's
+/// shares. A payout address without a key is refused.
+#[tokio::test]
+async fn a_bitcoin_cash_channel_takes_its_share_hash_from_the_payout_address_on_request() {
+    let (mut ctx, _emissions, _directories) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    ctx.cash_share = None;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let script_hash = encode_cashaddr("bchreg", CashAddrType::PayToScriptHash, &[0x55; 20]);
+    let mut open_with_key = open_extended_request(&format!("{}.rig1,p2p=self", bch_identity()));
+    let mut open_without_key = open_extended_request(&format!("{script_hash}.rig1,p2p=self"));
+
+    let opened = channels
+        .handle(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            &mut open_with_key,
+            None,
+        )
+        .await
+        .unwrap();
+    let refused = channels
+        .handle(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            &mut open_without_key,
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        frame_type(&opened[0]),
+        MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS
+    );
+    assert_eq!(
+        channels.channels[&1].session.share_owner,
+        Some(ShareOwner::CashP2pkh([0x22; 20]))
+    );
     let mut refused_payload = payload(&refused[0]);
     let refusal = OpenMiningChannelError::from_bytes(&mut refused_payload).unwrap();
     assert_eq!(refusal.error_code.as_utf8_or_hex(), "invalid-share-address");

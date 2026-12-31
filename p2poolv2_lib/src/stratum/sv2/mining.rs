@@ -98,6 +98,7 @@ use mining_sv2::{
     SetTarget, SubmitSharesError, SubmitSharesExtended, SubmitSharesStandard, SubmitSharesSuccess,
     UpdateChannel, UpdateChannelError,
 };
+use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -1224,7 +1225,8 @@ impl MiningChannels {
             Ok(validated) => validated,
             Err(_) => return open_error(request_id, "invalid-user-identity"),
         };
-        let share_owner = match self.resolve_share_owner(options) {
+        let share_owner = match self.resolve_share_owner(options, validated.parsed_address.as_ref())
+        {
             Ok(share_owner) => share_owner,
             Err(reason) => {
                 debug!("Refusing SV2 channel for {username}: {reason}");
@@ -1402,7 +1404,10 @@ impl MiningChannels {
                 .map(BitcoinCashNetwork::from_share_network),
         )
         .ok()?;
-        let owner = self.resolve_share_owner(options).ok().flatten()?;
+        let owner = self
+            .resolve_share_owner(options, validated.parsed_address.as_ref())
+            .ok()
+            .flatten()?;
         Some(PayoutIdentity {
             payout: validated.parsed_address?,
             owner,
@@ -1413,7 +1418,11 @@ impl MiningChannels {
     /// and the identity's `p2p=` option, by the SV1 authorize rules.
     ///
     /// `Ok(None)` only in Hydrapool mode, which builds no share commitment.
-    fn resolve_share_owner(&self, options: Option<&str>) -> Result<Option<ShareOwner>, String> {
+    fn resolve_share_owner(
+        &self,
+        options: Option<&str>,
+        payout: Option<&PayoutAddress>,
+    ) -> Result<Option<ShareOwner>, String> {
         match self.ctx.share_chain {
             Chain::Bitcoin => {
                 let parsed = options.map(parse_password);
@@ -1434,7 +1443,7 @@ impl MiningChannels {
                     .ctx
                     .bch_share_network
                     .ok_or("Bitcoin Cash share addresses need a network")?;
-                resolve_cash_share(self.ctx.cash_share, options, network, self.ctx.mode)
+                resolve_cash_share(self.ctx.cash_share, options, payout, network, self.ctx.mode)
             }
         }
     }

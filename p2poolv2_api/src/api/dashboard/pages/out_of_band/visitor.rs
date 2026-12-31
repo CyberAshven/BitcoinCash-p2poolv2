@@ -141,7 +141,7 @@ fn mining(terms: &Terms, unpaid: Option<&Payload>) -> Html {
 /// The line that vouches for `payload`, and the field for its signature.
 fn signing(terms: &Terms, payload: &Payload) -> Html {
     let until = commit_at(payload, terms.next_height).expiry;
-    let line = voucher::text(terms.network, &payload.id(), until);
+    let line = voucher::text(terms.network, terms.genesis, &payload.id(), until);
     html! {
         p {
             "1. Sign this line in your wallet with the address your shares belong to: the one after "

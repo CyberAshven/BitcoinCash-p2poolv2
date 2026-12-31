@@ -48,7 +48,7 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 #[cfg(not(test))]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::store::mined_payload::MinedPayload;
-use bitcoin::{CompactTarget, Txid};
+use bitcoin::{BlockHash, CompactTarget, Txid};
 use libp2p::PeerId;
 use serde::Serialize;
 use std::time::Duration;
@@ -290,6 +290,8 @@ enum NotesCmd {
 /// The way in for the peers' messages and the payloads handed to this node.
 #[derive(Debug, Clone)]
 pub struct NotesHandle {
+    /// Genesis share hash of the share chain this handle serves.
+    genesis: BlockHash,
     /// Unbounded, since a peer whose going is missed would be asked for
     /// good: at most two for each connection.
     changes: mpsc::UnboundedSender<PeerChange>,
@@ -300,6 +302,11 @@ pub struct NotesHandle {
 }
 
 impl NotesHandle {
+    /// The genesis share hash of the share chain this handle serves.
+    pub fn genesis(&self) -> BlockHash {
+        self.genesis
+    }
+
     /// `peer` takes these messages from now on. This node dialed it if
     /// `is_dialed`.
     pub fn peer_joined(&self, peer: PeerId, is_dialed: bool) {
@@ -446,8 +453,10 @@ impl NotesNetwork {
         let (tip, tip_rx) = watch::channel(None);
         let (mined, mined_rx) = mpsc::unbounded_channel();
         let shelf = Shelf::default();
+        let genesis = settings.genesis;
         let network = Self {
             handle: NotesHandle {
+                genesis,
                 changes,
                 messages,
                 answers,

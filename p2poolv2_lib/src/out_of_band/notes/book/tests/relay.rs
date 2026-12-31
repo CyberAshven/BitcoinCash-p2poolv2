@@ -50,7 +50,12 @@ pub(super) fn paying(seed: u8, sats: u64) -> Payload {
 /// The request to announce what `claim` names, signed by `signer`.
 fn request(claim: Claim, signer: u8) -> OutOfBandMessage {
     let request = claim
-        .sign(Purpose::Swap, &key(signer), settings().network)
+        .sign(
+            Purpose::Swap,
+            &key(signer),
+            settings().network,
+            settings().genesis,
+        )
         .unwrap();
     OutOfBandMessage::Swap(request)
 }
@@ -234,7 +239,12 @@ fn a_peer_with_a_badly_signed_request_is_shunned() {
     let (mut pool, peers) = relayer(100, 1);
     let payload = payload(1);
     let elsewhere = claim(&payload, 5_000)
-        .sign(Purpose::Swap, &key(1), BitcoinCashNetwork::Chipnet)
+        .sign(
+            Purpose::Swap,
+            &key(1),
+            BitcoinCashNetwork::Chipnet,
+            settings().genesis,
+        )
         .unwrap();
     let actions = pool.tell(peers[0], OutOfBandMessage::Swap(elsewhere));
     assert_eq!(actions, Vec::new());

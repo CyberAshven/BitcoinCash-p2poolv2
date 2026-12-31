@@ -411,7 +411,12 @@ async fn test_a_wallet_signed_note_brings_its_payload_from_node_to_node() {
         size: u32::try_from(payload.size()).unwrap(),
         expiry: NEXT_HEIGHT + 900,
     };
-    let line = voucher::ticket_text(BitcoinCashNetwork::Regtest, Purpose::Note, &claim);
+    let line = voucher::ticket_text(
+        BitcoinCashNetwork::Regtest,
+        chain[0].block_hash(),
+        Purpose::Note,
+        &claim,
+    );
     let digest = signed_msg_hash(&line);
     let message = Message::from_digest(digest.to_byte_array());
     let signature = Secp256k1::new().sign_ecdsa_recoverable(&message, &secret);
@@ -421,6 +426,7 @@ async fn test_a_wallet_signed_note_brings_its_payload_from_node_to_node() {
         Purpose::Note,
         &signature,
         BitcoinCashNetwork::Regtest,
+        chain[0].block_hash(),
     )
     .unwrap();
 

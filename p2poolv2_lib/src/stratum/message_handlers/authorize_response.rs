@@ -166,7 +166,13 @@ pub(crate) async fn handle_authorize<'a, D: DifficultyAdjusterTrait>(
                     );
                 }
             };
-            match resolve_cash_share(ctx.cash_share, options.as_deref(), network, ctx.mode) {
+            match resolve_cash_share(
+                ctx.cash_share,
+                options.as_deref(),
+                parsed_username.parsed_address.as_ref(),
+                network,
+                ctx.mode,
+            ) {
                 Ok(owner) => (None, owner),
                 Err(reason) => return reject_authorize(session, message.id, reason),
             }

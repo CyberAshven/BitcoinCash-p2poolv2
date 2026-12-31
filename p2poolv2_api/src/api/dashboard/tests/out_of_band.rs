@@ -560,7 +560,7 @@ async fn the_operators_wallet_signature_sends_the_ticket_to_the_service() {
         expiry: 960_995,
     };
     let network = BitcoinCashNetwork::Chipnet;
-    let line = voucher::ticket_text(network, Purpose::Note, &expected);
+    let line = voucher::ticket_text(network, notes.genesis(), Purpose::Note, &expected);
     let digest = signed_msg_hash(&line);
     let message = Message::from_digest(digest.to_byte_array());
     let secret = SecretKey::from_slice(&[7; 32]).unwrap();
