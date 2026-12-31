@@ -674,7 +674,7 @@ impl Asked {
 
 /// Why a session ended without a signature, and what that says of its pairing.
 #[derive(Debug)]
-enum Stop {
+pub(super) enum Stop {
     /// This try failed, and the pairing is as good as before.
     Failed(String),
     /// The pairing is of no use here. The wallet is told so, with the
@@ -685,10 +685,16 @@ enum Stop {
 }
 
 impl Stop {
-    fn unfit(reason: impl Into<String>) -> Self {
+    pub(super) fn unfit(reason: impl Into<String>) -> Self {
         Self::Unfit {
             code: USER_DISCONNECT,
             reason: reason.into(),
+        }
+    }
+
+    pub(super) fn into_reason(self) -> String {
+        match self {
+            Self::Failed(reason) | Self::Unfit { reason, .. } | Self::Left(reason) => reason,
         }
     }
 }
@@ -2242,16 +2248,18 @@ mod tests {
         assert!(sessions.saved().await.is_none());
     }
 
+    /// The user may decline one ticket and sign the next.
     #[tokio::test]
-    async fn a_wallet_signature_refusal_is_reported() {
+    async fn a_wallet_signature_refusal_is_reported_and_keeps_the_pairing() {
         let fixture = fixture();
         let pool = fake_pool(None, fixture.txid);
         let receive = branch_xpub(bitcoin::NetworkKind::Test, [0x67; 32], 0);
         let change = branch_xpub(bitcoin::NetworkKind::Test, [0x67; 32], 1);
+        let sessions = Sessions::default();
         let status = run_against_wallet(
             &fixture,
             &pool,
-            None,
+            Some(&sessions),
             Keys::generate(),
             |mut ws, wallet_keys, dapp_public, secret| async move {
                 let ready = full_ready(&wallet_keys, &secret, &receive, &change);
@@ -2266,6 +2274,22 @@ mod tests {
         )
         .await;
         assert!(failure(status).contains("The wallet did not sign: User rejected"));
+        assert!(sessions.saved().await.is_some());
+    }
+
+    /// An operator may have two tickets open, each with a wallet of its own.
+    #[tokio::test]
+    async fn a_pairing_leaves_another_one_that_is_kept_alone() {
+        let [first, second] =
+            [[0x6c; 32], [0x6d; 32]].map(|seed| saved_pairing(&Keys::generate(), seed, unix_now()));
+        let sessions = Sessions::default();
+        assert!(sessions.keep(&first).await);
+        assert!(!sessions.keep(&second).await);
+        sessions.forget(&second).await;
+        let kept = sessions.saved().await.expect("the first is kept");
+        assert!(kept.is(&first));
+        sessions.forget(&first).await;
+        assert!(sessions.saved().await.is_none());
     }
 
     #[tokio::test]

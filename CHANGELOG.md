@@ -1200,19 +1200,23 @@ genesis re-pin.
 
 ### Fixed
 
-- "Sign with WizardConnect" and "Sign with WalletConnect" lead to the same
-  answer as a pasted signature. A transaction whose check takes longer, which
-  the node keeps and checks again, was called a signing that did not complete,
-  and one that the pool was not told of was called handed to the pool.
-- A wallet connection of the dashboard ends on both sides. A visitor's wallet
-  went on showing the finished connection as active: WizardConnect got no
-  goodbye, or one that was cut off, and WalletConnect no deleted session. An
-  operator's pairing is kept for later tickets only while it is of use. It
-  goes when the wallet ends it, does not answer or owns no shares here;
-  before, every further ticket waited five minutes for such a wallet until the
-  node was restarted. A WalletConnect session on another network, or without
-  the methods the node needs, is refused at the wallet too, not on the page
-  alone.
+- "Sign with WizardConnect" and "Sign with WalletConnect" say what became of
+  the transaction, as a pasted signature does. One whose check takes longer,
+  which the node keeps and checks again, was called a signing that did not
+  complete, and one that the pool was not told of was called handed to the
+  pool.
+- A WizardConnect or WalletConnect connection of the dashboard ends in the
+  wallet too. A visitor's wallet went on showing the finished connection as
+  active: WizardConnect got no goodbye, or one that was cut off, and
+  WalletConnect no deleted session. An operator's pairing is kept for later
+  tickets only while it is of use. It goes when the wallet ends it, does not
+  answer or owns no shares here; before, every further ticket waited five
+  minutes for such a wallet until the node was restarted. It stays when the
+  user declines one signature, for which WalletConnect had to pair again. A
+  WalletConnect session on another network, or without the methods the node
+  needs, is refused at the wallet too, not on the page alone.
+- A WalletConnect wallet that sends faster than the node reads no longer fills
+  the node's memory: at most 16 of its messages wait, and the rest are dropped.
 - A node that syncs no longer drops honest peers over an uncle at the height of
   a trusted share. The node refuses that uncle, and every honest peer serves it.
   When a page of headers ended with it, or held it and brought nothing new, the
