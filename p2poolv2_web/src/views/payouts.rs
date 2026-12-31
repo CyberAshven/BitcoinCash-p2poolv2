@@ -34,21 +34,6 @@ pub const NO_TEMPLATE_YET: &str = "No block template yet, so expected payouts ar
 /// The overview card's empty state when the payouts feed did not answer.
 const PREVIEW_UNAVAILABLE: &str = "Payout preview unavailable: the node\u{2019}s payouts feed did not answer. The rest of the dashboard is unaffected.";
 
-/// The empty state when the node serves no payouts list at all (its binary
-/// predates the endpoint) and sent no message of its own.
-const NOT_SERVED: &str = "This node does not serve the PPLNS payouts list yet.";
-
-/// The empty-state text for a node that cannot list the window's payees:
-/// the endpoint's own 404/503 message when it sent one, the fallback for a
-/// node whose binary predates the endpoint.
-pub fn payouts_empty_message(message: &str) -> String {
-    if message.trim().is_empty() {
-        NOT_SERVED.to_string()
-    } else {
-        message.to_string()
-    }
-}
-
 /// The card's or page's footer line: how many payees the window credits,
 /// how many shares it covers (when the node reports it) and the template's
 /// coinbase total, or that there is no template yet.
@@ -154,7 +139,7 @@ pub fn payouts_panel(preview: Option<Result<Result<Payouts, String>, String>>) -
     let body = match preview {
         None => loading(),
         Some(Err(_)) => empty_state(PREVIEW_UNAVAILABLE),
-        Some(Ok(Err(message))) => empty_state(&payouts_empty_message(&message)),
+        Some(Ok(Err(message))) => empty_state(&message),
         Some(Ok(Ok(data))) if data.payees.is_empty() => empty_state(NO_PAYEES_YET),
         Some(Ok(Ok(data))) => {
             let no_template = data.coinbase_value.is_none().then(|| {
@@ -213,16 +198,13 @@ pub fn PayoutsPage(page: usize) -> impl IntoView {
     move || match payouts.get() {
         None => loading_panel(),
         Some(Err(message)) => view! { <ErrorPage message=message /> }.into_any(),
-        Some(Ok(Err(message))) => {
-            let message = payouts_empty_message(&message);
-            view! {
-                <div class="panel">
-                    <h2>"Payouts" <span class="panel-note">{PAGE_NOTE}</span></h2>
-                    <p class="empty-state">{message}</p>
-                </div>
-            }
-            .into_any()
+        Some(Ok(Err(message))) => view! {
+            <div class="panel">
+                <h2>"Payouts" <span class="panel-note">{PAGE_NOTE}</span></h2>
+                {empty_state(&message)}
+            </div>
         }
+        .into_any(),
         Some(Ok(Ok(data))) => {
             let body = if data.payees.is_empty() {
                 empty_state(NO_PAYEES_YET)
@@ -293,20 +275,6 @@ mod tests {
     fn test_payout_level_is_a_dash_when_never_drawn() {
         assert_eq!(payout_level_text(None, None), UNKNOWN);
         assert_eq!(payout_level_text(None, Some(17_472)), UNKNOWN);
-    }
-
-    #[test]
-    fn test_payouts_empty_message_prefers_the_nodes_message() {
-        assert_eq!(
-            payouts_empty_message("No PPLNS window yet"),
-            "No PPLNS window yet"
-        );
-    }
-
-    #[test]
-    fn test_payouts_empty_message_falls_back_when_the_message_is_empty() {
-        assert_eq!(payouts_empty_message(""), NOT_SERVED);
-        assert_eq!(payouts_empty_message("   "), NOT_SERVED);
     }
 
     #[test]

@@ -55,7 +55,9 @@ genesis re-pin.
   miners in `/miners`) and the expected income match what a miner is paid.
   Weights in a window with such a cut are in units of `1 / 10^8` of the
   earlier ones, and an address that receives a donation or fee has no payout
-  level, because it is never drawn.
+  level, because it is never drawn. `weight_scale` in `window`, new in `/miner`
+  and `/payouts`, says which unit applies: `100000000` with such a cut, `1`
+  without.
 - Per-job credit target simulation tables in `p2poolv2_payout_sim` (part of
   #374): adds `credit-target`, `credit-target-budget`,
   `credit-target-refusing`, and `credit-target-weak-depth`, a
@@ -1163,12 +1165,24 @@ genesis re-pin.
 
 ### Fixed
 
-- A node's answer about a block is refused when its height does not fit 32 bits
-  or its `ticks` are outside 0 to 600 for each block up to the largest height
-  (#397). P2Pool adds to these numbers and takes them from each other, and since
-  the release builds check for overflows a broken answer could have stopped it.
-  No real chain gets near either limit. No share-chain rule, message or store
-  change.
+- `/miner` and `/payouts` count payout addresses that lock with one script as
+  one payee, as the coinbase does. A hand-made share can name a script under
+  another network class; `/payouts` then listed the same address twice, each
+  with a part of its weight, and `/miner` found only one part of it.
+- `/miner` asked by a share address no longer gives a payout level, payments a
+  month and the swing of the draw to a miner whose payout address receives a
+  donation or fee. Such an address is never drawn. The share address now gives
+  the level of the payout address its newest entry pays.
+- `/miner` asked by a share address gives the payments a month, and the draw's
+  part of the monthly swing, of the payout address its newest entry pays. The
+  coinbase draws that address as a whole, so two share addresses that mine to one
+  payout address each showed too few payments and too large a swing. Income and
+  `payout_fraction` stay those of the share address.
+- `/payouts` spells and sorts the payees once for each new share instead of on
+  every request.
+- On a phone the dashboard no longer runs off the side: the time range buttons
+  of the chart go to a line of their own, the search field gives way, and a long
+  value such as the trusted share breaks.
 - A node restarted in the middle of its first share-chain sync now finishes it.
   With more than 512 shares stored but not yet validated, it confirmed 512 of
   them after every start and then hardly any, and its log filled with
@@ -1213,6 +1227,14 @@ genesis re-pin.
   node that stays unreachable or fails every attempt still leads to work
   withdrawal so miners never mine on an unknown parent. No share-chain rule,
   message or store change.
+- A broken answer of a Bitcoin Cash node about a block no longer brings
+  P2Pool's own numbers out of range (#397). A height that does not fit 32 bits
+  is refused. `ticks` that no block at that height can have, outside 1 to 600
+  for each block up to it, are logged as an error and taken as not reported, so
+  mining goes on. A new store no longer takes ticks below the ASERT anchor's
+  from its node: no nBits judge those, and counted down they fell below zero,
+  which the store cannot read back. No share-chain rule, message or store
+  change.
 - Live block effort on chipnet no longer reports millions of percent when a
   template carries minimum-difficulty `bits`. The live network difficulty
   now uses the chain difficulty in force from the template parent's header
