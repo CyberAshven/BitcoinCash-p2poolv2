@@ -1545,6 +1545,10 @@ genesis re-pin.
   answer, which a synced Knuth gives now and then, left a restarted pool
   without work for five minutes. It now asks again after 1, 2, 4 seconds and
   so on, and once a minute during a long sync.
+- A node that waits for its Bitcoin node to sync goes on waiting while that
+  node restarts. An error in that time used to end it, and one started by hand
+  stayed down. A refused login still ends it, and so does any error of the
+  first question.
 - A read-only store open (`p2poolv2_cli --db-path`, `verify_chain`) opens
   every column family with its own options. It had reopened them with
   default options, without the merge operators of the height, child, txid
