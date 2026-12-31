@@ -23,8 +23,8 @@
 //! answer from its relay inbox when the user opens it.
 
 use super::connector::{
-    Connector, Job, JobStatus, Sessions as StatusSessions, chain_id, random_bytes, status_page_for,
-    token, unix_now,
+    Connector, Job, JobStatus, Sessions as StatusSessions, WalletRelay, chain_id, random_bytes,
+    status_page_for, token, unix_now,
 };
 use super::wizard;
 use super::{FORM, PAGE};
@@ -44,6 +44,7 @@ use flate2::write::GzEncoder;
 use futures::{SinkExt, StreamExt};
 use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp};
 use p2poolv2_lib::config::BitcoinCashNetwork;
+use p2poolv2_lib::node::relay_socket::RelaySocket;
 use p2poolv2_lib::out_of_band::notes::Submitted;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -51,7 +52,6 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
-use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 /// The default CashConnect Nostr relay.
@@ -190,7 +190,7 @@ pub(crate) async fn start_operator(
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
     let (line, finish) = wizard::prepare_operator(out_of_band, transactions, way, network).await?;
-    spawn_session(out_of_band, token(), line, finish, FORM, true, relay_url()).await
+    spawn_session(out_of_band, token(), line, finish, FORM, true).await
 }
 
 /// Start a public visitor's CashConnect session.
@@ -200,11 +200,11 @@ pub(crate) async fn start_visitor(
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
     let (line, finish) = wizard::prepare_visitor(out_of_band, transactions, network).await?;
-    spawn_session(out_of_band, token(), line, finish, PAGE, false, relay_url()).await
+    spawn_session(out_of_band, token(), line, finish, PAGE, false).await
 }
 
-/// Start a visitor session against an unreachable local relay, for tests that
-/// exercise the session setup without network access.
+/// Start a visitor's session for a line of its own, for tests of the session
+/// setup.
 #[cfg(test)]
 pub(crate) async fn start_visitor_for_test(
     out_of_band: &OutOfBand,
@@ -215,16 +215,8 @@ pub(crate) async fn start_visitor_for_test(
         network,
         raw: vec![vec![0xaa]],
     };
-    spawn_session(
-        out_of_band,
-        token(),
-        "P2Pool chipnet: test".to_string(),
-        finish,
-        PAGE,
-        false,
-        "ws://127.0.0.1:1".to_string(),
-    )
-    .await
+    let line = "P2Pool chipnet: test".to_string();
+    spawn_session(out_of_band, token(), line, finish, PAGE, false).await
 }
 
 fn relay_url() -> String {
@@ -262,8 +254,11 @@ async fn spawn_session(
     finish: wizard::Finish,
     back: &'static str,
     reuse: bool,
-    relay: String,
 ) -> Result<String, String> {
+    let relay = WalletRelay {
+        url: relay_url(),
+        proxy: out_of_band.wallet_relay_proxy.clone(),
+    };
     let secret_hex = if reuse {
         out_of_band.cashconnect.dapp_secret().await
     } else {
@@ -280,7 +275,7 @@ async fn spawn_session(
             wallet: "CashConnect wallet".to_string(),
         },
         None => {
-            let uri = invite_uri(&keys.public_key().to_hex(), &relay);
+            let uri = invite_uri(&keys.public_key().to_hex(), &relay.url);
             let qr = wizard::qr_svg(&uri);
             JobStatus::Pairing { uri, qr }
         }
@@ -470,9 +465,6 @@ fn rpc_id() -> String {
     hex::encode(random_bytes::<8>())
 }
 
-type RelaySocket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
 /// Whether `event` is a valid, unexpired CashConnect event addressed to
 /// `dapp_pubkey` and newer than `min_created_at`.
 fn event_is_acceptable(
@@ -518,11 +510,12 @@ struct Relay {
 
 impl Relay {
     async fn connect(
-        relay_url: &str,
+        relay: &WalletRelay,
         dapp_pubkey: &str,
         cursor: Option<u64>,
     ) -> Result<Self, String> {
-        let (mut ws, _) = connect_async(relay_url)
+        let mut ws = relay
+            .connect()
             .await
             .map_err(|error| format!("Could not reach the CashConnect relay: {error}"))?;
         let subscription = format!("p2pool-{}", token());
@@ -1002,12 +995,12 @@ async fn run_session_on<P: wizard::Pool>(
     notes: &P,
     sessions: &Sessions,
     reuse: bool,
-    relay_url: &str,
+    relay: &WalletRelay,
 ) -> Result<(Submitted, Option<&'static str>), String> {
     let keys = Keys::parse(secret_hex).map_err(|error| error.to_string())?;
     let dapp_pubkey = keys.public_key().to_hex();
     let cursor = if reuse { sessions.cursor().await } else { None };
-    let mut relay = Relay::connect(relay_url, &dapp_pubkey, cursor).await?;
+    let mut relay = Relay::connect(relay, &dapp_pubkey, cursor).await?;
     let result = run_session_with_relay(
         &mut relay, &keys, secret_hex, saved, line, finish, notes, sessions, reuse, job,
     )
@@ -1084,6 +1077,7 @@ pub(crate) async fn status_page(
 
 #[cfg(test)]
 mod tests {
+    use super::super::connector::relay_at;
     use super::*;
     use bitcoin::hashes::Hash;
     use bitcoin::{NetworkKind, PrivateKey, Txid};
@@ -1092,6 +1086,7 @@ mod tests {
     use p2poolv2_lib::out_of_band::notes::Announce;
     use p2poolv2_lib::out_of_band::voucher;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use tokio_tungstenite::connect_async;
 
     struct FakePool {
         key: KeyHash,
@@ -1813,7 +1808,7 @@ mod tests {
             &pool,
             &sessions,
             true,
-            &format!("ws://{addr}"),
+            &relay_at(addr),
         )
         .await
         .unwrap_err();
@@ -1867,7 +1862,7 @@ mod tests {
             &pool,
             &sessions,
             true,
-            &format!("ws://{addr}"),
+            &relay_at(addr),
         )
         .await
         .unwrap_err();
@@ -1947,7 +1942,7 @@ mod tests {
             &pool,
             &sessions,
             true,
-            &format!("ws://{addr}"),
+            &relay_at(addr),
         )
         .await;
         wallet.await.unwrap();
@@ -2154,7 +2149,7 @@ mod tests {
                 &pool,
                 &sessions,
                 true,
-                &format!("ws://{addr}"),
+                &relay_at(addr),
             ),
         )
         .await

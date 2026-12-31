@@ -10,6 +10,7 @@ use p2poolv2_lib::config::{
     BitcoinCashNetwork, Chain, Config, OutOfBandConfig, OutOfBandPreset, Parsed, PoolMode,
     StratumConfig, TemplateSource, parse_payout_address,
 };
+use p2poolv2_lib::node::relay_socket::wallet_relay_proxy;
 use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::out_of_band::bar::BarSettings;
 use p2poolv2_lib::out_of_band::envelope::EnvelopeSettings;
@@ -169,6 +170,7 @@ pub(crate) fn start(
             max_inputs: settings.max_inputs,
             service,
             notes: notes.handle.clone(),
+            wallet_relay_proxy: wallet_relay_proxy(&config.network),
         },
         notes,
     }))

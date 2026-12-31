@@ -13,9 +13,9 @@
 //! answers.
 
 pub(crate) use super::connector::JobStatus;
-use super::connector::{Job, Sessions as StatusSessions, status_page_for};
+use super::connector::{Job, Sessions as StatusSessions, WalletRelay, status_page_for};
 #[cfg(test)]
-use super::connector::{MAX_SESSIONS, SESSION_LIFETIME, job_page};
+use super::connector::{MAX_SESSIONS, SESSION_LIFETIME, job_page, relay_at};
 use super::{FORM, PAGE, Way};
 use crate::api::dashboard::DashboardState;
 use crate::api::endpoints::out_of_band::OutOfBand;
@@ -35,6 +35,7 @@ use nostr::prelude::{
 };
 use p2poolv2_lib::address::bch_share::BchShareAddress;
 use p2poolv2_lib::config::BitcoinCashNetwork;
+use p2poolv2_lib::node::relay_socket::RelaySocket;
 use p2poolv2_lib::out_of_band::note::{Claim, KeyHash, Purpose, SignedClaim};
 use p2poolv2_lib::out_of_band::notes::{Announce, NotesHandle, Submitted};
 use p2poolv2_lib::out_of_band::payload::Payload;
@@ -43,7 +44,6 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
-use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::debug;
 
@@ -244,6 +244,22 @@ pub(crate) async fn start_visitor(
     spawn_session(out_of_band, token(), line, finish, PAGE, false).await
 }
 
+/// Start a visitor's session for a line of its own, for tests of the session
+/// setup.
+#[cfg(test)]
+pub(crate) async fn start_visitor_for_test(
+    out_of_band: &OutOfBand,
+    network: BitcoinCashNetwork,
+) -> Result<String, String> {
+    let finish = Finish::Voucher {
+        until: 123_456,
+        network,
+        raw: vec![vec![0xaa]],
+    };
+    let line = "P2Pool chipnet: test".to_string();
+    spawn_session(out_of_band, token(), line, finish, PAGE, false).await
+}
+
 /// What a connector needs to ask the wallet to sign a visitor's voucher line.
 pub(super) async fn prepare_visitor(
     out_of_band: &OutOfBand,
@@ -322,6 +338,10 @@ async fn spawn_session(
     }
     let notes = out_of_band.notes.clone();
     let sessions = out_of_band.wizard.clone();
+    let relay = WalletRelay {
+        url: RELAY_URL.to_string(),
+        proxy: out_of_band.wallet_relay_proxy.clone(),
+    };
     tokio::spawn(async move {
         let outcome = run_session_with(
             &job,
@@ -330,7 +350,7 @@ async fn spawn_session(
             &line,
             finish,
             &notes,
-            RELAY_URL,
+            &relay,
             saved,
             Some(&sessions),
             reuse,
@@ -510,10 +530,10 @@ async fn run_session<P: Pool>(
     line: &str,
     finish: Finish,
     pool: &P,
-    relay_url: &str,
+    relay: &WalletRelay,
 ) -> Result<(Submitted, Option<&'static str>), String> {
     run_session_with(
-        job, keys_hex, secret_hex, line, finish, pool, relay_url, None, None, false,
+        job, keys_hex, secret_hex, line, finish, pool, relay, None, None, false,
     )
     .await
 }
@@ -526,7 +546,7 @@ async fn run_session_with<P: Pool>(
     line: &str,
     finish: Finish,
     pool: &P,
-    relay_url: &str,
+    relay: &WalletRelay,
     saved: Option<SavedPairing>,
     sessions: Option<&Sessions>,
     reuse: bool,
@@ -535,7 +555,8 @@ async fn run_session_with<P: Pool>(
     let network = match &finish {
         Finish::Claim { network, .. } | Finish::Voucher { network, .. } => *network,
     };
-    let (mut ws, _) = connect_async(relay_url)
+    let mut ws = relay
+        .connect()
         .await
         .map_err(|error| format!("Could not reach the WizardConnect relay: {error}"))?;
     let subscription = format!("p2pool-{}", token());
@@ -1030,9 +1051,6 @@ async fn find_share_address<P: Pool>(
     Ok((hash, path.to_string(), index))
 }
 
-type RelaySocket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
 /// Build and publish one WizardConnect protocol message in a NIP-59 gift wrap.
 async fn send_gift(
     ws: &mut RelaySocket,
@@ -1176,6 +1194,7 @@ mod tests {
     use bitcoin::bip32::{ChildNumber, Xpriv, Xpub};
     use bitcoin::hashes::Hash;
     use bitcoin::sign_message::MessageSignature;
+    use tokio_tungstenite::connect_async;
 
     fn fake_submitted(txid: Txid) -> Submitted {
         Submitted {
@@ -1339,7 +1358,7 @@ mod tests {
                 &fixture.line,
                 voucher_finish(fixture),
                 pool,
-                &format!("ws://{addr}"),
+                &relay_at(addr),
             ),
         )
         .await
@@ -1758,7 +1777,7 @@ mod tests {
                 &line,
                 finish,
                 &pool,
-                &format!("ws://{addr}"),
+                &relay_at(addr),
                 None,
                 Some(&sessions),
                 true,
@@ -1927,7 +1946,7 @@ mod tests {
                 &line,
                 finish,
                 &pool,
-                &format!("ws://{addr}"),
+                &relay_at(addr),
                 Some(saved),
                 Some(&sessions),
                 true,
@@ -2293,7 +2312,7 @@ mod tests {
                 &fixture.line,
                 voucher_finish(&fixture),
                 &pool,
-                &format!("ws://{addr}"),
+                &relay_at(addr),
             ),
         )
         .await

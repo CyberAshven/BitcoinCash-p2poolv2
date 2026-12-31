@@ -16,8 +16,8 @@
 //! answer from its relay inbox when the user opens it.
 
 use super::connector::{
-    Connector, Job, JobStatus, Sessions as StatusSessions, chain_id, random_bytes, status_page_for,
-    token, unix_now, wanted_network_class,
+    Connector, Job, JobStatus, Sessions as StatusSessions, WalletRelay, chain_id, random_bytes,
+    status_page_for, token, unix_now, wanted_network_class,
 };
 use super::wizard;
 use super::{FORM, PAGE};
@@ -41,7 +41,6 @@ use sha2::Sha256;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, mpsc, oneshot};
-use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 
@@ -139,10 +138,12 @@ struct RelayConfig {
     base: String,
     audience: String,
     project_id: String,
+    /// The Tor proxy the relay is reached through, if any.
+    proxy: Option<String>,
 }
 
 impl RelayConfig {
-    fn from_env() -> Self {
+    fn from_env(proxy: Option<String>) -> Self {
         let project_id = std::env::var("P2POOL_WALLETCONNECT_PROJECT_ID")
             .ok()
             .filter(|id| !id.trim().is_empty())
@@ -154,6 +155,15 @@ impl RelayConfig {
             base,
             audience,
             project_id,
+            proxy,
+        }
+    }
+
+    /// The relay, with a fresh login in its URL.
+    fn relay(&self) -> WalletRelay {
+        WalletRelay {
+            url: relay_url(&self.base, &self.audience, &self.project_id, unix_now()),
+            proxy: self.proxy.clone(),
         }
     }
 }
@@ -167,16 +177,7 @@ pub(crate) async fn start_operator(
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
     let (line, finish) = wizard::prepare_operator(out_of_band, transactions, way, network).await?;
-    spawn_session(
-        out_of_band,
-        token(),
-        line,
-        finish,
-        FORM,
-        true,
-        RelayConfig::from_env(),
-    )
-    .await
+    spawn_session(out_of_band, token(), line, finish, FORM, true).await
 }
 
 /// Start a public visitor's WalletConnect session. Returns the status page
@@ -187,20 +188,11 @@ pub(crate) async fn start_visitor(
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
     let (line, finish) = wizard::prepare_visitor(out_of_band, transactions, network).await?;
-    spawn_session(
-        out_of_band,
-        token(),
-        line,
-        finish,
-        PAGE,
-        false,
-        RelayConfig::from_env(),
-    )
-    .await
+    spawn_session(out_of_band, token(), line, finish, PAGE, false).await
 }
 
-/// Start a visitor session against an unreachable local relay, for tests that
-/// exercise the session setup without network access.
+/// Start a visitor's session for a line of its own, for tests of the session
+/// setup.
 #[cfg(test)]
 pub(crate) async fn start_visitor_for_test(
     out_of_band: &OutOfBand,
@@ -211,20 +203,8 @@ pub(crate) async fn start_visitor_for_test(
         network,
         raw: vec![vec![0xaa]],
     };
-    spawn_session(
-        out_of_band,
-        token(),
-        "P2Pool chipnet: test".to_string(),
-        finish,
-        PAGE,
-        false,
-        RelayConfig {
-            base: "ws://127.0.0.1:1/".to_string(),
-            audience: "ws://127.0.0.1:1".to_string(),
-            project_id: "test".to_string(),
-        },
-    )
-    .await
+    let line = "P2Pool chipnet: test".to_string();
+    spawn_session(out_of_band, token(), line, finish, PAGE, false).await
 }
 
 async fn spawn_session(
@@ -234,7 +214,6 @@ async fn spawn_session(
     finish: wizard::Finish,
     back: &'static str,
     reuse: bool,
-    relay: RelayConfig,
 ) -> Result<String, String> {
     let saved = if reuse {
         out_of_band.walletconnect.saved().await
@@ -277,19 +256,10 @@ async fn spawn_session(
     }
     let notes = out_of_band.notes.clone();
     let sessions = out_of_band.walletconnect.clone();
+    let relay = RelayConfig::from_env(out_of_band.wallet_relay_proxy.clone());
     tokio::spawn(async move {
         let outcome = run_session_on(
-            &job,
-            saved,
-            pairing,
-            &line,
-            finish,
-            &notes,
-            &sessions,
-            reuse,
-            &relay.base,
-            &relay.audience,
-            &relay.project_id,
+            &job, saved, pairing, &line, finish, &notes, &sessions, reuse, &relay,
         )
         .await;
         let mut state = job.lock().await;
@@ -426,8 +396,9 @@ struct RelayClient {
 }
 
 impl RelayClient {
-    async fn connect(url: &str) -> Result<Self, String> {
-        let (ws, _) = connect_async(url)
+    async fn connect(relay: &WalletRelay) -> Result<Self, String> {
+        let ws = relay
+            .connect()
             .await
             .map_err(|error| format!("Could not reach the WalletConnect relay: {error}"))?;
         let (mut write, mut read) = ws.split();
@@ -1088,14 +1059,11 @@ async fn run_session_on<P: wizard::Pool>(
     notes: &P,
     sessions: &Sessions,
     reuse: bool,
-    base: &str,
-    audience: &str,
-    project_id: &str,
+    relay: &RelayConfig,
 ) -> Result<(Submitted, Option<&'static str>), String> {
     let network = finish.network();
     let chain = chain_id(network);
-    let url = relay_url(base, audience, project_id, unix_now());
-    let mut relay = RelayClient::connect(&url).await?;
+    let mut relay = RelayClient::connect(&relay.relay()).await?;
 
     let (mut session, already_subscribed) = match saved {
         Some(session) => (session, false),
@@ -1228,6 +1196,17 @@ mod tests {
     use p2poolv2_lib::out_of_band::voucher;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio_tungstenite::connect_async;
+
+    /// The relay a test runs on `address`.
+    fn relay_config(address: std::net::SocketAddr) -> RelayConfig {
+        RelayConfig {
+            base: format!("ws://{address}"),
+            audience: "ws://127.0.0.1:0".to_string(),
+            project_id: "test-project".to_string(),
+            proxy: None,
+        }
+    }
 
     struct FakePool {
         key: KeyHash,
@@ -1700,9 +1679,7 @@ mod tests {
                 &pool,
                 &sessions,
                 true,
-                &format!("ws://{addr}"),
-                "ws://127.0.0.1:0",
-                "test-project",
+                &relay_config(addr),
             ),
         )
         .await
@@ -1787,9 +1764,7 @@ mod tests {
                 &pool,
                 &sessions,
                 true,
-                &format!("ws://{addr}"),
-                "ws://127.0.0.1:0",
-                "test-project",
+                &relay_config(addr),
             ),
         )
         .await
@@ -1856,9 +1831,7 @@ mod tests {
             &pool,
             &sessions,
             true,
-            &format!("ws://{addr}"),
-            "ws://127.0.0.1:0",
-            "test-project",
+            &relay_config(addr),
         )
         .await
         .unwrap_err();
@@ -1915,9 +1888,7 @@ mod tests {
             &pool,
             &sessions,
             true,
-            &format!("ws://{addr}"),
-            "ws://127.0.0.1:0",
-            "test-project",
+            &relay_config(addr),
         )
         .await
         .unwrap_err();
@@ -1968,9 +1939,7 @@ mod tests {
                 &pool,
                 &sessions,
                 true,
-                &format!("ws://{addr}"),
-                "ws://127.0.0.1:0",
-                "test-project",
+                &relay_config(addr),
             ),
         )
         .await
@@ -2078,13 +2047,8 @@ mod tests {
     #[ignore = "needs the public WalletConnect relay"]
     async fn live_relay_accepts_auth_and_forwards_a_topic() {
         let topic = hex::encode(random_bytes::<32>());
-        let project = std::env::var("P2POOL_WALLETCONNECT_PROJECT_ID")
-            .unwrap_or_else(|_| PROJECT_ID.to_string());
-        let base = std::env::var("P2POOL_WALLETCONNECT_RELAY_URL")
-            .unwrap_or_else(|_| RELAY_URL.to_string());
-        let audience = base.trim_end_matches('/').to_string();
-        let subscriber_url = relay_url(&base, &audience, &project, unix_now());
-        let mut subscriber = RelayClient::connect(&subscriber_url)
+        let relay = RelayConfig::from_env(None);
+        let mut subscriber = RelayClient::connect(&relay.relay())
             .await
             .expect("subscriber connects to relay");
         let subscription = subscriber
@@ -2093,8 +2057,7 @@ mod tests {
             .expect("subscribe accepted");
         assert!(!subscription.is_empty());
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let publisher_url = relay_url(&base, &audience, &project, unix_now());
-        let publisher = RelayClient::connect(&publisher_url)
+        let publisher = RelayClient::connect(&relay.relay())
             .await
             .expect("publisher connects to relay");
         let payload = seal(&random_bytes::<32>(), b"hello");
@@ -2210,9 +2173,7 @@ mod tests {
                 &pool,
                 &sessions,
                 true,
-                &format!("ws://{addr}"),
-                "ws://127.0.0.1:0",
-                "test-project",
+                &relay_config(addr),
             ),
         )
         .await
