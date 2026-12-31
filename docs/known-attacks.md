@@ -208,7 +208,8 @@ coinbase root instead of stalling a syncing node
   slow upload until it is complete, so nobody can keep the 16 places for
   visitors who send a transaction busy that way. Only the proxy can tell the
   visitors apart and limit the connections of each (`limit_conn` in nginx, 20
-  in the role).
+  in the role, where all addresses of an IPv6 /64 are one visitor). Someone
+  with more than 160 IPv4 addresses or IPv6 /64s can still fill the web port.
 - Set the API login (`p2poolv2_cli gen-auth`) also on a node whose API listens on
   localhost only. A web page open in a browser on the same machine can point a
   name of its own at that address (DNS rebinding), and without a login the

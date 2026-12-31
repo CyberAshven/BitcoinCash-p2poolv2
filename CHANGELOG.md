@@ -462,7 +462,9 @@ genesis re-pin.
 - The nginx role gives one visitor at most 20 connections at a time
   (`p2poolv2_nginx_connections_each`) and answers further ones with 429. All
   visitors share the places of the node's web port, so one of them could keep
-  the others out.
+  the others out. For this and for the rate limit, all addresses of an IPv6 /64
+  are one visitor now: a single host can have them all and got past the rate
+  limit with a new address for each request.
 - What the pool earned with out-of-band transactions, on the dashboard's
   overview, in the web app and in the terminal app. The node keeps in its
   store each of them that it saw mined, and counts those in the pool's blocks.
