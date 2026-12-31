@@ -261,6 +261,9 @@ Most modules are discoverable by name; these are the non-obvious ones:
   that says what it covers, or as explicit sequential assertions.
   Looping adds indirection to read, hides which case failed, and lets
   one case's setup silently drift from the others.
+- **A test of a refusal asks for its reason:** the text of the error, or the
+  log line (`TestLog`) where only an exit code comes back. An error alone
+  also passes when an earlier check refuses.
 - `TestShareBlockBuilder` for constructing test shares; well-known
   pubkeys `PUBKEY_G` through `PUBKEY_5G` in test_utils.
 - Feature `test-utils` gates shared test infrastructure.

@@ -875,8 +875,9 @@ fn bch_share_network(network: BitcoinCashNetwork) -> BchShareNetwork {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use p2poolv2_lib::config::example_donation_cashaddr;
     use p2poolv2_lib::shares::bch_genesis::genesis_for_stratum;
-    use p2poolv2_lib::test_utils::{TestShareBlockBuilder, confirm_test_block};
+    use p2poolv2_lib::test_utils::{TestLog, TestShareBlockBuilder, confirm_test_block};
     use tempfile::tempdir;
     #[cfg(unix)]
     use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
@@ -885,9 +886,12 @@ mod tests {
     async fn build_node_refuses_to_start_when_store_disagrees_with_trusted_share() {
         let store_dir = tempdir().unwrap();
         let store_path = store_dir.path().to_str().unwrap().to_string();
+        let regtest_address = example_donation_cashaddr(BitcoinCashNetwork::Regtest);
         let mut config = Config::load("../config.sample.toml").unwrap();
         config.stratum.chain = Chain::BitcoinCash;
         config.stratum.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+        config.stratum.bootstrap_address = regtest_address.to_string();
+        config.stratum.donation_address = Some(regtest_address.to_string());
         config.store.path = store_path.clone();
         let config = config.with_bitcoin_cash_network_derived();
 
@@ -924,8 +928,14 @@ mod tests {
 
         let mut mismatch_config = config;
         mismatch_config.network.trusted_share = Some(format!("1:{other_hash}"));
+        let (log, _guard) = TestLog::capture();
         let result = build_node(mismatch_config).await;
         assert!(matches!(result, Err(ExitCode::FAILURE)));
+        let reason = format!(
+            "Refusing to start: Store confirmed share at height 1 is {}, expected trusted share {other_hash}",
+            share_1.block_hash()
+        );
+        assert!(log.text().contains(&reason), "{}", log.text());
     }
 
     /// The Bitcoin node takes the first question and does not answer. The
