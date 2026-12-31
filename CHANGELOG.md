@@ -106,7 +106,7 @@ genesis re-pin.
   store format change.
 - Trusted share checkpoints on Bitcoin Cash (part of #374): each release can
   pin a recent confirmed share (`BUILTIN_TRUSTED_SHARE_CHIPNET` is set to
-  chipnet height 73,044), operators can set `[network] trusted_share =
+  chipnet height 107,595), operators can set `[network] trusted_share =
   "HEIGHT:HASH"`, and both apply during header organisation without skipping
   validation or marking conflicting shares invalid. Startup stops if an
   existing store disagrees with a trusted share, logs and banners warn a
@@ -797,6 +797,12 @@ genesis re-pin.
 - `onlynet = ["ipv6"]` no longer covers Yggdrasil addresses (`200::/7`), which
   are a network of their own: add `"yggdrasil"` to dial them. A host that is
   not on Yggdrasil no longer keeps or dials them.
+- The store has a new table, `mined_payloads`. An update keeps the store, and
+  the store format stays 15, but the release of 23 December 2026 (`b21ee7cc`)
+  and older ones do not open a store that this version has opened. They stop
+  with `Column families not opened: mined_payloads`. To go back, use a copy of
+  the store from before the update, or start with an empty store and keep
+  `payout_trees/`.
 - The node refuses to start with half a login under `[api]`: `auth_user`
   without `auth_token`, `auth_token` without `auth_user`, an empty one, or a
   token not in the form `p2poolv2_cli gen-auth` prints. Such a node had no
@@ -1604,12 +1610,12 @@ genesis re-pin.
   helped. While the Bitcoin node left a question open, a stop could take half a
   minute and end with exit code 1, and during the first walk of that node's
   headers it could take five minutes.
-- While a new node learned its Bitcoin node's headers, blocks could stay out of
-  its index of the best chain for good: when the first block template arrived
-  before the first round of that learning, or when it stopped more than once.
-  The node could then send a peer an old share on an orphaned block without the
-  headers that place it. The first round after a start now checks the last 58
-  days of the index and closes such a gap.
+- On a node more than 2,000 blocks behind its Bitcoin node, as a new one is,
+  blocks could stay out of the index of the best chain for good: when the first
+  block template arrived before the first round of learning the headers, or when
+  that learning stopped more than once. The node could then send a peer an old
+  share on an orphaned block without the headers that place it. The first round
+  after a start now checks the last 58 days of the index and closes such a gap.
 - A read-only store open (`p2poolv2_cli --db-path`, `verify_chain`) opens
   every column family with its own options. It had reopened them with
   default options, without the merge operators of the height, child, txid
