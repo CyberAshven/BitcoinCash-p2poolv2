@@ -1079,8 +1079,8 @@ genesis re-pin.
 - A declared token job must pass the token-share ASERT band before BCHN
   checks it (`invalid-token-asert`, #37).
 - The SAFA covenant counts CHIP-2025-03 ticks for its band, claim lock and
-  target easing. Chipnet needs a new tSAFA deployment, and mainnet's
-  activation block is not pinned yet (#141).
+  target easing. Chipnet has a new tSAFA deployment with it (#402), and
+  mainnet's activation block is not pinned yet (#141).
 - Node-local one-minute changes: payout trees spend 60,000 ticks after their
   block, the found-block verifier counts 6,000, and `/hashrate` reports
   `block_interval_secs` (#136).
