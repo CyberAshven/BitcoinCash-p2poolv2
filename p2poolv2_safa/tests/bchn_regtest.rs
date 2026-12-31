@@ -1952,6 +1952,66 @@ fn claimer_follows_an_unconfirmed_move_across_a_reorg() {
     assert_eq!(missed_it.vault, start);
 }
 
+/// A claimer that starts at the genesis output of a vault that has moved on since then
+/// reads the start back from the chain and finds each move in its block.
+#[test]
+#[ignore = "requires Docker image bchn-test:29.2.0"]
+fn claimer_with_a_new_journal_follows_a_vault_that_moved_in_blocks() {
+    let node = BchnRegtest::start(BCHN_29_2_0, &[]);
+    let address: String = node.rpc("getnewaddress", vec![]);
+    node.mine(105, &address);
+    let covenant = safa::create_covenant("chipnet", 4, safa::Emission::BITCOIN_ON_FOUR_THREADS)
+        .expect("chipnet covenant");
+    let (genesis_txid, category_hex, vaults) = node.deploy_genesis(
+        &covenant,
+        &address,
+        "0.081",
+        2_000_000,
+        node.tip(),
+        GRIND_TARGET_BITS,
+    );
+    let thread = 2;
+    let start = safa::claimer::config::VaultPoint {
+        txid: genesis_txid,
+        vout: thread,
+    };
+    let mut point = start.clone();
+    let mut moves = Vec::with_capacity(2);
+    for added_sats in [10_000, 20_000] {
+        let vault =
+            node.vault_from_chain(&covenant, &category_hex, &point.txid, point.vout, thread);
+        let top_up = node.sign_top_up(
+            &covenant,
+            &category_hex,
+            &point.txid,
+            point.vout,
+            &vault,
+            added_sats,
+            0,
+            &address,
+        );
+        point = safa::claimer::config::VaultPoint {
+            txid: node.send_and_confirm("top-up", &top_up, &address),
+            vout: 0,
+        };
+        moves.push(point.txid.clone());
+    }
+    node.mine(1, &address);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut journal =
+        safa::claimer::files::Journal::load(&dir.path().join("new.json"), &start).unwrap();
+    let followed = follow_once(&node, &covenant, &category_hex, &mut journal).unwrap();
+    assert_eq!(followed.transactions, moves);
+    assert_eq!(
+        followed.vault.unwrap().value,
+        vaults[thread as usize].value + 30_000
+    );
+    assert_eq!(journal.vault, point);
+    assert_eq!(journal.thread, Some(thread));
+    assert_eq!(journal.scan_height, Some(node.tip()));
+}
+
 #[test]
 #[ignore = "requires Docker image bchn-test:29.2.0"]
 fn claimer_mainnet_scale_large_mempool_and_full_blocks() {

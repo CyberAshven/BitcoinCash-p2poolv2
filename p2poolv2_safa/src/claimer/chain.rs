@@ -478,7 +478,7 @@ async fn check_scan_anchor(
 }
 
 /// Pin the thread and creation height before following an already spent start.
-/// Historical verbose lookup requires BCHN's transaction index.
+/// Historical verbose lookup requires the node's transaction index.
 async fn initialize_spent_vault(
     client: &impl ChainRpc,
     covenant: &Covenant,
@@ -489,7 +489,7 @@ async fn initialize_spent_vault(
     let transaction: Value = client
         .call("getrawtransaction", vec![json!(journal.vault.txid), json!(true)])
         .await
-        .map_err(|_| "cannot read the spent starting vault; enable BCHN txindex or use a journal captured while the vault was unspent".to_string())?;
+        .map_err(|_| "cannot read the spent starting vault; the node has to be synced and needs txindex, or use a journal captured while the vault was unspent".to_string())?;
     let actual_point = transaction_point(&transaction)?;
     if !actual_point.txid.eq_ignore_ascii_case(&journal.vault.txid) {
         return Err("starting vault transaction identifier does not match".into());
@@ -1502,7 +1502,7 @@ mod tests {
     /// A node without this method (-32601, on BCHD 0.22.4 -1) is no error: the block search and
     /// the whole mempool come after the lookup.
     #[tokio::test]
-    async fn a_node_without_the_mempool_lookup_is_searched_the_long_way() {
+    async fn a_node_without_the_mempool_lookup_does_not_end_the_pass() {
         let point = VaultPoint {
             txid: "11".repeat(32),
             vout: 3,

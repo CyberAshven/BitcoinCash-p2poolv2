@@ -54,8 +54,8 @@ from read-only questions to a synced chipnet node.
 | `sendrawtransaction` of a mempool duplicate | Accepted again | -26 `txn-already-in-mempool`, read as accepted | |
 | `getblockheader` of a side-chain block | `confirmations: -1` | Internal error | |
 | `getblockhash` past the tip | -8, out of range | -1 | `-32602`, out of range |
-| `getblockheader` of an unknown block | -5 | | -5 |
-| `getmempoolentry` of an unknown transaction | -5 | | `-32602` |
+| `getblockheader` of an unknown block | -5 | -5 | -5 |
+| `getmempoolentry` of an unknown transaction | -5 | -1 on 0.22.4, which has no such method (`Command unimplemented`); -5 on `master` | `-32602` |
 | RPC transport | HTTP | TLS with a self-signed `rpc.cert` that rustls refuses (`CaUsedAsEndEntity`); plain HTTP only on localhost (`notls`) | HTTP |
 
 An empty cell has not been checked. Fill it in when a change depends on it,
