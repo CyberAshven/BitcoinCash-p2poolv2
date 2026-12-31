@@ -792,9 +792,11 @@ genesis re-pin.
 - The node hears the `hashblock` and `rawtx` feeds of its Bitcoin Cash node
   with its own code instead of libzmq 4.3.4, a C++ library that every build
   compiled. The config stays as it is: `tcp://HOST:PORT`, or `ipc://PATH` on
-  Unix. The log now says when a feed stands and warns once for each outage;
-  before, a wrong address or a node without ZeroMQ went unnoticed. A build
-  needs no `libzmq3-dev` any more, and 16 packages are gone from `Cargo.lock`.
+  Unix. Any other address ends the start; libzmq also took some that cannot
+  work, such as one with port 0, and `ipc://@NAME`, a socket without a file.
+  The log now says when a feed stands and warns once for each outage; before,
+  a wrong address or a node without ZeroMQ went unnoticed. 16 packages are gone
+  from `Cargo.lock`.
 - The node is built from 387 outside packages, before this and the change above
   it was 426. The helpers of its tests are no longer compiled into it, the lock
   that keeps a second node off a store comes from the standard library, and
