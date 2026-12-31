@@ -797,6 +797,12 @@ genesis re-pin.
 - `onlynet = ["ipv6"]` no longer covers Yggdrasil addresses (`200::/7`), which
   are a network of their own: add `"yggdrasil"` to dial them. A host that is
   not on Yggdrasil no longer keeps or dials them.
+- The store has a new table, `mined_payloads`. An update keeps the store, and
+  the store format stays 15, but the release of 23 December 2026 (`b21ee7cc`)
+  and older ones do not open a store that this version has opened. They stop
+  with `Column families not opened: mined_payloads`. To go back, use a copy of
+  the store from before the update, or start with an empty store and keep
+  `payout_trees/`.
 - The node refuses to start with half a login under `[api]`: `auth_user`
   without `auth_token`, `auth_token` without `auth_user`, an empty one, or a
   token not in the form `p2poolv2_cli gen-auth` prints. Such a node had no

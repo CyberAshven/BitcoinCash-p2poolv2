@@ -65,7 +65,9 @@ This fork, `CyberAshven/BitcoinCash-p2poolv2`, has two branches:
      signer counts only push runs.
   7. Correct the text of the release page: the date, the `main` commit, what
      is new and how to update. CI replaces the files and leaves the text as
-     it is.
+     it is. Say there when the last release cannot open the store any more
+     after the update. A new entry in `store/column_families.rs` is enough
+     for that, also with the same store format number.
 
 Raise `.github/release/min-pickaxe.txt` when a change needs a newer
 Pickaxe (config keys or CLI flags Pickaxe writes).
