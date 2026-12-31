@@ -13,8 +13,8 @@
 //! the hashrate, so every share and weak share the nodes get was mined, by a
 //! miner of a known size.
 //!
-//! The ASIC starts anew at every turn, which costs it some hashrate. That
-//! slows all miners alike.
+//! The ASIC keeps working through a change of turn and starts anew only at a
+//! new block. What a turn costs it slows all miners alike.
 
 mod channel;
 mod device;
