@@ -1225,6 +1225,12 @@ genesis re-pin.
   the regular poll interval so a busy or unreachable node is not flooded;
   work withdrawal after 60 seconds without a template is unchanged. No
   share-chain rule, message or store change.
+- After a block announcement the node asks again within half a second when the
+  template it gets still builds on the old parent, up to four times in ten
+  seconds. Knuth announces a block before its templates build on it, so the
+  pool took the old template for the new one and kept its miners on the old
+  parent until the next poll, up to ten seconds. No share-chain rule, message
+  or store change.
 - One failed `getblockheader` call for a new template's parent no longer takes
   mining work away from every miner (#370). The Bitcoin Cash template relay
   now retries learning the parent header up to four times with doubling waits
