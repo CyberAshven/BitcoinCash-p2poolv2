@@ -148,25 +148,19 @@ fn initial_connection() -> Connection {
     Connection::with_saved_login(&base, saved_login())
 }
 
-/// The login saved in this tab, with the address it was saved for. That
-/// address and the password live only in session storage, so both are gone
-/// when the tab closes. `p2pool.api` does not do for the address: all tabs
-/// share it, so another tab can change it under this tab's password.
+/// The login saved in this tab, with the address it was saved for. It lives
+/// only in session storage, so it is gone when the tab closes. All tabs share
+/// `p2pool.api`, so another tab can change that address, but not this one.
 fn saved_login() -> Option<Connection> {
-    Some(Connection {
-        base: stored(session_storage(), "p2pool.password_api")?,
-        user: stored(local_storage(), "p2pool.user")?,
-        password: stored(session_storage(), "p2pool.password")?,
-    })
+    Connection::from_storage(&stored(session_storage(), "p2pool.login")?)
 }
 
-/// Save `connection` (the password and its address for this tab only) and
-/// use it.
+/// Save `connection` and use it: the address for the next visit, the login
+/// for this tab only. Address, user and password are one entry, so a refused
+/// write cannot leave a password beside another address.
 pub fn save_connection(connection: Connection) {
     store(local_storage(), "p2pool.api", &connection.base);
-    store(local_storage(), "p2pool.user", &connection.user);
-    store(session_storage(), "p2pool.password_api", &connection.base);
-    store(session_storage(), "p2pool.password", &connection.password);
+    store(session_storage(), "p2pool.login", &connection.to_storage());
     ctx().connection.set(connection);
 }
 

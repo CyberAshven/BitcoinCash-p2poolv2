@@ -118,9 +118,9 @@ The app is then at `http://<api hostname>:<api port>/`; the node serves the
 folder for every path its API does not use. With `public_dashboard = true`
 the app and the share chain routes it reads open without a login. Otherwise
 the API calls need the credentials from `auth_user` and `auth_token`. Enter
-them under **Settings**; the user and API URL are remembered in local
-storage, the password only for the browser tab. The app sends a saved login
-only to the API URL it was saved with.
+them under **Settings**; the API URL is remembered in local storage, the
+login only for the browser tab. The app sends a saved login only to the API
+URL it was saved with.
 
 ## Serve it elsewhere
 

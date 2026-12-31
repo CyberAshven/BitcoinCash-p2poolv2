@@ -9,7 +9,7 @@
 
 use crate::format::{fmt_bp, url_component};
 use base64::Engine;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::HashSet;
 
 /// The largest batch of share hashes `/found_block_shares` accepts in one
@@ -49,7 +49,7 @@ impl RequestError {
 }
 
 /// Where the API is and how to authenticate to it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Connection {
     /// API base URL without a trailing slash, e.g. `http://127.0.0.1:46884`.
     pub base: String,
@@ -69,6 +69,17 @@ impl Connection {
                 base: base.to_string(),
                 ..Self::default()
             })
+    }
+
+    /// The text the browser keeps for this connection.
+    pub fn to_storage(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// The connection a text from [Connection::to_storage] stands for, or
+    /// `None` when it is something else.
+    pub fn from_storage(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
     }
 
     /// Base64 `user:password`, or `None` when either half is missing. A
@@ -918,6 +929,23 @@ mod tests {
             assert_eq!(connection.password, "");
             assert_eq!(connection.credentials(), None);
             assert!(!connection.websocket_url().contains("token="));
+        }
+    }
+
+    #[test]
+    fn test_a_stored_login_comes_back_with_its_address() {
+        for base in ["https://pool.example", ""] {
+            let login = Connection {
+                user: "operator".into(),
+                password: r#"p"w\ :@ü"#.into(),
+                ..saved_login(base)
+            };
+            let stored = Connection::from_storage(&login.to_storage());
+            assert_eq!(stored, Some(login.clone()));
+            assert_eq!(Connection::with_saved_login(base, stored), login);
+        }
+        for text in ["", "pw", r#"{"user":"u","password":"pw"}"#] {
+            assert_eq!(Connection::from_storage(text), None);
         }
     }
 
