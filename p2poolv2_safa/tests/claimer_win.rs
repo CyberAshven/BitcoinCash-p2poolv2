@@ -5,16 +5,18 @@
 //! Public pool win parsing and offline tSAFA claim verification.
 mod test_utils;
 
-use libauth::decode_transaction_bch;
+use libauth::{Nft, NonFungibleTokenCapability, Output, Token, decode_transaction_bch};
 use p2poolv2_safa::claimer::config::VaultPoint;
 use p2poolv2_safa::claimer::wins::{
     ClaimError, build_win_claim, candidates, parse_win, resolve_script, resolve_split,
 };
-use p2poolv2_safa::{SplitCommitment, Vault, hash256, split_preimage};
+use p2poolv2_safa::{SplitCommitment, Vault, hash256, split_preimage, verify_transaction};
 use serde_json::{Value, json};
 use test_utils::{TEST_EMISSION, covenant, deployed_covenant, retired_covenant};
 
 const LIVE_WIN: &[u8] = include_bytes!("../test_data/tsafa-live-win-2026-12-31.jsonl");
+const SECOND_WIN: &[u8] = include_bytes!("../test_data/tsafa-live-win-2026-12-31-second.jsonl");
+const THREAD_1_WIN: &[u8] = include_bytes!("../test_data/tsafa-live-win-2026-12-31-thread-1.jsonl");
 const CATEGORY_WIRE: &str = "83a740e51c79e5a11f072e26034f88acd037af2424fb73f19c32a90c7c224569";
 const CATEGORY_DISPLAY: &str = "6945227c0ca9329cf173fb2424af37d0ac884f03262e071fa1e5791ce540a783";
 const PAYOUT_SCRIPT: &str = "76a9146cd7cc80aa9be16ec5e11c4d5e87a2aae8c5603a88ac";
@@ -22,6 +24,7 @@ const DONATION_SCRIPT: &str = "76a914480a613c3e4791e526f068aae413f6393f82fde288a
 const FEE_SCRIPT: &str = "76a914f3534dc3d8ddb774576045cb2e8d2568abb15ad788ac";
 const GENESIS_TXID: &str = "134a4d7f189d841f1104a9ff6838400e301c20638d7251eb75ca3bff98c9b7b9";
 const FIRST_CLAIM_TXID: &str = "a85e6e7ab92b834ec3a48ab377714410b134da94a21cdc6fdd1c43ca4d31e5a8";
+const TOP_UP_TXID: &str = "a337032f5f51f3ec5a25911fd199ad8874f77cae15dce905ad9969215b92ca91";
 
 // The retired deployment of 2026-10-29 and a win mined for its thread 3.
 const RETIRED_WIN: &[u8] = include_bytes!("../test_data/tsafa-live-win.jsonl");
@@ -286,6 +289,155 @@ fn real_pool_win_builds_the_claim_that_is_on_chipnet() {
     assert_eq!(
         transaction.outputs[3].locking_bytecode,
         hex::decode(FEE_SCRIPT).unwrap()
+    );
+}
+
+/// The top-up of thread 0's vault as it is in block 398,285: the covenant
+/// lets anyone add satoshis and keeps the tokens and the state.
+#[test]
+fn the_top_up_that_is_on_chipnet_passes_the_covenant() {
+    let record: Value = serde_json::from_str(include_str!(
+        "../test_data/tsafa-chipnet-top-up-2026-12-31.json"
+    ))
+    .unwrap();
+    let encoded = hex::decode(record["transaction"].as_str().unwrap()).unwrap();
+    assert_eq!(encoded.len(), 1_725);
+    let mut transaction_hash = hash256(&encoded);
+    transaction_hash.reverse();
+    assert_eq!(hex::encode(transaction_hash), TOP_UP_TXID);
+    let transaction = decode_transaction_bch(&encoded).unwrap();
+    let covenant = deployed_covenant();
+    let vault = Output {
+        locking_bytecode: covenant.locking_bytecode.clone(),
+        value_satoshis: 1_995_152,
+        token: Some(Token {
+            category: hex::decode(CATEGORY_DISPLAY).unwrap(),
+            amount: 524_995_000_000_000,
+            nft: Some(Nft {
+                capability: NonFungibleTokenCapability::Mutable,
+                commitment: hex::decode("000000004b130600a5fa001d").unwrap(),
+            }),
+        }),
+    };
+    let coin = Output {
+        locking_bytecode: hex::decode("76a914fab42c8a34f9b7f5a2964f7f049d5e8293e30d0c88ac")
+            .unwrap(),
+        value_satoshis: 2_809_426_449,
+        token: None,
+    };
+    verify_transaction(&transaction, &[vault.clone(), coin]).unwrap();
+    assert_eq!(
+        hex::encode(&transaction.inputs[0].outpoint_transaction_hash),
+        FIRST_CLAIM_TXID
+    );
+    assert_eq!(transaction.inputs[0].outpoint_index, 0);
+    assert_eq!(transaction.outputs[0].value_satoshis, 2_495_152);
+    assert_eq!(
+        transaction.outputs[0].locking_bytecode,
+        vault.locking_bytecode
+    );
+    assert_eq!(transaction.outputs[0].token, vault.token);
+}
+
+/// The second claim of thread 0, in the chain after the top-up: its win was
+/// mined before the top-up, and the claim spends the topped-up vault.
+#[test]
+fn a_win_from_before_the_top_up_builds_the_second_claim_on_chipnet() {
+    let win = parse_win(SECOND_WIN, CATEGORY_WIRE).unwrap().unwrap();
+    let deployment = json!({
+        "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
+        "category": CATEGORY_DISPLAY,
+    });
+    let vault = Vault {
+        category: hex::decode(CATEGORY_DISPLAY).unwrap(),
+        value: 2_495_152,
+        token_amount: 524_995_000_000_000,
+        commitment: hex::decode("000000004b130600a5fa001d").unwrap(),
+    };
+    let claim = build_win_claim(
+        &deployed_covenant(),
+        &deployment,
+        &win,
+        &VaultPoint {
+            txid: TOP_UP_TXID.into(),
+            vout: 0,
+        },
+        &vault,
+        &[PAYOUT_SCRIPT.into()],
+        &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()],
+        1,
+    )
+    .unwrap();
+    assert_eq!(claim["coinbase_height"], 398_285);
+    assert_eq!(
+        claim["txid"],
+        "bcb42dc219d4eec7215e01493e02a848e5c1b72286982cf19021c89c636a28fa"
+    );
+    assert_eq!(claim["size"], 2_453);
+    assert_eq!(claim["size_bound"], 2_544);
+    assert_eq!(claim["fee_sats"], "2544");
+    assert_eq!(claim["target_bits"], "1d012616");
+    assert_eq!(claim["next_target_bits"], "1d012a13");
+    assert_eq!(claim["next_state"], "00000000cd130600132a011d");
+    assert_eq!(claim["reward"], "5000000000");
+    let transaction =
+        decode_transaction_bch(&hex::decode(claim["hex"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(transaction.outputs.len(), 4);
+    assert_eq!(transaction.outputs[0].value_satoshis, 2_490_208);
+    assert_eq!(
+        transaction.outputs[0].token.as_ref().unwrap().amount,
+        524_990_000_000_000
+    );
+}
+
+/// The first claim of thread 1: another vault of the same genesis, with its
+/// own state and its own target.
+#[test]
+fn a_win_of_thread_1_builds_its_first_claim_on_chipnet() {
+    let win = parse_win(THREAD_1_WIN, CATEGORY_WIRE).unwrap().unwrap();
+    let deployment = json!({
+        "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
+        "category": CATEGORY_DISPLAY,
+    });
+    let vault = Vault {
+        category: hex::decode(CATEGORY_DISPLAY).unwrap(),
+        value: 2_000_000,
+        token_amount: 525_000_000_000_000,
+        commitment: hex::decode("010000002e130600ffff001d").unwrap(),
+    };
+    let claim = build_win_claim(
+        &deployed_covenant(),
+        &deployment,
+        &win,
+        &VaultPoint {
+            txid: GENESIS_TXID.into(),
+            vout: 1,
+        },
+        &vault,
+        &[PAYOUT_SCRIPT.into()],
+        &[DONATION_SCRIPT.into(), FEE_SCRIPT.into()],
+        1,
+    )
+    .unwrap();
+    assert_eq!(claim["coinbase_height"], 398_283);
+    assert_eq!(
+        claim["txid"],
+        "4ef7085af7784a4f1a50ab4e900a05ebfa3fbd3496f2f59312ca8a44da3a0ac6"
+    );
+    assert_eq!(claim["size"], 2_453);
+    assert_eq!(claim["size_bound"], 2_544);
+    assert_eq!(claim["fee_sats"], "2544");
+    assert_eq!(claim["target_bits"], "1d013d97");
+    assert_eq!(claim["next_target_bits"], "1d0140aa");
+    assert_eq!(claim["next_state"], "01000000cb130600aa40011d");
+    assert_eq!(claim["reward"], "5000000000");
+    let transaction =
+        decode_transaction_bch(&hex::decode(claim["hex"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(transaction.inputs[0].outpoint_index, 1);
+    assert_eq!(transaction.outputs[0].value_satoshis, 1_995_056);
+    assert_eq!(
+        transaction.outputs[0].token.as_ref().unwrap().amount,
+        524_995_000_000_000
     );
 }
 
