@@ -640,7 +640,7 @@ fn job_lines<D: DifficultyAdjusterTrait>(
     miner_hashrate: Option<f64>,
     tracker_handle: &JobTracker,
 ) -> Result<String, WorkError> {
-    let miner_prepared = prepared.for_miner(session.donation, session.parsed_address.as_ref())?;
+    let miner_prepared = session.job_params(prepared)?;
     let prepared = miner_prepared.as_deref().unwrap_or(prepared);
     let (job_band, payout_level) = if is_hydrapool {
         (None, None)
@@ -806,6 +806,7 @@ mod stratum_server_tests {
     use crate::shares::bch_asert::tests::{MAINNET_PAIRS, header};
     use crate::stratum::messages::SimpleRequest;
     use crate::stratum::server::sv1 as server;
+    use crate::stratum::session::{EXTRANONCE1_SIZE, EXTRANONCE2_SIZE};
     use crate::stratum::work::prepared_notify::PreparedNotifyParamsBuilder;
     use crate::stratum::work::tracker::start_tracker_actor;
     use crate::test_utils::{

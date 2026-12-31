@@ -56,7 +56,8 @@ use crate::stratum::merge_disclosure::{
 };
 use crate::stratum::parse_password::{
     donation_percent, extract_string_value, log_unknown_options, parse_password,
-    resolve_miner_donation, resolve_miner_payout_level, split_user_identity,
+    resolve_miner_coinbase_limit, resolve_miner_donation, resolve_miner_payout_level,
+    split_user_identity,
 };
 use crate::stratum::pool_share::{
     PoolShare, emit_pool_share, get_true_difficulty, submit_found_block, submit_pushed_block,
@@ -336,7 +337,11 @@ impl Channel {
             return None;
         }
         let miner_prepared = prepared
-            .for_miner(self.session.donation, self.session.parsed_address.as_ref())
+            .for_login(
+                self.session.donation,
+                self.session.parsed_address.as_ref(),
+                self.session.coinbase_limit,
+            )
             .ok()?;
         let (prefix_length, suffix_length) = miner_prepared
             .as_deref()
@@ -1259,18 +1264,30 @@ impl MiningChannels {
                     return open_error(request_id, "invalid-payout-level");
                 }
             };
+        let coinbase_limit =
+            match resolve_miner_coinbase_limit(options, self.ctx.share_chain, self.ctx.mode) {
+                Ok(coinbase_limit) => coinbase_limit.unwrap_or_default(),
+                Err(reason) => {
+                    debug!("Refusing SV2 channel for {username}: {reason}");
+                    return open_error(request_id, "invalid-max-coinbase");
+                }
+            };
         if kind == ChannelKind::Extended
             && let Some(prepared) = &current
         {
-            // The coinbase this channel mines carries its own donation.
-            let miner_prepared =
-                match prepared.for_miner(donation, validated.parsed_address.as_ref()) {
-                    Ok(miner_prepared) => miner_prepared,
-                    Err(reason) => {
-                        error!("Refusing SV2 extended channel for {username}: {reason}");
-                        return open_error(request_id, "invalid-donation");
-                    }
-                };
+            // The coinbase this channel mines carries its own donation and
+            // keeps its own limit.
+            let miner_prepared = match prepared.for_login(
+                donation,
+                validated.parsed_address.as_ref(),
+                coinbase_limit,
+            ) {
+                Ok(miner_prepared) => miner_prepared,
+                Err(reason) => {
+                    error!("Refusing SV2 extended channel for {username}: {reason}");
+                    return open_error(request_id, "invalid-donation");
+                }
+            };
             let (prefix_length, suffix_length) = miner_prepared
                 .as_deref()
                 .unwrap_or(prepared)
@@ -1295,6 +1312,7 @@ impl MiningChannels {
         session.share_owner = share_owner;
         session.donation = donation;
         session.payout_level = payout_level;
+        session.coinbase_limit = coinbase_limit;
         if let Some(basis_points) = donation {
             debug!(
                 "SV2 channel for {username} mines with a {} P2Pool donation",
@@ -1473,12 +1491,11 @@ impl MiningChannels {
             .channels
             .get_mut(&channel_id)
             .ok_or("job for an unknown channel")?;
-        // The channel's own donation, when its identity chose one.
-        let miner_prepared = prepared
-            .for_miner(
-                channel.session.donation,
-                channel.session.parsed_address.as_ref(),
-            )
+        // The channel's own donation and coinbase limit, when its identity
+        // chose them.
+        let miner_prepared = channel
+            .session
+            .job_params(prepared)
             .map_err(|error| error.to_string())?;
         let prepared = miner_prepared.as_deref().unwrap_or(prepared);
         if channel.kind == ChannelKind::Extended {

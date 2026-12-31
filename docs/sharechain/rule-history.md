@@ -205,7 +205,7 @@ The segments above are the rules of version 1.
 | --- | --- | --- | --- |
 | 1 | 2026-10-24 | The rule set every share chain starts at. | #33 |
 | 2 | 2026-12-23 | A window's main chain is paid only when it holds more than half of the window's work ([#325](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/325)). `bits` and `wanted_bits` are canonical compact targets ([#261](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/261)). A token share is checked by the known block it builds on, not by pinned switch heights ([#260](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/260)). | #349 |
-| 3 | 2026-12-31 | A share may limit the length of its own coinbase, for a miner whose device cannot read a longer one; the payees past the limit are paid through the payout tree ([#428](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/428)). The limit takes the five free bits of the payout level's byte, so a share without one encodes as in version 2. | #PRNUMBER |
+| 3 | 2026-12-31 | A share may limit the length of its own coinbase, for a miner whose device cannot read a longer one; the payees past the limit are paid through the payout tree ([#428](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/428)). The limit takes the five free bits of the payout level's byte, so a share without one encodes as in version 2. | [#432](https://github.com/CyberAshven/BitcoinCash-p2poolv2/pull/432) |
 
 A chain switches at the first share that 60% of the vote span's work allows,
 so each chain has its own switch height and none is written here.
