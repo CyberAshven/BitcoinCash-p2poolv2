@@ -42,6 +42,22 @@ codegen-units = 1
 lto = "fat"
 strip = "symbols"
 panic = "abort"
+# Trap integer overflow in release builds instead of wrapping silently in
+# payout, fee, share-weight, and consensus calculations.
+overflow-checks = true
+
+# Dependencies keep the release default. Their arithmetic was not read for
+# this, and with `panic = "abort"` an overflow in one would stop the node.
+[profile.release.package."*"]
+overflow-checks = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
 
 [profile.bench]
 debug = true

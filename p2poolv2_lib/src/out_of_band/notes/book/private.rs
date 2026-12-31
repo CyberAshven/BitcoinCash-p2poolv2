@@ -486,7 +486,7 @@ impl NoteBook {
             fee: quote.fee,
             // No payload the service takes is larger.
             size: u32::try_from(quote.size).unwrap_or(u32::MAX),
-            expiry: next_height - 1 + REQUEST_BLOCKS,
+            expiry: next_height + REQUEST_BLOCKS - 1,
         };
         let request = match (&errand.against, &self.key) {
             (Against::OwnKey, Some(key)) => claim

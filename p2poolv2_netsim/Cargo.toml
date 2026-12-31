@@ -29,3 +29,6 @@ serde_json = { workspace = true }
 [[bin]]
 name = "netsim"
 path = "src/bin/netsim.rs"
+
+[lints]
+workspace = true

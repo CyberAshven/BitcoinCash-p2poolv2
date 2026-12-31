@@ -5,6 +5,8 @@
 //! Electrum JSON-RPC server over plain TCP, serving share chain
 //! queries to the operator's own wallet.
 
+#![warn(clippy::unwrap_used)]
+
 mod connection;
 pub mod error;
 mod methods;

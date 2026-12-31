@@ -35,3 +35,6 @@ p2poolv2_wallet = { workspace = true }
 # Static web assets, not a native release binary.
 [package.metadata.dist]
 dist = false
+
+[lints]
+workspace = true

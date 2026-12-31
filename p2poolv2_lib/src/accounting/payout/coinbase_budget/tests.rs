@@ -568,6 +568,38 @@ fn a_pot_of_several_levels_is_paid_in_parts_of_at_least_the_level() {
     );
 }
 
+/// A weak share and a share relayed without its payouts carry their coinbase
+/// value beside the header, so a peer can write any number there. The largest
+/// one is split to the satoshi over direct payees and a tree of three nodes.
+#[test]
+fn the_largest_value_a_peer_can_write_is_split_exactly() {
+    let (outputs, tree) = split(&rising_weights(600), u64::MAX, TOKEN);
+
+    assert_eq!(outputs.len(), 79);
+    assert_eq!(tree.as_ref().map(PayoutTree::node_count), Some(3));
+    assert_eq!(total(&outputs, &tree), u64::MAX);
+}
+
+/// The same value with two payees of 1 satoshi each: the draw pays their pot
+/// of 2 to one of them.
+#[test]
+fn the_largest_value_a_peer_can_write_is_drawn_exactly() {
+    let outputs = leveled_split(
+        HashMap::from([
+            (p2pkh(1), u128::from(u64::MAX) - 2),
+            (p2pkh(2), 1),
+            (p2pkh(3), 1),
+        ]),
+        HashMap::from([(p2pkh(1), 5), (p2pkh(2), 5), (p2pkh(3), 5)]),
+        u64::MAX,
+        NO_TOKEN,
+    );
+
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(paid_to(&outputs, &p2pkh(1)), Some(u64::MAX - 2));
+    assert_eq!(total(&outputs, &None), u64::MAX);
+}
+
 /// A payee the levels do not list, as the window lists no donation key or
 /// fee address, keeps a slice below every level.
 #[test]

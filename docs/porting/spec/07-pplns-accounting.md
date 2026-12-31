@@ -102,7 +102,9 @@ share (integer difficulty 4) and a `0x1c333300` share (integer difficulty
 saturated to u128 (`bitcoin_block_difficulty`,
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs:109`), where
 MAX_TARGET is `0xffff × 2^208` for the main and test classes and
-`0x7fffff × 2^232` for regtest.
+`0x7fffff × 2^232` for regtest. Bits that decode to a target of 0 have the
+difficulty 2^128 - 1, as a target of 1 has. The `block_difficulty` rows of
+[pplns.json](../vectors/pplns.json) hold both.
 
 `ONE_WORK` is the work of MAX_TARGET (`difficulty_one_work`,
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs:575`):

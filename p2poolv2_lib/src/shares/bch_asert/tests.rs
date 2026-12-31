@@ -1135,6 +1135,31 @@ fn every_chip_asert_vector_matches() {
     }
 }
 
+/// The last span on each side that fits the fixed-point exponent has a
+/// target, the next one has none.
+#[test]
+fn a_span_past_the_fixed_point_exponent_has_no_target() {
+    let limit = bch_pow_limit();
+    let latest = (1 << 47) - 1;
+    let earliest = 600 - (1 << 47);
+    assert_eq!(
+        calculate_asert(limit, latest, 0, 600, 600, 172_800, limit),
+        Some(limit)
+    );
+    assert_eq!(
+        calculate_asert(limit, latest + 1, 0, 600, 600, 172_800, limit),
+        None
+    );
+    assert_eq!(
+        calculate_asert(limit, earliest, 0, 600, 600, 172_800, limit),
+        Some(U256::one())
+    );
+    assert_eq!(
+        calculate_asert(limit, earliest - 1, 0, 600, 600, 172_800, limit),
+        None
+    );
+}
+
 /// The CHIP's end-to-end rows: the test networks' minimum-difficulty rule
 /// at more than twice the new block's interval (1,200 s before
 /// activation, 120 s after), and the tick difference from the anchor's

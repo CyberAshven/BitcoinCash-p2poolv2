@@ -79,6 +79,8 @@
 //! P2PKH in [`bch_share`]. The bech32m form above stays the Bitcoin share
 //! address.
 
+#![warn(clippy::unwrap_used)]
+
 pub mod bch_share;
 pub mod payout_address;
 pub mod share_owner;

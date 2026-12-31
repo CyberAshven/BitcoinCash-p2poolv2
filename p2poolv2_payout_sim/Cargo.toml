@@ -30,3 +30,6 @@ p2poolv2_netsim = { path = "../p2poolv2_netsim" }
 [[bin]]
 name = "payout-sim"
 path = "src/bin/payout_sim.rs"
+
+[lints]
+workspace = true

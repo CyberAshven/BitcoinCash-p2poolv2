@@ -42,3 +42,6 @@ reqwest = { workspace = true, features = ["json", "blocking"] }
 bitcoindrpc = { workspace = true, features = ["test-utils"] }
 time.workspace = true
 test-log = { workspace = true }
+
+[lints]
+workspace = true

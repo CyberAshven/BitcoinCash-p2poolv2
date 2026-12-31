@@ -112,3 +112,6 @@ required-features = ["test-utils"]
 [[bench]]
 name = "sum_u64"
 harness = false
+
+[lints]
+workspace = true
