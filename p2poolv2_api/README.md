@@ -9,6 +9,12 @@ The API server is started automatically by the main `p2poolv2` node
 process. It binds to the hostname and port specified in the `[api]`
 section of the configuration file.
 
+It speaks HTTP/1.1 and serves a limited number of connections at once, one
+for every twenty files the node may open (3,276 at 65,536 files). Further
+clients wait until a connection closes. A connection closes when the head of
+the next request is not complete 35 seconds after the last answer, so a client
+whose requests are further apart has to connect again. A WebSocket stays open.
+
 ## Authentication
 
 All REST endpoints are protected by optional HTTP Basic authentication.
