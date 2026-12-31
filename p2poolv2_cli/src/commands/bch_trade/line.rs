@@ -154,7 +154,8 @@ impl LineArgs {
             .iter()
             .map(|coin| parse_coin(coin))
             .collect::<Result<Vec<_>, _>>()?;
-        let unsigned = UnsignedMessageSpend::new(action, &coins, Amount::from_sat(self.fee))?;
+        let unsigned = UnsignedMessageSpend::new(action, &coins, Amount::from_sat(self.fee))
+            .map_err(|error| error.to_string())?;
         let Some(signature) = &self.signature else {
             return Ok(json!({
                 "line": unsigned.line(&chain),
@@ -170,7 +171,8 @@ impl LineArgs {
             })
             .enumerate()
             .collect();
-        verify_transaction(&transaction, &spent_outputs, Some(&chain))?;
+        verify_transaction(&transaction, &spent_outputs, Some(&chain))
+            .map_err(|error| error.to_string())?;
         let txid = transaction.compute_txid();
         let moved: Vec<String> = transaction
             .output

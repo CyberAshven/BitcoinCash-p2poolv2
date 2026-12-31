@@ -92,7 +92,7 @@ fn run(words: &str) -> Result<Value, String> {
     else {
         panic!("not a line command: {words}");
     };
-    execute(&command).map_err(|error| error.to_string())
+    execute(&command).map_err(|error| format!("{error:?}"))
 }
 
 fn gift() -> Published {
