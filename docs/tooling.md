@@ -188,8 +188,12 @@ addresses are for chipnet, or for regtest with `--network regtest`. With
 `--payout-key-hash` every miner is paid at a P2SH address of its own that one
 key spends (`cargo asic-split --help` gives the script). `--device-difficulty`
 is the difficulty of what the ASIC sends. Set it below that of a weak share,
-or weak shares are missed. The log has a line for each miner, each turn and
-each hash the ASIC found, to compare with what the share chain paid.
+or weak shares are missed and small miners are paid for only part of their
+work. An Avalon Nano 3 (firmware `25103101`) finds next to nothing below 32;
+the weak difficulty is above that in a pool of more than about 3.5 TH/s where
+nobody asks for easier weak shares. The log has a line for each miner, each
+turn and each hash the ASIC found, to compare with what the share chain
+paid.
 
 A device that cannot take a long coinbase stops finding work when the block
 pays many miners, so begin with few.

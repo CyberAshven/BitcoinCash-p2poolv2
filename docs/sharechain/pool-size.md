@@ -36,7 +36,7 @@ which applies ABLA, and only governs what it builds itself.
 | A Bitcoin Cash transaction, coinbase included | 1,000,000 bytes (`MAX_TX_SIZE` in BCHN's `src/consensus/consensus.h`, checked for coinbases too in `src/consensus/tx_check.cpp`), about 29,000 P2PKH payouts | Bitcoin Cash consensus. The 100 KB standard transaction size is BCHN's node policy (Knuth has none below 1 MB) and does not apply to a coinbase, which is never relayed alone. |
 | A share body: its share transactions plus the Bitcoin Cash coinbase it carries | 1,204,800 bytes (`BCH_SHARE_BODY_SIZE_LIMIT`): a coinbase of up to 1,000,000 bytes beside 200 KiB of share transactions, so it never binds before the transaction limit above | Share-chain rule (this project's own; can be changed with a new protocol tag) |
 | A coinbase in Stratum V2 messages: the extended job's prefix and suffix, Job Declaration, `SubmitSolution` to a Template Provider | 65,535 bytes per field, about 1,900 P2PKH payouts | Stratum V2 protocol. A larger coinbase is refused for that extended channel with a clear error; SV1 and SV2 standard channels keep working. A block the provider cannot take goes to BCHN over RPC instead. |
-| What a Stratum V1 device accepts in `coinb1` and `coinb2` | Not measured on this pool's devices. Upstream reports stock Antminer firmware takes "just over a dozen outputs" (discussion [#668](https://github.com/p2poolv2/p2poolv2/discussions/668): an OCEAN block with 16 payouts in a 784-byte coinbase); P2Pool v1 warned that S9s may crash near 226 payees. OCEAN's own gateway sets caps per device, from 755 bytes for older S19 stock firmware to 16 KB, and none for Braiins firmware ([audit](../bch-btc-assumptions-audit.md), item A1). | Device firmware. Every Stratum V1 device hashes the whole coinbase, also behind an SV2 translator; Stratum V2 standard channels never see it. |
+| What a Stratum V1 device accepts in `coinb1` and `coinb2` | One device measured: an Avalon Nano 3 found chipnet block 398,398 behind `asic-split` over Stratum V1, on a coinbase of 143 outputs and 4,719 bytes. Upstream reports stock Antminer firmware takes "just over a dozen outputs" (discussion [#668](https://github.com/p2poolv2/p2poolv2/discussions/668): an OCEAN block with 16 payouts in a 784-byte coinbase); P2Pool v1 warned that S9s may crash near 226 payees. OCEAN's own gateway sets caps per device, from 755 bytes for older S19 stock firmware to 16 KB, and none for Braiins firmware ([audit](../bch-btc-assumptions-audit.md), item A1). | Device firmware. Every Stratum V1 device hashes the whole coinbase, also behind an SV2 translator; Stratum V2 standard channels never see it. |
 | A token covenant that checks a merge-mining proof | The covenant hashes the whole Bitcoin Cash coinbase in the VM, and a stack element is at most 10,000 bytes since May 2025 ([CHIP-2021-05 VM limits](https://upgradespecs.bitcoincashnode.org/2025-05-15-upgrade/)), so such a coinbase must stay under 10,000 bytes. | Bitcoin Cash VM limits, for shares that merge-mine tokens ([Auxiliary work proofs](../bch-auxpow.md)) |
 
 The P2PKH counts assume 34 bytes per payout and leave room for the rest of the
@@ -53,8 +53,8 @@ go to one covenant payout tree output, whose keyless transactions pay each
 of them exactly. It is a share-chain rule, carried in the protocol strings
 as `payout-hybrid-t3072-f500-r1to3-z8-cov1`; the full rule is on
 [Hybrid payouts on Bitcoin Cash](../architecture/bch-hybrid-payouts.md).
-What stock firmware accepts over Stratum V1 and through an SV2 translator is
-not yet measured.
+What other stock firmware accepts over Stratum V1 and through an SV2
+translator, and where the Avalon stops, is not yet measured.
 
 ## Other limits on pool size
 

@@ -161,7 +161,8 @@ own LAN, such as Pickaxe, so their plaintext stays on that LAN.
 **Coinbase size and stock firmware.** Upstream reports that stock Antminer
 firmware accepts only about a dozen outputs, and many tiny addresses could
 push small miners out of a capped coinbase (the "rich list" attack).
-**Open** for firmware, not yet measured on Bitcoin Cash hardware; Stratum
+**Open** for firmware: of Bitcoin Cash hardware only an Avalon Nano 3 is
+measured, which mined on a coinbase of 143 outputs (4,719 bytes); Stratum
 V2 standard channels hash headers only and avoid any firmware limit. The
 rich list attack finds no capped set: the coinbase pays every miner directly
 up to 1,000,000 bytes (3,072 on a share that merge-mines tokens; plan
