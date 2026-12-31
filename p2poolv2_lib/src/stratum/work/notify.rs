@@ -1538,17 +1538,26 @@ mod tests {
         task_handle.await.unwrap();
     }
 
-    /// The published work, as a miner's connection sees it.
-    type PublishedWork = watch::Receiver<Option<Arc<PreparedNotifyParams>>>;
-
-    /// A notifier on a share chain of nothing but its genesis, paying one
-    /// miner.
-    fn start_test_notifier() -> (
-        mpsc::Sender<NotifyCmd>,
-        PublishedWork,
-        tokio::task::JoinHandle<()>,
-    ) {
-        let (template_tx, template_rx) = watch::channel(None);
+    /// A device can lose a second to every new job. New transactions alone
+    /// wait for the interval or for the job on the next share, whichever is
+    /// first. A new block never waits.
+    #[tokio::test(start_paused = true)]
+    async fn new_transactions_wait_for_the_interval_or_the_next_share() {
+        /// The parent and the value of the next work within `wait`, `None`
+        /// when none came.
+        async fn next_work(
+            template_rx: &mut watch::Receiver<Option<Arc<PreparedNotifyParams>>>,
+            wait: std::time::Duration,
+        ) -> Option<(String, u64)> {
+            tokio::time::timeout(wait, template_rx.changed())
+                .await
+                .ok()?
+                .unwrap();
+            let prepared = template_rx.borrow_and_update().clone().unwrap();
+            let template = prepared.template();
+            Some((template.previousblockhash.clone(), template.coinbasevalue))
+        }
+        let (template_tx, mut template_rx) = watch::channel(None);
         let (notify_tx, notify_rx) = mpsc::channel(10);
         let mut chain_store_handle = ChainStoreHandle::default();
         let genesis = genesis_for_tests();
@@ -1606,108 +1615,46 @@ mod tests {
             )
             .await;
         });
-        (notify_tx, template_rx, task_handle)
-    }
-
-    fn regtest_template() -> BlockTemplate {
-        serde_json::from_str(include_str!(
+        let second = std::time::Duration::from_secs(1);
+        let mut template: BlockTemplate = serde_json::from_str(include_str!(
             "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
         ))
-        .unwrap()
-    }
+        .unwrap();
+        let send = |template: &BlockTemplate| NotifyCmd::SendToAll {
+            template: Arc::new(template.clone()),
+        };
+        notify_tx.send(send(&template)).await.unwrap();
+        assert!(next_work(&mut template_rx, second).await.is_some());
 
-    async fn send_template(notify_tx: &mpsc::Sender<NotifyCmd>, template: &BlockTemplate) {
-        notify_tx
-            .send(NotifyCmd::SendToAll {
-                template: Arc::new(template.clone()),
-            })
-            .await
-            .unwrap();
-    }
-
-    /// The parent and the value of the next work within `wait`, `None` when
-    /// none came.
-    async fn next_work(
-        template_rx: &mut PublishedWork,
-        wait: std::time::Duration,
-    ) -> Option<(String, u64)> {
-        tokio::time::timeout(wait, template_rx.changed())
-            .await
-            .ok()?
-            .unwrap();
-        let prepared = template_rx.borrow_and_update().clone().unwrap();
-        let template = prepared.template();
-        Some((template.previousblockhash.clone(), template.coinbasevalue))
-    }
-
-    /// A device can lose a second to every new job, so new transactions
-    /// alone wait for the interval.
-    #[tokio::test(start_paused = true)]
-    async fn new_transactions_alone_go_out_after_the_interval() {
-        let (notify_tx, mut template_rx, _notifier) = start_test_notifier();
-        let mut template = regtest_template();
-        send_template(&notify_tx, &template).await;
-        assert!(
-            next_work(&mut template_rx, REFRESH_INTERVAL)
-                .await
-                .is_some()
-        );
-        let second = std::time::Duration::from_secs(1);
-
+        // New transactions go out when the interval is over, not before.
         template.coinbasevalue += 1;
-        send_template(&notify_tx, &template).await;
-
-        assert_eq!(
-            next_work(&mut template_rx, REFRESH_INTERVAL - second).await,
-            None
-        );
+        notify_tx.send(send(&template)).await.unwrap();
+        let early = next_work(&mut template_rx, REFRESH_INTERVAL - second).await;
+        assert_eq!(early, None);
         let (_, value) = next_work(&mut template_rx, second * 2).await.unwrap();
         assert_eq!(value, template.coinbasevalue);
-    }
 
-    /// The next share's job carries the transactions that waited, and none
-    /// follows for them.
-    #[tokio::test(start_paused = true)]
-    async fn the_job_on_a_new_share_takes_the_waiting_transactions_along() {
-        let (notify_tx, mut template_rx, _notifier) = start_test_notifier();
-        let mut template = regtest_template();
-        send_template(&notify_tx, &template).await;
-        assert!(
-            next_work(&mut template_rx, REFRESH_INTERVAL)
-                .await
-                .is_some()
-        );
+        // The job on a new share takes them along, and none follows for them.
         template.coinbasevalue += 1;
-        send_template(&notify_tx, &template).await;
-
+        notify_tx.send(send(&template)).await.unwrap();
         notify_tx.send(NotifyCmd::NewNotify).await.unwrap();
-
-        let (_, value) = next_work(&mut template_rx, REFRESH_INTERVAL / 2)
-            .await
-            .unwrap();
+        let (_, value) = next_work(&mut template_rx, second).await.unwrap();
         assert_eq!(value, template.coinbasevalue);
-        assert_eq!(
-            next_work(&mut template_rx, REFRESH_INTERVAL * 3).await,
-            None
-        );
-    }
+        let later = next_work(&mut template_rx, REFRESH_INTERVAL * 3).await;
+        assert_eq!(later, None);
 
-    #[tokio::test(start_paused = true)]
-    async fn a_new_block_goes_out_at_once() {
-        let (notify_tx, mut template_rx, _notifier) = start_test_notifier();
-        let mut template = regtest_template();
-        send_template(&notify_tx, &template).await;
-        assert!(
-            next_work(&mut template_rx, REFRESH_INTERVAL)
-                .await
-                .is_some()
-        );
-
+        // Once the interval is over they need not wait, and a new block right
+        // after them does not either.
+        template.coinbasevalue += 1;
+        notify_tx.send(send(&template)).await.unwrap();
+        assert!(next_work(&mut template_rx, second).await.is_some());
         template.previousblockhash = "11".repeat(32);
-        send_template(&notify_tx, &template).await;
+        notify_tx.send(send(&template)).await.unwrap();
+        let (parent, _) = next_work(&mut template_rx, second).await.unwrap();
+        assert_eq!(parent, template.previousblockhash);
 
-        let next = next_work(&mut template_rx, std::time::Duration::from_secs(1)).await;
-        assert_eq!(next.unwrap().0, template.previousblockhash);
+        drop(notify_tx);
+        task_handle.await.unwrap();
     }
 
     /// The poller's withdrawal, once the node has given no template for a
@@ -1716,7 +1663,64 @@ mod tests {
     /// clean jobs.
     #[tokio::test]
     async fn test_start_notify_withdraws_work_until_the_node_gives_a_template() {
-        let (notify_tx, mut template_rx, task_handle) = start_test_notifier();
+        let (template_tx, mut template_rx) = watch::channel(None);
+        let (notify_tx, notify_rx) = mpsc::channel(10);
+        let mut chain_store_handle = ChainStoreHandle::default();
+        let genesis = genesis_for_tests();
+        let genesis_hash = genesis.block_hash();
+        let genesis_header = genesis.header.clone();
+        chain_store_handle
+            .expect_get_mining_base_and_uncles()
+            .returning(move || Ok((genesis_hash, vec![])));
+        chain_store_handle.expect_get_asert_parent().returning(|_| {
+            let header = genesis_for_tests().header;
+            Ok(AsertParent::from_header(&header, 0, header.time))
+        });
+        chain_store_handle
+            .expect_get_share_header()
+            .returning(|_| Ok(genesis_for_tests().header));
+        chain_store_handle
+            .expect_chain_difficulty_for_prev()
+            .returning(|_| None);
+        chain_store_handle
+            .expect_get_confirmed_headers_in_range()
+            .returning(|_, _| Ok(vec![]));
+        let pool_difficulty =
+            pool_difficulty::PoolDifficulty::new(genesis_header.bits, genesis_header.time, 0);
+        let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+        config.chain = crate::config::Chain::BitcoinCash;
+        config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+        let address = PayoutAddress::from(Address::p2pkh(
+            bitcoin::PubkeyHash::from_byte_array([0x22; 20]),
+            Network::Regtest,
+        ));
+        let mut payout = MockPayoutDistribution::default();
+        payout.expect_pplns_weights().returning(|| None);
+        payout.expect_pays_paying_share_alone().returning(|| false);
+        payout
+            .expect_get_output_distribution()
+            .returning(move |_, _, _, amount, _| {
+                Ok(CoinbasePayouts::direct(vec![OutputPair {
+                    address: address.clone(),
+                    amount,
+                }]))
+            });
+        let task_handle = tokio::spawn(async move {
+            start_notify(
+                notify_rx,
+                template_tx,
+                chain_store_handle,
+                &config,
+                NodeCoinbaseTag::new("", "", test_share_chain_id()),
+                Box::new(payout),
+                pool_difficulty,
+                PoolTransactionCache::new(),
+                None,
+                None,
+                start_tracker_actor(),
+            )
+            .await;
+        });
         let template: BlockTemplate = serde_json::from_str(include_str!(
             "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
         ))

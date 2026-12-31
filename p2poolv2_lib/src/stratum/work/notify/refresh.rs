@@ -9,6 +9,10 @@
 //! every ten seconds or so, and each carries the newest template, so a job
 //! that brings nothing else than transactions costs such a device more than
 //! the fees in it are worth. [`Refresh`] lets it wait.
+//!
+//! What came to the share chain since the last job, a late uncle or a weak
+//! share, waits with it: every job takes the newest, and the next share brings
+//! one. Both have more time than that, an uncle 3 shares and a weak share 48.
 
 use std::future::pending;
 use tokio::time::{Duration, Instant, sleep_until};
