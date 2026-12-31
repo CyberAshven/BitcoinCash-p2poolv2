@@ -11,6 +11,7 @@ use crate::accounting::payout::payout_levels::{
 };
 use crate::address::Address as P2PoolAddress;
 use crate::shares::bch_coinbase::BchCoinbase;
+use crate::shares::coinbase_limit::{CoinbaseLimit, payout_level_byte, read_payout_level_byte};
 use crate::shares::coinbase_proof::{
     CoinbaseProof, MAX_COINBASE_MERKLE_BRANCH_LENGTH, maximum_merkle_branch_length,
 };
@@ -174,6 +175,14 @@ pub struct ShareHeader {
     /// [`MIN_PAYOUT_LEVEL`] or above [`MAX_PAYOUT_LEVEL`] does not decode.
     #[serde(default)]
     pub payout_level: u8,
+    /// How long this share's Bitcoin Cash coinbase may be, for a miner that
+    /// cannot read a longer one ([`CoinbaseLimit`]). Encoded and committed in
+    /// the five bits above the payout level, for Bitcoin Cash share owners
+    /// only. [`CoinbaseLimit::NONE`], the normal case, leaves that byte the
+    /// level alone. A header older than share version 3 that sets a limit does
+    /// not decode.
+    #[serde(default, skip_serializing_if = "CoinbaseLimit::is_none")]
+    pub coinbase_limit: CoinbaseLimit,
     /// This share's weak ratio `R` in units of 1/1024, one step from its
     /// parent's (`shares::weak::next_weak_ratio`): weak shares mined on this
     /// share meet its weak target, its minimum times `R`
@@ -322,6 +331,7 @@ impl ShareHeader {
             wanted_bits: commitment.wanted_bits,
             band_cap: commitment.band_cap,
             payout_level: commitment.payout_level,
+            coinbase_limit: commitment.coinbase_limit,
             weak_ratio: commitment.weak_ratio,
             weak_count: commitment.weak_count,
             weak_asking: commitment.weak_asking,
@@ -425,7 +435,7 @@ impl ShareHeader {
             len += self.wanted_bits.consensus_encode(w)?;
             len += self.band_cap.consensus_encode(w)?;
             len += self.asert_bits.consensus_encode(w)?;
-            len += self.payout_level.consensus_encode(w)?;
+            len += payout_level_byte(self.payout_level, self.coinbase_limit).consensus_encode(w)?;
             len += self.weak_ratio.consensus_encode(w)?;
             len += self.weak_count.consensus_encode(w)?;
             len += self.weak_asking.consensus_encode(w)?;
@@ -488,14 +498,15 @@ impl ShareHeader {
         } else {
             share_owner::consensus_decode_from_tag(owner_tag, r)?
         };
-        let (share_version, wanted_bits, band_cap, asert_bits, payout_level) =
+        let (share_version, wanted_bits, band_cap, asert_bits, (payout_level, coinbase_limit)) =
             if matches!(miner_address, ShareOwner::CashP2pkh(_)) {
+                let share_version = ShareVersion::consensus_decode(r)?;
                 (
-                    ShareVersion::consensus_decode(r)?,
+                    share_version,
                     CompactTarget::consensus_decode(r)?,
                     u32::consensus_decode(r)?,
                     CompactTarget::consensus_decode(r)?,
-                    decode_payout_level(r)?,
+                    decode_payout_level(r, share_version)?,
                 )
             } else {
                 (
@@ -503,7 +514,7 @@ impl ShareHeader {
                     CompactTarget::default(),
                     0,
                     CompactTarget::default(),
-                    0,
+                    (0, CoinbaseLimit::NONE),
                 )
             };
         let (weak_ratio, weak_count, weak_asking, weak_root) =
@@ -607,6 +618,7 @@ impl ShareHeader {
             wanted_bits,
             band_cap,
             payout_level,
+            coinbase_limit,
             weak_ratio,
             weak_count,
             weak_asking,
@@ -615,14 +627,16 @@ impl ShareHeader {
     }
 }
 
-/// Decode a Bitcoin Cash header's payout level, refusing one below
-/// [`MIN_PAYOUT_LEVEL`] or above [`MAX_PAYOUT_LEVEL`]: a share-chain rule,
-/// so header sync, block receipt, the store and a job token all refuse such
-/// a header the same way.
+/// Decode a Bitcoin Cash header's payout level and coinbase limit, which
+/// share one byte ([`read_payout_level_byte`]). A level below
+/// [`MIN_PAYOUT_LEVEL`] or above [`MAX_PAYOUT_LEVEL`], and a limit before
+/// share version 3, are refused: share-chain rules, so header sync, block
+/// receipt, the store and a job token all refuse such a header the same way.
 pub(crate) fn decode_payout_level<R: bitcoin::io::Read + ?Sized>(
     reader: &mut R,
-) -> Result<u8, bitcoin::consensus::encode::Error> {
-    checked_payout_level(u8::consensus_decode(reader)?)
+    share_version: ShareVersion,
+) -> Result<(u8, CoinbaseLimit), bitcoin::consensus::encode::Error> {
+    read_payout_level_byte(u8::consensus_decode(reader)?, share_version.version)
 }
 
 /// A Bitcoin Cash payout level, or why `level` is not one. A weak share's
@@ -874,6 +888,7 @@ impl ShareBlock {
             wanted_bits: CompactTarget::default(),
             band_cap: 0,
             payout_level: 0,
+            coinbase_limit: CoinbaseLimit::NONE,
             weak_ratio: 0,
             weak_count: 0,
             weak_asking: 0,
@@ -1105,6 +1120,7 @@ mod tests {
         COINBASE_MATURITY, PPLNS_WINDOW_SHARES,
     };
     use crate::shares::share_commitment::ShareCommitment;
+    use crate::shares::share_version::{BCH_SHARE_VERSION_2, BCH_SHARE_VERSION_3};
     use crate::shares::transactions::coinbase::compute_witness_root;
     use crate::stratum::work::coinbase::{
         build_bitcoin_coinbase_transaction, parse_bitcoin_coinbase_fields,
@@ -1206,7 +1222,7 @@ mod tests {
         assert_eq!(share.header.share_version, ShareVersion::CURRENT);
 
         let mut voting = share.header.clone();
-        voting.share_version.desired_version = 3;
+        voting.share_version.desired_version += 1;
         let decoded: ShareHeader = deserialize(&serialize(&voting)).unwrap();
         assert_eq!(decoded, voting);
         assert_ne!(voting.block_hash(), share.header.block_hash());
@@ -1219,7 +1235,7 @@ mod tests {
 
         let bitcoin = TestShareBlockBuilder::new().build().header;
         let mut bitcoin_voting = bitcoin.clone();
-        bitcoin_voting.share_version.desired_version = 3;
+        bitcoin_voting.share_version.desired_version += 1;
         assert_eq!(serialize(&bitcoin_voting), serialize(&bitcoin));
         let decoded: ShareHeader = deserialize(&serialize(&bitcoin_voting)).unwrap();
         assert_eq!(decoded.share_version, ShareVersion::CURRENT);
@@ -1505,6 +1521,100 @@ mod tests {
 
         assert_ne!(lower.block_hash(), share.header.block_hash());
         assert!(CoinbaseProof::verify(&lower, &share.template_merkle_branches).is_err());
+    }
+
+    /// A Bitcoin Cash share of `version` at payout level 6 with `limit` on
+    /// its coinbase.
+    fn share_with_coinbase_limit(version: u32, limit: CoinbaseLimit) -> ShareBlock {
+        TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .share_version(ShareVersion {
+                version,
+                desired_version: BCH_SHARE_VERSION_3,
+            })
+            .payout_level(6)
+            .coinbase_limit(limit)
+            .build()
+    }
+
+    /// A header of share version 3 round-trips its coinbase limit in the
+    /// byte its payout level takes, and its coinbase proof holds: the
+    /// commitment carries it.
+    #[test]
+    fn a_header_of_version_three_round_trips_its_coinbase_limit() {
+        let limit = CoinbaseLimit::at_most(6_000).unwrap();
+        let share = share_with_coinbase_limit(BCH_SHARE_VERSION_3, limit);
+        let unlimited = share_with_coinbase_limit(BCH_SHARE_VERSION_3, CoinbaseLimit::NONE);
+
+        let decoded: ShareHeader = deserialize(&serialize(&share.header)).unwrap();
+
+        assert_eq!(decoded, share.header);
+        assert_eq!(decoded.coinbase_limit, limit);
+        assert_eq!(decoded.payout_level, 6);
+        assert_eq!(
+            serialize(&share.header).len(),
+            serialize(&unlimited.header).len()
+        );
+        CoinbaseProof::verify(&share.header, &share.template_merkle_branches).unwrap();
+    }
+
+    /// The proof of work fixes the coinbase limit: without it, or with
+    /// another, the header is another share and fails the coinbase proof.
+    #[test]
+    fn a_header_binds_its_coinbase_limit() {
+        let share =
+            share_with_coinbase_limit(BCH_SHARE_VERSION_3, CoinbaseLimit::at_most(6_000).unwrap());
+        let mut without = share.header.clone();
+        without.coinbase_limit = CoinbaseLimit::NONE;
+
+        assert_ne!(without.block_hash(), share.header.block_hash());
+        assert!(CoinbaseProof::verify(&without, &share.template_merkle_branches).is_err());
+    }
+
+    /// Before share version 3 no share may limit its coinbase: such a header
+    /// does not decode, as before version 3 existed.
+    #[test]
+    fn a_header_of_version_two_with_a_coinbase_limit_does_not_decode() {
+        let share =
+            share_with_coinbase_limit(BCH_SHARE_VERSION_2, CoinbaseLimit::at_most(6_000).unwrap());
+
+        let error = deserialize::<ShareHeader>(&serialize(&share.header)).unwrap_err();
+
+        assert!(
+            error.to_string().contains("payout level above 7"),
+            "{error}"
+        );
+    }
+
+    /// Without a limit a header of version 3 differs from one of version 2
+    /// in its share version alone, so a node that does not know version 3
+    /// reads it and tells its operator to upgrade.
+    #[test]
+    fn a_header_without_a_coinbase_limit_encodes_as_one_of_version_two() {
+        let mut header = share_with_coinbase_limit(BCH_SHARE_VERSION_2, CoinbaseLimit::NONE).header;
+        let version_two = serialize(&header);
+        header.share_version.version = BCH_SHARE_VERSION_3;
+        let version_three = serialize(&header);
+
+        let differing = version_two
+            .iter()
+            .zip(&version_three)
+            .filter(|(two, three)| two != three)
+            .count();
+        assert_eq!(version_two.len(), version_three.len());
+        assert_eq!(differing, 1);
+    }
+
+    /// A stored or displayed header without a limit names none, as before
+    /// the field existed, and reads back as having none.
+    #[test]
+    fn a_header_without_a_coinbase_limit_names_none_in_json() {
+        let header = share_with_coinbase_limit(BCH_SHARE_VERSION_3, CoinbaseLimit::NONE).header;
+
+        let json = serde_json::to_value(&header).unwrap();
+
+        assert!(json.get("coinbase_limit").is_none(), "{json}");
+        assert_eq!(serde_json::from_value::<ShareHeader>(json).unwrap(), header);
     }
 
     /// A Bitcoin Cash header claiming a payout level above 7 does not
@@ -1836,6 +1946,7 @@ mod tests {
             wanted_bits: CompactTarget::default(),
             band_cap: 0,
             payout_level: 0,
+            coinbase_limit: CoinbaseLimit::NONE,
             weak_ratio: 0,
             weak_count: 0,
             weak_asking: 0,

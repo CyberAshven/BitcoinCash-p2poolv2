@@ -166,3 +166,39 @@ async fn a_username_option_names_the_share_owner() {
     assert_eq!(session.share_owner, Some(ShareOwner::CashP2pkh([0x33; 20])));
     assert_eq!(session.donation, Some(0));
 }
+
+/// The limit a device names at login is kept for its jobs.
+#[tokio::test]
+async fn a_username_option_limits_the_coinbase() {
+    let (session, error) = authorize(
+        format!("{}.rig1,max-coinbase=6144", payout()),
+        Some("x"),
+        PoolMode::P2poolv2,
+    )
+    .await;
+
+    assert_eq!(error, None);
+    assert_eq!(session.coinbase_limit.bytes(), Some(6_000));
+}
+
+#[tokio::test]
+async fn a_login_without_the_option_sets_no_coinbase_limit() {
+    let (session, error) =
+        authorize(format!("{}.rig1", payout()), Some("x"), PoolMode::P2poolv2).await;
+
+    assert_eq!(error, None);
+    assert!(session.coinbase_limit.is_none());
+}
+
+#[tokio::test]
+async fn a_coinbase_limit_below_the_smallest_refuses_the_login() {
+    let (session, error) = authorize(
+        format!("{}.rig1,max-coinbase=499", payout()),
+        Some("x"),
+        PoolMode::P2poolv2,
+    )
+    .await;
+
+    assert!(error.unwrap().contains("at least 500"));
+    assert!(session.coinbase_limit.is_none());
+}

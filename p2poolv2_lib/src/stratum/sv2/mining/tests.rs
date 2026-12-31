@@ -11,8 +11,10 @@ use crate::shares::band::BAND_CAP_UNIT;
 use crate::shares::bch_asert::{BCH_POW_LIMIT_BITS, BchAsert};
 use crate::shares::bch_headers::MinDifficultyMark;
 use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
+use crate::shares::coinbase_limit::CoinbaseLimit;
 use crate::shares::coinbase_proof::CoinbaseProof;
 use crate::shares::merge_mining::MergeMiningCommitment;
+use crate::shares::share_version::BCH_SHARE_VERSION_3;
 use crate::shares::validation::{DefaultShareValidator, WeakPayoutCache};
 use crate::shares::weak_pool::WeakPool;
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
@@ -3681,6 +3683,94 @@ async fn a_bad_identity_donation_refuses_the_channel() {
         assert_eq!(
             error.error_code.as_utf8_or_hex(),
             "invalid-donation",
+            "{options}"
+        );
+        assert!(channels.channels.is_empty());
+    }
+}
+
+/// The newest job of channel 1: the limit its share sets on its coinbase, and
+/// the bytes of the coinbase its miner hashes.
+fn newest_job_coinbase(channels: &MiningChannels) -> (CoinbaseLimit, usize) {
+    let job = channels.channels[&1].jobs.values().next_back().unwrap();
+    let details = channels.ctx.tracker_handle.get_job(job.held.id()).unwrap();
+    let coinbase = crate::stratum::work::difficulty::validate::build_coinbase_from_components(
+        &details.coinbase1,
+        "00000000",
+        "0000000000000000",
+        &details.coinbase2,
+    )
+    .unwrap();
+    (
+        details.share_commitment.unwrap().coinbase_limit,
+        coinbase.total_size(),
+    )
+}
+
+/// The identity's `max-coinbase=` holds on the channel's first job and on
+/// every template after, once the payout list is longer than that.
+#[tokio::test]
+async fn an_identity_coinbase_limit_is_kept_on_every_job() {
+    let node = crate::test_utils::test_bch_prepared_at_version(400, BCH_SHARE_VERSION_3);
+    assert!(node.coinbase_size() > 6_144);
+    let (mut channels, frames, _dirs) =
+        open_with_donation(",max-coinbase=6144", Some(Arc::clone(&node))).await;
+
+    assert_eq!(
+        frame_type(&frames[0]),
+        MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS
+    );
+    let (limit, size) = newest_job_coinbase(&channels);
+    assert_eq!(limit.bytes(), Some(6_000));
+    assert!(size <= 6_000, "{size}");
+    channels.on_template(&node).await;
+    let (limit, size) = newest_job_coinbase(&channels);
+    assert_eq!(limit.bytes(), Some(6_000));
+    assert!(size <= 6_000, "{size}");
+}
+
+#[tokio::test]
+async fn an_identity_without_a_coinbase_limit_mines_the_whole_coinbase() {
+    let node = crate::test_utils::test_bch_prepared_at_version(400, BCH_SHARE_VERSION_3);
+    let (channels, _frames, _dirs) = open_with_donation("", Some(Arc::clone(&node))).await;
+
+    let (limit, size) = newest_job_coinbase(&channels);
+
+    assert!(limit.is_none());
+    assert_eq!(size, node.coinbase_size());
+}
+
+/// An extended job carries at most 65,535 bytes on each side of the
+/// extranonce, about 1,900 payees; a channel with a coinbase limit mines past
+/// that.
+#[tokio::test]
+async fn a_coinbase_limit_opens_an_extended_channel_past_its_longest_job() {
+    let node = crate::test_utils::test_bch_prepared_at_version(2_500, BCH_SHARE_VERSION_3);
+    let (without, _frames, _dirs) = open_with_donation("", Some(Arc::clone(&node))).await;
+    assert!(without.channels.is_empty());
+
+    let (mut channels, _frames, _dirs) =
+        open_with_donation(",max-coinbase=64000", Some(Arc::clone(&node))).await;
+
+    assert_eq!(newest_job_coinbase(&channels).0.bytes(), Some(64_000));
+    channels.on_template(&node).await;
+    assert!(channels.channels.contains_key(&1), "the channel stays open");
+}
+
+#[tokio::test]
+async fn a_bad_identity_coinbase_limit_refuses_the_channel() {
+    for options in [
+        ",max-coinbase=499",
+        ",max-coinbase=",
+        ",max-coinbase=6kB",
+        ",max-coinbase=500,max-coinbase=750",
+    ] {
+        let (channels, frames, _dirs) = open_with_donation(options, None).await;
+        let mut response_payload = payload(&frames[0]);
+        let error = OpenMiningChannelError::from_bytes(&mut response_payload).unwrap();
+        assert_eq!(
+            error.error_code.as_utf8_or_hex(),
+            "invalid-max-coinbase",
             "{options}"
         );
         assert!(channels.channels.is_empty());

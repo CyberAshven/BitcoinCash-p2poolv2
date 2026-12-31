@@ -275,7 +275,7 @@ computer reaches directly.
 How miners connect, with or without a node of their own, is in
 [connecting-a-miner.md](connecting-a-miner.md), with your P2Pool node as the
 instance they mine at. The Stratum V2 identity and every option (`p2p=`,
-`donation=`, `min-payout=`, `fee-tolerance=`) are in
+`donation=`, `min-payout=`, `fee-tolerance=`, `max-coinbase=`) are in
 [miner-options.md](miner-options.md).
 
 Stratum V2: `<node>:<sv2_port>`, user identity `<payout CashAddr>.<worker>`

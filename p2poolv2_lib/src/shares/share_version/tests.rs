@@ -28,7 +28,7 @@ fn share_version_encodes_in_eight_bytes_and_defaults_to_this_build() {
         ShareVersion::CURRENT,
         ShareVersion {
             version: 1,
-            desired_version: 2
+            desired_version: 3
         }
     );
     let share_version = ShareVersion {
@@ -179,20 +179,42 @@ fn a_node_switches_at_ninety_five_percent_of_the_span() {
         .unwrap(),
         ShareVersion {
             version: 2,
-            desired_version: 2
+            desired_version: 3
         }
     );
 }
 
-/// This build implements no version past 2: a share on a version 2 parent
+/// A desire for version 3 is one for version 2 as well, so a chain at
+/// version 1 whose miners all desire 3 switches twice, one version a share.
+#[test]
+fn a_chain_passes_through_every_version_on_its_way_to_the_newest() {
+    let all_desire_three = || Ok::<_, Infallible>(tally(3, 100, 100));
+    let versions = [1, 2].map(|parent_version| {
+        next_share_version(parent_version, SHARE_VERSION_VOTE_DEPTH, all_desire_three)
+            .unwrap()
+            .version
+    });
+    assert_eq!(versions, [2, 3]);
+}
+
+/// Work that desires version 2 only does not move a chain past it.
+#[test]
+fn a_chain_at_version_two_stays_while_its_miners_desire_no_more() {
+    let next = next_share_version(2, SHARE_VERSION_VOTE_DEPTH, || {
+        Ok::<_, Infallible>(tally(2, 100, 100))
+    });
+    assert_eq!(next.unwrap().version, 2);
+}
+
+/// This build implements no version past 3: a share on a version 3 parent
 /// follows it, and no votes are counted.
 #[test]
 fn a_node_at_its_newest_version_stays_there_uncounted() {
     assert_eq!(
         next_share_version(MAX_SUPPORTED_SHARE_VERSION, 1_000_000, never).unwrap(),
         ShareVersion {
-            version: 2,
-            desired_version: 2
+            version: 3,
+            desired_version: 3
         }
     );
 }

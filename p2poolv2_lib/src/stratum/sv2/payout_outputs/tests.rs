@@ -1,11 +1,15 @@
 use super::*;
+use crate::shares::bch_htlc::P2SH32_SCRIPT_LENGTH;
+use crate::shares::coinbase_limit::CoinbaseLimit;
+use crate::shares::share_version::BCH_SHARE_VERSION_3;
 use crate::stratum::sv2::custom_job::validate_custom_job;
 use crate::stratum::sv2::preparation::prepare_coinbase;
 use crate::stratum::sv2::session::DeclaredJob;
+use crate::stratum::work::coinbase::EXTRANONCE_SEPARATOR;
 use crate::stratum::work::coinbase_tag::{MAX_COINBASE_TAG_BYTES, MAX_SCRIPT_HEAD_BYTES};
 use crate::test_utils::{
     TEST_DECLARED_COINBASE_TAG, test_bch_custom_job_with_aux, test_bch_prepared,
-    test_bch_prepared_with_cuts, test_bch_prepared_with_payee_count,
+    test_bch_prepared_at_version, test_bch_prepared_with_cuts, test_bch_prepared_with_payee_count,
     test_custom_job_from_payout_outputs, test_declared_script_head, test_declared_script_prefix,
     test_payout_outputs_request, test_share_chain_id,
 };
@@ -451,6 +455,90 @@ fn a_custom_job_built_from_the_reply_alone_is_valid() {
         )
         .is_ok()
     );
+}
+
+/// The outputs a miner with `max-coinbase=6000` requests while the window pays
+/// `payees` miners, declared as a job the node checks: how many payees it pays
+/// directly, whether it carries the payout tree, and its coinbase's bytes.
+fn declared_within_six_thousand_bytes(payees: u32) -> (usize, bool, usize) {
+    let payout = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    ));
+    let owner = ShareOwner::CashP2pkh([0x22; 20]);
+    let prepared = test_bch_prepared_at_version(payees, BCH_SHARE_VERSION_3)
+        .for_declaration(None, Some(&payout), CoinbaseLimit::at_most(6_000).unwrap())
+        .unwrap()
+        .unwrap();
+    let template = prepared.template();
+    let token = prepared
+        .mining_job_token([0x11; 32], template.curtime)
+        .unwrap();
+    let head = test_declared_script_head(template.height);
+    let mut request_bytes =
+        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &head);
+    let request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
+    let answered = prepare_payout_outputs(
+        &request,
+        &prepared,
+        Some(&PayoutIdentity {
+            payout: payout.clone(),
+            owner,
+        }),
+        Some(prepared.prev_share_blockhash()),
+    );
+    let coinbase_bytes = answered
+        .as_ref()
+        .map(|answered| answered.prefix.len() + EXTRANONCE_SEPARATOR.len() + answered.suffix.len())
+        .unwrap();
+
+    let frame = one(answer_frame(&request, answered, false));
+    let mut payload = frame[6..].to_vec();
+    let success = RequestPayoutOutputsSuccess::from_bytes(&mut payload).unwrap();
+    let mut custom_bytes = test_custom_job_from_payout_outputs(&success, &token, template, &[]);
+    let custom = SetCustomMiningJob::from_bytes(&mut custom_bytes).unwrap();
+    validate_custom_job(
+        &custom,
+        custom.coinbase_tx_outputs.as_bytes(),
+        DeclaredJob {
+            prepared: Arc::clone(&prepared),
+            transactions: None,
+            declaration: None,
+        },
+        payout,
+        owner,
+        DEFAULT_VERSION_MASK,
+        u64::MAX,
+    )
+    .unwrap();
+
+    let outputs: Vec<TxOut> = deserialize(custom.coinbase_tx_outputs.as_bytes()).unwrap();
+    let direct = outputs
+        .iter()
+        .filter(|output| output.script_pubkey.is_p2pkh())
+        .count();
+    let has_tree = outputs
+        .iter()
+        .any(|output| output.script_pubkey.len() == P2SH32_SCRIPT_LENGTH);
+    (direct, has_tree, coinbase_bytes)
+}
+
+/// The last payout list that a coinbase of 6,000 bytes pays directly.
+#[test]
+fn requested_outputs_within_the_tokens_limit_pay_everybody_directly() {
+    let (direct, has_tree, coinbase_bytes) = declared_within_six_thousand_bytes(166);
+
+    assert_eq!((direct, has_tree), (166, false));
+    assert!(coinbase_bytes <= 6_000);
+}
+
+/// One payee more, and the largest two go to the payout tree.
+#[test]
+fn requested_outputs_past_the_tokens_limit_pay_the_rest_through_the_tree() {
+    let (direct, has_tree, coinbase_bytes) = declared_within_six_thousand_bytes(167);
+
+    assert_eq!((direct, has_tree), (165, true));
+    assert!(coinbase_bytes <= 6_000);
 }
 
 /// The share commitment binds the scriptSig prefix, so outputs answered for

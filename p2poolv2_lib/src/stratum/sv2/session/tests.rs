@@ -728,6 +728,84 @@ fn a_token_carries_the_identifiers_donation() {
     );
 }
 
+/// The coinbase limit in bytes that a token allocated for `user_identifier`
+/// carries on a share chain at share version 3.
+fn allocated_coinbase_limit(user_identifier: &str) -> Result<Option<usize>, String> {
+    let cache = PoolTransactionCache::new();
+    cache.set_prepared(crate::test_utils::test_bch_prepared_at_version(
+        2,
+        crate::shares::share_version::BCH_SHARE_VERSION_3,
+    ));
+    let mut connection = Sv2Connection::new(Arc::new(Mutex::new(JobRegistry::new(
+        cache,
+        Some(MergeMiningCommitment::empty()),
+    ))));
+    accept_message(
+        &mut connection,
+        setup(0, Protocol::JobDeclarationProtocol),
+        MESSAGE_TYPE_SETUP_CONNECTION,
+    );
+    negotiate_large_templates(&mut connection);
+    let allocated = connection.on_allocate(1, user_identifier, None)?;
+    let mut payload = response_payload(&allocated[0]);
+    let allocated = AllocateMiningJobTokenSuccess::from_bytes(&mut payload).unwrap();
+    let payout = bitcoin::Address::p2pkh(
+        bitcoin::PubkeyHash::from_byte_array([0x22; 20]),
+        bitcoin::Network::Regtest,
+    );
+    let commitment = crate::shares::share_commitment::ShareCommitment::from_mining_job_token(
+        allocated.mining_job_token.as_bytes(),
+        payout.into(),
+        p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh([0x22; 20]),
+    )
+    .unwrap();
+    Ok(commitment.coinbase_limit.bytes())
+}
+
+#[test]
+fn a_token_carries_the_identifiers_coinbase_limit() {
+    assert_eq!(
+        allocated_coinbase_limit("miner,max-coinbase=6144"),
+        Ok(Some(6_000))
+    );
+}
+
+#[test]
+fn a_token_without_a_coinbase_limit_carries_none() {
+    assert_eq!(allocated_coinbase_limit("miner"), Ok(None));
+}
+
+#[test]
+fn a_token_refuses_a_bad_coinbase_limit() {
+    assert!(
+        allocated_coinbase_limit("miner,max-coinbase=499")
+            .unwrap_err()
+            .contains("at least 500")
+    );
+}
+
+/// A Bitcoin registry builds no Bitcoin Cash share chain, so it cannot keep
+/// a miner's coinbase limit.
+#[test]
+fn a_bitcoin_token_refuses_a_coinbase_limit() {
+    let mut connection = Sv2Connection::new(Arc::new(Mutex::new(JobRegistry::new(
+        PoolTransactionCache::new(),
+        None,
+    ))));
+    accept_message(
+        &mut connection,
+        setup(0, Protocol::JobDeclarationProtocol),
+        MESSAGE_TYPE_SETUP_CONNECTION,
+    );
+
+    assert!(
+        connection
+            .on_allocate(1, "miner,max-coinbase=6144", None)
+            .unwrap_err()
+            .contains("cannot keep")
+    );
+}
+
 /// A Bitcoin registry builds no Bitcoin Cash share chain, so it cannot
 /// honour a miner's donation.
 #[test]
