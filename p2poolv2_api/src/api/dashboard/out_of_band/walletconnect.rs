@@ -21,7 +21,7 @@ use super::connector::{
     status_page_for, token, unix_now, wanted_network_class,
 };
 use super::login::{self, HELP};
-use super::wizard::{self, Errand};
+use super::wizard::{self, Errand, Stop};
 use super::{FORM, PAGE};
 use crate::api::dashboard::DashboardState;
 use crate::api::endpoints::out_of_band::OutOfBand;
@@ -73,6 +73,11 @@ const SIGNING_WAIT: Duration = Duration::from_secs(10 * 60);
 const SESSION_TTL: u64 = 7 * 24 * 60 * 60;
 /// A session delete and its response stay in the relay for a day.
 const SESSION_DELETE_TTL: u64 = 24 * 60 * 60;
+/// How many messages of a wallet may wait to be read, each of at most
+/// 256 KiB.
+const UNREAD_MESSAGES: usize = 16;
+/// The error code of a wallet whose user declined one request.
+const USER_REJECTED: i64 = 5000;
 
 /// The connected WalletConnect session kept between tickets.
 #[derive(Debug, Clone)]
@@ -85,6 +90,12 @@ pub(crate) struct SavedSession {
 }
 
 impl SavedSession {
+    /// Whether `other` is this session. The wallet may have changed its methods
+    /// or its end meanwhile.
+    fn is(&self, other: &Self) -> bool {
+        self.topic == other.topic
+    }
+
     fn is_usable(&self, now: u64) -> bool {
         self.expiry > now + 60
             && self.methods.iter().any(|m| m == "bch_signMessage")
@@ -116,12 +127,20 @@ impl Sessions {
         paired.clone()
     }
 
-    async fn save(&self, session: SavedSession) {
-        *self.paired.lock().await = Some(session);
+    /// Keep `session` for the operator's next ticket. Returns false when it
+    /// can sign none, or another is kept already.
+    async fn keep(&self, session: &SavedSession) -> bool {
+        let mut paired = self.paired.lock().await;
+        if paired.as_ref().is_some_and(|kept| !kept.is(session)) {
+            return false;
+        }
+        *paired = session.is_usable(unix_now()).then(|| session.clone());
+        paired.is_some()
     }
 
-    async fn clear(&self) {
-        *self.paired.lock().await = None;
+    /// Drop `session`, if it is the one kept.
+    async fn forget(&self, session: &SavedSession) {
+        self.paired.lock().await.take_if(|kept| kept.is(session));
     }
 
     #[cfg(test)]
@@ -409,7 +428,7 @@ enum Waiting {
 /// A small JSON-RPC client for the WalletConnect relay.
 struct RelayClient {
     commands: mpsc::UnboundedSender<Command>,
-    incoming: mpsc::UnboundedReceiver<Incoming>,
+    incoming: mpsc::Receiver<Incoming>,
 }
 
 impl RelayClient {
@@ -420,7 +439,7 @@ impl RelayClient {
             .map_err(|error| format!("Could not reach the WalletConnect relay: {error}"))?;
         let (mut write, mut read) = ws.split();
         let (commands_tx, mut commands_rx) = mpsc::unbounded_channel::<Command>();
-        let (incoming_tx, incoming_rx) = mpsc::unbounded_channel::<Incoming>();
+        let (incoming_tx, incoming_rx) = mpsc::channel::<Incoming>(UNREAD_MESSAGES);
         let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
         let (responses_tx, mut responses_rx) = mpsc::unbounded_channel::<String>();
 
@@ -500,7 +519,8 @@ impl RelayClient {
                             if let (Some(topic), Some(message)) =
                                 (data.get("topic").and_then(Value::as_str), data.get("message").and_then(Value::as_str))
                             {
-                                let _ = incoming_tx.send(Incoming {
+                                //* What a wallet sends faster than this node reads it is lost.
+                                let _ = incoming_tx.try_send(Incoming {
                                     topic: topic.to_string(),
                                     message: message.to_string(),
                                 });
@@ -907,6 +927,21 @@ fn next_id() -> u64 {
     (now & 0x1f_ffff_ffff_ffff).max(1)
 }
 
+/// Why a wallet's error answer ends the ticket. The user may decline one
+/// ticket and sign the next, so a no leaves the session as it is. Any other
+/// error would meet the next ticket too.
+fn refusal(answer: &Value) -> Stop {
+    let reason = format!(
+        "The wallet refused the request: {}",
+        rpc_error_message(answer)
+    );
+    if answer["error"]["code"] == USER_REJECTED {
+        Stop::Failed(reason)
+    } else {
+        Stop::unfit(reason)
+    }
+}
+
 /// Send one `wc_sessionRequest` and wait for its response, answering the
 /// wallet's own protocol pings and reacting to session deletion.
 async fn wallet_request(
@@ -915,7 +950,7 @@ async fn wallet_request(
     chain: &str,
     method: &str,
     params: Value,
-) -> Result<Value, String> {
+) -> Result<Value, Stop> {
     let id = next_id();
     let request = json!({
         "id": id,
@@ -940,21 +975,20 @@ async fn wallet_request(
         .publish(&session.topic, sealed, REQUEST_TTL, 1108, true)
         .await?;
 
+    let too_late = || {
+        Stop::unfit(
+            "The wallet did not answer in time. Open the WalletConnect wallet and try again.",
+        )
+    };
     let deadline = tokio::time::Instant::now() + SIGNING_WAIT;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
-            return Err(
-                "The wallet did not answer in time. Open the WalletConnect wallet and try again."
-                    .to_string(),
-            );
+            return Err(too_late());
         }
         let incoming = tokio::time::timeout(remaining, relay.incoming.recv())
             .await
-            .map_err(|_| {
-                "The wallet did not answer in time. Open the WalletConnect wallet and try again."
-                    .to_string()
-            })?
+            .map_err(|_| too_late())?
             .ok_or_else(|| "The WalletConnect relay closed the connection.".to_string())?;
         if incoming.topic != session.topic {
             continue;
@@ -967,10 +1001,7 @@ async fn wallet_request(
         };
         if value.get("id").and_then(Value::as_u64) == Some(id) && value.get("method").is_none() {
             if value.get("error").is_some() {
-                return Err(format!(
-                    "The wallet refused the request: {}",
-                    rpc_error_message(&value)
-                ));
+                return Err(refusal(&value));
             }
             return Ok(value.get("result").cloned().unwrap_or(Value::Null));
         }
@@ -994,7 +1025,9 @@ async fn wallet_request(
                     (SESSION_DELETE_TTL, 1001)
                 };
                 let _ = relay.publish(&session.topic, reply, ttl, tag, false).await;
-                return Err("The wallet disconnected the session. (6000)".to_string());
+                return Err(Stop::Left(
+                    "The wallet disconnected the session. (6000)".to_string(),
+                ));
             }
             "wc_sessionPing" => {
                 let reply = seal(
@@ -1064,40 +1097,37 @@ async fn wallet_request(
 fn read_addresses(
     answer: &Value,
     network: BitcoinCashNetwork,
-) -> Result<Vec<(String, KeyHash)>, String> {
+) -> Result<Vec<(String, KeyHash)>, Stop> {
     let shared = answer
         .as_array()
-        .ok_or_else(|| "The wallet sent no addresses.".to_string())?;
+        .ok_or_else(|| Stop::unfit("The wallet sent no addresses."))?;
     let expected_network = wanted_network_class(network);
     let mut addresses = Vec::with_capacity(shared.len());
     for address in shared.iter().filter_map(Value::as_str) {
-        let payout = PayoutAddress::from_cashaddr(address.trim())
-            .map_err(|_| format!("The wallet sent an address this node cannot read: {address}"))?;
+        let payout = PayoutAddress::from_cashaddr(address.trim()).map_err(|_| {
+            Stop::unfit(format!(
+                "The wallet sent an address this node cannot read: {address}"
+            ))
+        })?;
         if payout.network() != expected_network {
-            return Err(
-                "The wallet is on another network. Switch it to the node's network and try again."
-                    .to_string(),
-            );
+            return Err(Stop::unfit(
+                "The wallet is on another network. Switch it to the node's network and try again.",
+            ));
         }
         if let Some(key) = p2pkh_hash(payout.as_script().as_bytes()) {
             addresses.push((address.to_string(), *key));
         }
     }
     if addresses.is_empty() {
-        return Err("The wallet shared no P2PKH address that can own shares.".to_string());
+        return Err(Stop::unfit(
+            "The wallet shared no P2PKH address that can own shares.",
+        ));
     }
     Ok(addresses)
 }
 
-/// Whether an error means the saved session should be forgotten so the next
-/// attempt can pair with a wallet that works. Relay transport errors leave it
-/// alone, since the wallet may still have the session.
-fn saved_session_broken(reason: &str) -> bool {
-    !reason.contains("WalletConnect relay") && !reason.contains("out-of-band service has stopped")
-}
-
 /// Run a session and return what its page shows at the end. The session is
-/// saved for the operator's next ticket (`reuse`) while it is of use, and
+/// kept for the operator's next ticket (`reuse`) while it is of use, and
 /// deleted at the wallet otherwise.
 #[allow(clippy::too_many_arguments)]
 async fn run_session_on<P: wizard::Pool>(
@@ -1119,9 +1149,6 @@ async fn run_session_on<P: wizard::Pool>(
             let pairing =
                 pairing.ok_or_else(|| "No WalletConnect pairing was started.".to_string())?;
             let session = establish_session(&mut relay, &pairing, chain, &errand).await?;
-            if reuse {
-                sessions.save(session.clone()).await;
-            }
             (session, true)
         }
     };
@@ -1132,18 +1159,17 @@ async fn run_session_on<P: wizard::Pool>(
     job.lock().await.show(JobStatus::Connecting {
         wallet: session.wallet_name.clone(),
     });
-    let result = run_connected_session(&mut relay, &mut session, chain, errand, notes, job).await;
-    let is_broken = matches!(&result, Err(reason) if saved_session_broken(reason));
-    if reuse && !is_broken {
-        sessions.save(session).await;
-        return result;
+    let ended = run_connected_session(&mut relay, &mut session, chain, errand, notes, job).await;
+    let is_good = matches!(ended, Ok(_) | Err(Stop::Failed(_)));
+    let is_kept = reuse && is_good && sessions.keep(&session).await;
+    if reuse && !is_good {
+        sessions.forget(&session).await;
     }
-    if reuse {
-        sessions.clear().await;
+    if !is_kept && !matches!(ended, Err(Stop::Left(_))) {
+        //* The page shows the end meanwhile.
+        tokio::spawn(async move { delete_session(&relay, &session).await });
     }
-    //* The page shows the result meanwhile.
-    tokio::spawn(async move { delete_session(&relay, &session).await });
-    result
+    ended.map_err(Stop::into_reason)
 }
 
 /// Read the wallet's addresses and do the `errand` with them.
@@ -1154,20 +1180,20 @@ async fn run_connected_session<P: wizard::Pool>(
     errand: Errand,
     notes: &P,
     job: &Arc<Mutex<Job>>,
-) -> Result<JobStatus, String> {
+) -> Result<JobStatus, Stop> {
     let answer = wallet_request(relay, session, chain, "bch_getAddresses", json!({})).await?;
     let addresses = read_addresses(&answer, errand.network())?;
     let keys: Vec<KeyHash> = addresses.iter().map(|(_, key)| *key).collect();
     let (line, finish) = match errand {
         Errand::Ticket { line, finish } => (line, finish),
         Errand::Login(network) => {
-            return login::from_wallet(&keys, &keys, network, notes).await;
+            return Ok(login::from_wallet(&keys, &keys, network, notes).await?);
         }
     };
     let place = notes
         .most_worth(&keys)
         .await?
-        .ok_or_else(|| wizard::NO_SHARE_WORK.to_string())?;
+        .ok_or_else(|| Stop::unfit(wizard::NO_SHARE_WORK))?;
     job.lock().await.show(JobStatus::Signing {
         wallet: session.wallet_name.clone(),
         address: addresses[place].0.clone(),
@@ -1185,18 +1211,20 @@ async fn run_connected_session<P: wizard::Pool>(
     .await?;
     let signature = signature_value
         .as_str()
-        .ok_or_else(|| "The wallet sent no signature.".to_string())?;
-    let recovered = wizard::recovered_key_hash(&line, signature)?;
+        .ok_or_else(|| Stop::unfit("The wallet sent no signature."))?;
+    let recovered = wizard::recovered_key_hash(&line, signature).map_err(Stop::unfit)?;
     if !keys.contains(&recovered) {
-        return Err("The wallet signed with a different address than one it shared.".to_string());
+        return Err(Stop::unfit(
+            "The wallet signed with a different address than one it shared.",
+        ));
     }
     let has_work = recovered == keys[place] || notes.most_worth(&[recovered]).await?.is_some();
     if !has_work {
-        return Err(
-            "The wallet signed with a different address than one with share work.".to_string(),
-        );
+        return Err(Stop::unfit(
+            "The wallet signed with a different address than one with share work.",
+        ));
     }
-    wizard::apply_finish(finish, signature, notes).await
+    Ok(wizard::apply_finish(finish, signature, notes).await?)
 }
 
 /// The status page for a WalletConnect session token.
@@ -1860,6 +1888,7 @@ mod tests {
             .await;
         });
         let sessions = Sessions::default();
+        assert!(sessions.keep(&saved).await);
         let error = run_session_on(
             &job(),
             Some(saved),
@@ -1916,6 +1945,7 @@ mod tests {
             .await;
         });
         let sessions = Sessions::default();
+        assert!(sessions.keep(&saved).await);
         let error = run_session_on(
             &job(),
             Some(saved),
@@ -1932,6 +1962,113 @@ mod tests {
         relay.abort();
         assert!(error.contains("disconnected the session"), "{error}");
         assert!(sessions.saved().await.is_none());
+    }
+
+    /// The user may decline one ticket and sign the next.
+    #[tokio::test]
+    async fn a_declined_request_keeps_the_session() {
+        let ticket = ticket();
+        let pool = FakePool {
+            key: ticket.hash,
+            txid: ticket.txid,
+            submitted: Mutex::new(None),
+        };
+        let session_key = [0x49u8; 32];
+        let topic = hex::encode(sha256::Hash::hash(&session_key).to_byte_array());
+        let saved = saved_session(&topic, session_key);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(test_relay(listener));
+        let wallet = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
+            let request = read_wallet_request(&mut ws, &session_key).await;
+            let declined = json!({
+                "id": request["id"],
+                "jsonrpc": "2.0",
+                "error": {"code": 5000, "message": "User rejected."},
+            });
+            wallet_publish(&mut ws, &topic, &session_key, declined).await;
+            let deletion = wait_for(&mut ws, &session_key, |message| {
+                message["method"] == "wc_sessionDelete"
+            });
+            tokio::time::timeout(Duration::from_millis(500), deletion)
+                .await
+                .is_ok()
+        });
+        let sessions = Sessions::default();
+        let error = run_session_on(
+            &job(),
+            Some(saved),
+            None,
+            errand(&ticket),
+            &pool,
+            &sessions,
+            true,
+            &relay_config(addr),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("User rejected. (5000)"), "{error}");
+        assert!(sessions.saved().await.is_some());
+        let is_deleted = wallet.await.unwrap();
+        relay.abort();
+        assert!(!is_deleted, "the wallet keeps the session too");
+    }
+
+    /// An operator may have two tickets open, each with a wallet of its own.
+    #[tokio::test]
+    async fn a_session_leaves_another_one_that_is_kept_alone() {
+        let [first, second] =
+            [[0x4a; 32], [0x4b; 32]].map(|key| saved_session(&hex::encode(key), key));
+        let sessions = Sessions::default();
+        assert!(sessions.keep(&first).await);
+        assert!(!sessions.keep(&second).await);
+        sessions.forget(&second).await;
+        let kept = sessions.saved().await.expect("the first is kept");
+        assert!(kept.is(&first));
+        sessions.forget(&first).await;
+        assert!(sessions.saved().await.is_none());
+    }
+
+    /// A wallet may send faster than this node answers.
+    #[tokio::test]
+    async fn only_a_few_messages_of_a_wallet_wait_to_be_read() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let message = json!({
+                "id": 1,
+                "jsonrpc": "2.0",
+                "method": "irn_subscription",
+                "params": {"id": "sub", "data": {"topic": "topic", "message": "message"}},
+            });
+            let message = WsMessage::Text(message.to_string().into());
+            let flood = std::iter::repeat_n(message, 10 * UNREAD_MESSAGES).map(Ok);
+            ws.send_all(&mut futures::stream::iter(flood))
+                .await
+                .unwrap();
+            while let Some(Ok(WsMessage::Text(text))) = ws.next().await {
+                let request: Value = serde_json::from_str(&text).unwrap();
+                if request["method"] == "irn_subscribe" {
+                    let answer = json!({"id": request["id"], "jsonrpc": "2.0", "result": "sub"});
+                    ws.send(WsMessage::Text(answer.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        let client = RelayClient::connect(&relay_config(addr).relay())
+            .await
+            .unwrap();
+        client
+            .subscribe("topic")
+            .await
+            .expect("the answer that comes after them is read");
+        relay.abort();
+        assert_eq!(client.incoming.len(), UNREAD_MESSAGES);
     }
 
     /// This node keeps no visitor's session, so the wallet need not either.
@@ -2185,11 +2322,15 @@ mod tests {
             CashAddrType::PayToPublicKeyHash,
             &ticket.hash,
         );
-        let error = read_addresses(&json!([mainnet]), network).unwrap_err();
+        let error = read_addresses(&json!([mainnet]), network)
+            .unwrap_err()
+            .into_reason();
         assert!(error.contains("another network"), "{error}");
 
         let script = encode_cashaddr("bchtest", CashAddrType::PayToScriptHash, &ticket.hash);
-        let error = read_addresses(&json!([script]), network).unwrap_err();
+        let error = read_addresses(&json!([script]), network)
+            .unwrap_err()
+            .into_reason();
         assert!(error.contains("no P2PKH"), "{error}");
 
         let addresses = read_addresses(&json!([script, ticket.address]), network).unwrap();
@@ -2390,14 +2531,17 @@ mod tests {
     async fn expired_or_incomplete_saved_sessions_are_dropped() {
         let key = [0x55u8; 32];
         let topic = hex::encode(sha256::Hash::hash(&key).to_byte_array());
+        let usable = saved_session(&topic, key);
         let sessions = Sessions::default();
-        let mut expired = saved_session(&topic, key);
+        let mut expired = usable.clone();
         expired.expiry = unix_now();
-        sessions.save(expired).await;
+        *sessions.paired.lock().await = Some(expired);
         assert!(sessions.saved().await.is_none());
-        let mut incomplete = saved_session(&topic, key);
+
+        let mut incomplete = usable.clone();
         incomplete.methods = vec!["bch_getAddresses".to_string()];
-        sessions.save(incomplete).await;
+        assert!(sessions.keep(&usable).await);
+        assert!(!sessions.keep(&incomplete).await);
         assert!(sessions.saved().await.is_none());
     }
 
@@ -2441,33 +2585,5 @@ mod tests {
         use ed25519_dalek::Verifier as _;
         key.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
             .unwrap();
-    }
-
-    #[test]
-    fn saved_session_errors_clear_only_for_wallet_failures() {
-        assert!(saved_session_broken(
-            "The wallet did not answer in time. Open the WalletConnect wallet and try again."
-        ));
-        assert!(saved_session_broken(
-            "The wallet refused the request: User rejected (5000)"
-        ));
-        assert!(saved_session_broken(
-            "The wallet disconnected the session. (6000)"
-        ));
-        assert!(saved_session_broken(
-            "The wallet signed with a different address than one with share work."
-        ));
-        assert!(!saved_session_broken(
-            "The WalletConnect relay closed the connection."
-        ));
-        assert!(!saved_session_broken(
-            "Could not reach the WalletConnect relay: offline"
-        ));
-        assert!(!saved_session_broken(
-            "The WalletConnect relay did not answer the publish."
-        ));
-        assert!(!saved_session_broken(
-            "The out-of-band service has stopped."
-        ));
     }
 }

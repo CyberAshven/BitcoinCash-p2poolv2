@@ -453,8 +453,9 @@ node holds no transactions and the service is off.
   `bch_getAddresses` and `bch_signMessage` over a pure-Rust WalletConnect v2
   session, and its relay keeps a request while the wallet is offline. A
   visitor's connection ends after its one signature, in the wallet too. An
-  operator's pairing stays in memory for later tickets, until the node stops
-  or the wallet ends it, does not answer or owns no shares here. A node that
+  operator's pairing stays in memory for later tickets, also when the user
+  declines one of them, until the node stops or the wallet ends it, does not
+  answer or owns no shares here. A node that
   hides its IP address reaches the wallets' relays through Tor
   ([P2P network](../p2p-network.md#onion-peers)). The form for a miner's login
   on the help page connects a wallet the same way, asks for its addresses and

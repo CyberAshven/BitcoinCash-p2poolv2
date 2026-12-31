@@ -12,8 +12,10 @@ use super::*;
 use crate::api::dashboard::out_of_band::connector::JobStatus;
 use crate::api::dashboard::out_of_band::visit::{MAX_VISIT_BYTES, MAX_VISITS, VISIT_WAIT};
 use crate::api::dashboard::out_of_band::{Outcome, PAGE, cashconnect, walletconnect, wizard};
+use crate::api::endpoints::out_of_band::OutOfBand;
 use bitcoin::hashes::Hash;
 use p2poolv2_lib::config::BitcoinCashNetwork;
+use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::out_of_band::bar::Route;
 use p2poolv2_lib::out_of_band::envelope::{Commit, Note};
 use p2poolv2_lib::out_of_band::offer::Offer;
@@ -196,8 +198,13 @@ async fn a_visitor_wallet_connection_waits_for_the_share_count() {
 async fn visitor_wallet_connector_sessions_are_created_and_fail_without_a_relay() {
     let mut proxy = TestSocksProxy::start(None, false).await;
     let node = PublicNode::new(Vec::new()).await;
-    let mut out_of_band = node.state.out_of_band.clone().unwrap();
-    out_of_band.wallet_relay_proxy = Some(proxy.address.clone());
+    let running = node.state.out_of_band.clone().unwrap();
+    let out_of_band = OutOfBand::from(OutOfBandHandles {
+        max_inputs: running.max_inputs,
+        service: running.service,
+        notes: running.notes,
+        wallet_relay_proxy: Some(proxy.address.clone()),
+    });
     let network = BitcoinCashNetwork::Chipnet;
     let asked_for = |relay: &str| SocksRequest {
         address_type: 3,
