@@ -1550,11 +1550,12 @@ genesis re-pin.
   node restarts. An error in that time used to end it, and one started by hand
   stayed down. A refused login still ends it, and so does any error of the
   first question.
-- Asked to stop before its Bitcoin node is ready, a node stops at once. A stop
-  that came while the share store opened was lost: the node waited on for a
-  Bitcoin node that was still syncing, and only killing it helped. While the
-  Bitcoin node left a question open, a stop took up to half a minute and ended
-  with exit code 1.
+- A node that is asked to stop while it starts stops at once. A stop that came
+  while the share store opened was lost: the node waited on for a Bitcoin node
+  that was still syncing, and only killing it helped. While the Bitcoin node
+  left a question open, a stop could take half a minute and end with exit code
+  1, and during the first walk of that node's headers it could take five
+  minutes.
 - A read-only store open (`p2poolv2_cli --db-path`, `verify_chain`) opens
   every column family with its own options. It had reopened them with
   default options, without the merge operators of the height, child, txid
