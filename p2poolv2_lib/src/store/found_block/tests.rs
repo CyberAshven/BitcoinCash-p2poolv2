@@ -1,7 +1,11 @@
 use super::*;
 use crate::accounting::OutputPair;
+use crate::accounting::stats::metrics::work_since_last_block_from_chain;
 use crate::stratum::work::coinbase::build_bitcoin_coinbase_transaction;
-use crate::test_utils::{TestShareBlockBuilder, make_test_address, setup_test_chain_store_handle};
+use crate::test_utils::{
+    TestShareBlockBuilder, build_confirmed_test_chain, make_test_address,
+    setup_test_chain_store_handle,
+};
 use bitcoin::blockdata::constants::genesis_block;
 use bitcoin::hashes::Hash;
 use bitcoin::{Amount, ScriptBuf, script::PushBytesBuf, transaction::Version};
@@ -531,6 +535,38 @@ fn test_effort_snapshot_is_kept_when_the_confirmed_height_is_unreadable() {
             .unwrap(),
         Some(snapshot)
     );
+}
+
+/// A share whose row cannot be read is a fault of the store and not a find
+/// without a share: the height kept at the reset does not stand in for it.
+#[tokio::test]
+async fn test_effort_seed_fails_on_an_undecodable_share_row_of_a_found_block() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let shares = build_confirmed_test_chain(&chain_store_handle, 3).await;
+    let store = chain_store_handle.store_handle().store();
+    let mut block = accepted_block(100);
+    block.share_blockhash = shares[2].block_hash();
+    let snapshot = EffortSnapshot {
+        work: 460.5,
+        network_difficulty: None,
+    };
+    assert!(store.record_accepted_found_block(&block).unwrap());
+    store
+        .set_accepted_found_block_effort(&block.bitcoin_blockhash, snapshot)
+        .unwrap();
+    let block_metadata = store.db.cf_handle(&ColumnFamily::BlockMetadata).unwrap();
+    store
+        .db
+        .put_cf(
+            &block_metadata,
+            encode::serialize(&block.share_blockhash),
+            [0xff],
+        )
+        .unwrap();
+
+    let result = work_since_last_block_from_chain(&chain_store_handle);
+
+    assert!(matches!(result, Err(StoreError::Serialization(_))));
 }
 
 /// An accepted block at `bitcoin_height` whose hash is that height's low

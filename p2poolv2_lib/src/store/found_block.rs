@@ -486,7 +486,7 @@ impl Store {
                 effort_reset_height_key(bitcoin_blockhash),
                 encode::serialize(&height),
             ),
-            // No share chain yet, so there is no height to keep.
+            //* No share chain yet, so there is no height to keep.
             Err(StoreError::NotFound(_)) => {}
             Err(error) => warn!(
                 "Cannot keep the share chain height for found block {bitcoin_blockhash}: {error}"
