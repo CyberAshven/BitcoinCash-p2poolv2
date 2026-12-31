@@ -6,10 +6,12 @@
 //! add a package" in `docs/dependency-upgrades.md`.
 
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
+use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 use toml::{Table, Value};
 
 /// The most packages from outside that `Cargo.lock` may hold. An update brings
@@ -97,8 +99,10 @@ fn code_for(kind: &str, folder: &str) -> String {
 
 #[test]
 fn test_code_uses_every_declared_package() {
-    // The first name of a path: `NAME::` or `use NAME`.
-    let first_name = Regex::new(r"(\w+)\s*::|\buse\s+(\w+)").expect("a pattern");
+    // The first name of a path: `use NAME` or `NAME::`, not the `NAME::` in
+    // `crate::NAME::`.
+    let first_name =
+        Regex::new(r"(?m)\buse\s+(?:::)?(\w+)|(?:^|[^\w:])(?:::)?(\w+)::").expect("a pattern");
     let mut unused = Vec::new();
     for (folder, manifest) in crates() {
         for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
@@ -121,28 +125,32 @@ fn test_code_uses_every_declared_package() {
     );
 }
 
-/// What a crate switches on under `[dependencies]` goes into the program. The
-/// same line under `[dev-dependencies]` counts for its tests alone.
+/// Asks Cargo what goes into the programs when all of them are built, as for a
+/// release. What a crate switches on under `[dev-dependencies]` is for its
+/// tests alone and does not show there.
 #[test]
 fn test_no_program_gets_the_test_helpers() {
-    let mut manifests = crates();
-    let workspace = read_toml("Cargo.toml")["workspace"].clone();
-    manifests.push((
-        "the workspace".into(),
-        workspace.try_into().expect("a table"),
-    ));
-    let mut wrong = Vec::new();
-    for (folder, manifest) in &manifests {
-        for (package, how) in declared(manifest, "dependencies") {
-            let features = how.get("features").and_then(Value::as_array);
-            if features.is_some_and(|features| features.contains(&"test-utils".into())) {
-                wrong.push(format!("{folder}: {package}"));
-            }
-        }
-    }
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let tree = Command::new(cargo)
+        .args(["tree", "--locked", "--workspace", "--edges", "normal,build"])
+        .args(["--prefix", "none", "--format", "{p}\t{f}"])
+        .current_dir(root())
+        .output()
+        .expect("Cargo runs");
+    let complaint = String::from_utf8_lossy(&tree.stderr);
+    assert!(tree.status.success(), "{complaint}");
+    let packages = String::from_utf8(tree.stdout).expect("text");
+    let wrong: BTreeSet<&str> = packages
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(_, features)| features.split(',').any(|feature| feature == "test-utils"))
+        .map(|(package, _)| package)
+        // The programs that measure this prototype are in no release.
+        .filter(|package| !package.starts_with("p2poolv2_photon_payout "))
+        .collect();
     assert!(
         wrong.is_empty(),
-        "`test-utils` belongs under [dev-dependencies]: {wrong:#?}"
+        "the programs get the `test-utils` of {wrong:#?}, which belong under [dev-dependencies]"
     );
 }
 

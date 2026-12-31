@@ -103,8 +103,8 @@ without removal conditions becomes permanent.
   exercises a different engine version than CI ships. Check the store `LOG`
   for `RocksDB version:` and compare against the `librocksdb-sys` version, or
   verify in the container instead.
-- **RocksDB changes its default compression.** Version 11 writes LZ4, earlier
-  ones wrote Snappy, and a store holds both until its old files are rewritten.
+- **RocksDB changes its default compression.** It writes LZ4 since 11.5.0 and
+  wrote Snappy before, and a store holds both until its old files are rewritten.
   The build has these two and no other. Before an upgrade look at
   `ColumnFamilyOptions` for a new default; the store tests open one of each.
 - **`--help` is not a smoke test.** The reqwest 0.13 upgrade left the container

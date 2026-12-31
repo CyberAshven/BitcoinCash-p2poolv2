@@ -2690,7 +2690,6 @@ dependencies = [
  "bitcoindrpc",
  "codec_sv2",
  "common_messages_sv2",
- "config",
  "dashmap",
  "framing_sv2",
  "futures",

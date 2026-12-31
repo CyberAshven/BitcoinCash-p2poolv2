@@ -133,7 +133,7 @@ hex = "0.4.3"
 hmac = "0.13"
 sha2 = "0.11"
 # Only the two compressions a store can hold: RocksDB writes LZ4 by default
-# since version 11 and wrote Snappy before. Its defaults also build Zstandard,
+# since 11.5.0 and wrote Snappy before. Its defaults also build Zstandard,
 # zlib and bzip2, which no store of ours was ever written with.
 rocksdb = { version = "0.25.0", default-features = false, features = ["bindgen-runtime", "multi-threaded-cf", "lz4", "snappy"] }
 async-trait = "0.1.83"

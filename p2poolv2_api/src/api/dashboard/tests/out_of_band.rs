@@ -13,6 +13,7 @@ use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::{Message, Secp256k1, SecretKey};
 use bitcoin::sign_message::{MessageSignature, signed_msg_hash};
 use bitcoin::{NetworkKind, PrivateKey};
+use futures::stream;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::node::SwarmSend;
 use p2poolv2_lib::out_of_band::OutOfBandHandles;
@@ -31,6 +32,7 @@ use p2poolv2_lib::out_of_band::voucher;
 use p2poolv2_lib::shares::bch_trade::TradeKey;
 use p2poolv2_lib::store::found_block::FoundBlock;
 use p2poolv2_lib::store::mined_payload::MinedPayload;
+use std::io;
 use tokio::sync::mpsc;
 
 /// The login of the nodes below.
@@ -119,7 +121,7 @@ pub(super) fn share_key() -> TradeKey {
 
 /// A body that never comes.
 pub(super) fn silence() -> Body {
-    Body::from_stream(futures::stream::pending::<Result<Vec<u8>, std::io::Error>>())
+    Body::from_stream(stream::pending::<Result<Vec<u8>, io::Error>>())
 }
 
 /// The header that carries [`LOGIN`].

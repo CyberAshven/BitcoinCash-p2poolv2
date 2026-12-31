@@ -18,7 +18,10 @@ mod layout;
 mod route;
 mod views;
 
+use leptos::{logging, mount};
+use std::panic;
+
 fn main() {
-    std::panic::set_hook(Box::new(|panic| leptos::logging::error!("{panic}")));
-    leptos::mount::mount_to_body(app::App);
+    panic::set_hook(Box::new(|panic| logging::error!("{panic}")));
+    mount::mount_to_body(app::App);
 }

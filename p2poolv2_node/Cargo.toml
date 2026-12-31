@@ -22,7 +22,6 @@ path = "src/lib.rs"
 tokio = { workspace = true }
 tracing = { workspace = true }
 clap = { workspace = true }
-config = { workspace = true }
 bitcoin = { workspace = true }
 bitcoindrpc = { workspace = true }
 p2poolv2_api = { workspace = true }
