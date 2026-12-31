@@ -809,7 +809,12 @@ async fn node_regtest_out_of_band_a_wallets_signature_gets_a_transaction_mined()
 
     let mined_at = u32::try_from(next.height).unwrap();
     let until = mined_at + 900;
-    let line = voucher::text(BitcoinCashNetwork::Regtest, &id, until);
+    let line = voucher::text(
+        BitcoinCashNetwork::Regtest,
+        chain[0].block_hash(),
+        &id,
+        until,
+    );
     let digest = Message::from_digest(signed_msg_hash(&line).to_byte_array());
     let signature = Secp256k1::new().sign_ecdsa_recoverable(&digest, &wallet.inner);
     let signature = BASE64_STANDARD.encode(MessageSignature::new(signature, true).serialize());

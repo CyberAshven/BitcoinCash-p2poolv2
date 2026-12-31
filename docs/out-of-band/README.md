@@ -188,8 +188,8 @@ need neither a node nor a login:
 
 1. Open "Get a transaction mined" on a public node of the pool: the one you
    mine on, or another. Paste the signed transaction and press "Send it".
-2. The page shows one line: `P2Pool mainnet: my shares vouch for <transaction
-   id> until block <height>`. Sign it in your wallet with that address. The
+2. The page shows one line: `P2Pool BCH mainnet (<genesis tag>): my shares
+   vouch for <transaction id> until block <height>`. Sign it in your wallet with that address. The
    wallet shows the address with `bitcoincash:` in front and another ending;
    what is between is the same. Electron Cash signs under "Tools",
    "Sign/verify message".
@@ -412,7 +412,7 @@ node holds no transactions and the service is off.
   regtest a mined commit lets its refused transaction in and the next block
   mines it, same-block rivals settle by the draw, and a conflicting envelope
   puts the proof on BCHN byte for byte.
-- Between pool nodes: nodes on P2P message version 2 pass on the notes and the
+- Between pool nodes: nodes on P2P message version 3 pass on the notes and the
   envelope bytes they took, and only those. A note counts while its key found
   shares in the last week, 100 shares deep, weak shares and uncles included.
   A key may lose two notes for each weak share's worth of that work, and a

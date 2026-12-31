@@ -134,7 +134,7 @@ error (`lib/node/messages.rs:1106`, "Invalid Message discriminant").
 | 15 | `CarriedWeakShares` | Response to `GetCarriedWeakShares` | | Yes |
 | 16 | `ShareWithoutPayouts` | Request | `Ack` | Yes |
 | 17 | `HandshakeWithMessageVersion` | Request | `Ack` | Yes: a Bitcoin Cash node's only handshake |
-| 18 | `OutOfBand` | Request or response, by its kind (section 6.16) | `OutOfBand`, or `Ack` for a kind that asks for nothing | To a peer on message version 2 or newer, while it runs the out-of-band service |
+| 18 | `OutOfBand` | Request or response, by its kind (section 6.16) | `OutOfBand`, or `Ack` for a kind that asks for nothing | To a peer on message version 3 or newer, while it runs the out-of-band service |
 
 Values 10 and 11 are the same messages as 4 and 5 with carried Bitcoin Cash
 headers in front; a sender uses them only when it carries at least one
@@ -393,7 +393,8 @@ for good: a later message version changes the value, never the layout.
 | Message version | Messages |
 |---|---|
 | 1 | Types 0 to 17 of this section, `GetShareHeaders` in its 1.1.0 layout |
-| 2 (`BCH_MESSAGE_VERSION`) | Version 1 and type 18, `OutOfBand` (section 6.16) |
+| 2 | Version 1 and type 18, `OutOfBand`, whose claims were signed without the base chain and the genesis tag. Retired: to a version 2 peer, a newer node has no out-of-band service |
+| 3 (`BCH_MESSAGE_VERSION`) | Version 1 and type 18, `OutOfBand`, as section 6.16 has it |
 
 Everything the share chain needs is in version 1. A port MAY give version 1
 in its handshake and leave type 18 out: it is then never sent one, and
@@ -406,6 +407,11 @@ The rules that let nodes on different message versions keep peering:
   arrives, it MUST treat the peer as `BCH_MIN_MESSAGE_VERSION`.
 - A node MUST keep reading the messages of every version from
   `BCH_MIN_MESSAGE_VERSION` to its own.
+- Type 18 is the one exception: a node on version 3 trades it only with
+  peers on version 3 or newer. A version 2 node reads the claims of version 3
+  as badly signed and stops listening to the peer that sent one. So it is
+  answered as by a node without the service (section 6.16), and so is a peer
+  whose handshake has not arrived.
 - A node disconnects a peer whose handshake gives a version below
   `BCH_MIN_MESSAGE_VERSION` (1 today), after the `Ack`
   (`handle_handshake`, `lib/node/p2p_message_handlers/receivers/handshake.rs`).
@@ -514,7 +520,7 @@ Answered with `Ack`.
 
 ### 6.16 `OutOfBand` (18)
 
-Message version 2 only (section 6.9a). These messages pass on transactions
+Message version 3 only (section 6.9a). These messages pass on transactions
 that Bitcoin Cash consensus allows and default relay refuses, and the notes
 that announce them ([out-of-band](../../out-of-band/README.md)). They change
 no share and no coinbase, so a port MAY leave them out by staying at message
@@ -574,12 +580,13 @@ announce a payload (`SignedClaim`, `lib/out_of_band/note.rs`):
 A claim is 135 bytes. Another version, an unknown purpose, or a signature
 header byte outside 27 to 34 is a decoding error.
 
-The signer signs UTF-8 text with the network's name, the purpose's words,
-and every field of the claim:
+The signer signs UTF-8 text with the base chain, the network's name, the
+8-hex-character genesis tag (`genesis_tag`), the purpose's words, and every
+field of the claim:
 
 ```text
-P2Pool <network>: my shares vouch for <id>, fee <fee> sat, size <size> bytes, until block <expiry>
-P2Pool <network>: my shares ask another miner to announce <id>, fee <fee> sat, size <size> bytes, until block <expiry>
+P2Pool BCH <network> (<genesis_tag>): my shares vouch for <id>, fee <fee> sat, size <size> bytes, until block <expiry>
+P2Pool BCH <network> (<genesis_tag>): my shares ask another miner to announce <id>, fee <fee> sat, size <size> bytes, until block <expiry>
 ```
 
 The first line is for purpose 0 and the second for purpose 1. The signature
@@ -623,7 +630,7 @@ SHA-256( SHA-256(tag) || SHA-256(tag) || genesis || the bytes before the public 
 `tag` is here the ASCII text `p2poolv2/out-of-band/offer`. An offer with
 neither flag takes back an earlier one.
 
-A node on message version 2 that does not run the out-of-band service MUST
+A node on message version 3 that does not run the out-of-band service MUST
 still answer (`OutOfBandMessage::answer_without_service`): `GetNotes` with a
 `Notes` of none, `GetPayload` with `NotFound`, `Swap` and `Relay` with
 `Declined`, and the rest with `Ack`.
@@ -773,17 +780,18 @@ parentheses give the older round-trip test that uses the same inputs.
 | `handshake_height_42_tip_h5` | `Handshake` height 42, tip `H5` (`:594`) | `25000000` `02fcf3af` `082a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` |
 | `handshake_height_0_tip_zero` | `Handshake` height 0, tip `Z` (`:619`) | `25000000` `58d4943c` `0800000000` + 32 zero bytes |
 | `handshake_message_version_1_height_42_tip_h5` | `HandshakeWithMessageVersion` version 1, height 42, tip `H5` | `29000000` `dcd847a2` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000001000000` |
-| `handshake_message_version_2_height_42_tip_h5` | `HandshakeWithMessageVersion` version 2, height 42, tip `H5` (what a Bitcoin Cash node sends) | `29000000` `68f5abae` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000002000000` |
+| `handshake_message_version_2_height_42_tip_h5` | `HandshakeWithMessageVersion` version 2, height 42, tip `H5` | `29000000` `68f5abae` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000002000000` |
+| `handshake_message_version_3_height_42_tip_h5` | `HandshakeWithMessageVersion` version 3, height 42, tip `H5` (what a Bitcoin Cash node sends) | `29000000` `28215460` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000003000000` |
 | `ack` | `Ack` (`:641`) | `01000000` `2ad16b18` `09` |
 | `out_of_band_get_notes` | `OutOfBand` `GetNotes` | `02000000` `a10d5233` `1200` |
 | `out_of_band_notes_none` | `OutOfBand` `Notes`, none | `03000000` `f7df2229` `120100` |
-| `out_of_band_notes_one` | `OutOfBand` `Notes`, one: the claim `chipnet_note`, below | `8a000000` `3954fdf2` `120101` + the 135 bytes of its `encoded` |
+| `out_of_band_notes_one` | `OutOfBand` `Notes`, one: the claim `chipnet_note`, below | `8a000000` `db4ca8f8` `120101` + the 135 bytes of its `encoded` |
 | `out_of_band_inventory_t` | `OutOfBand` `Inventory` `[T]` | `23000000` `e7b64618` `1202014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
 | `out_of_band_get_payload_t_offset_262144` | `OutOfBand` `GetPayload` `T`, offset 262,144 | `26000000` `380f6381` `12034e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d200000400` |
 | `out_of_band_payload_t_offset_262144` | `OutOfBand` `Payload` `T`, size 262,149, offset 262,144, its last 5 bytes `0102030405` | `30000000` `c0fc87bb` `12044e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d20500040000000400050102030405` |
 | `out_of_band_not_found_t` | `OutOfBand` `NotFound` `T` | `22000000` `734b53db` `12054e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
 | `out_of_band_offer` | `OutOfBand` `Offer`: `mainnet_offer_for_miners_and_for_pay`, below | `a7000000` `58e98622` `1206` + the 165 bytes of its `encoded` |
-| `out_of_band_swap` | `OutOfBand` `Swap`: the claim `chipnet_request`, below | `89000000` `c4d4eaf2` `1207` + the 135 bytes of its `encoded` |
+| `out_of_band_swap` | `OutOfBand` `Swap`: the claim `chipnet_request`, below | `89000000` `dac07a4a` `1207` + the 135 bytes of its `encoded` |
 | `out_of_band_relay_t` | `OutOfBand` `Relay` `T`, fee 1,904,695, size 974,144, expiry 332,600 | `32000000` `28616e33` `12084e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500` |
 | `out_of_band_declined_t` | `OutOfBand` `Declined` `T` | `22000000` `9fe3a239` `12094e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
 

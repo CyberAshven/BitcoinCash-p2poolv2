@@ -937,7 +937,7 @@ not fetch them separately.
 
 ## 12a. Out-of-band payloads
 
-Only between nodes on message version 2 ([02](02-wire-messages.md) section
+Only between nodes on message version 3 ([02](02-wire-messages.md) section
 6.16), and none of it touches a share or a coinbase: a port that stays at
 message version 1 skips this section. It is how nodes pass on Bitcoin Cash
 transactions that consensus allows and default relay refuses, so that every
@@ -981,7 +981,7 @@ offered until the next block only, unless a note announces it too.
 | When | What is sent | To |
 |---|---|---|
 | The node takes a payload | `Notes` with its note, or `Inventory` with its id for an envelope's | Every peer that takes these messages, except those that announced it the same way |
-| A peer's handshake gives message version 2 | `GetNotes`; and `Inventory` of the envelopes' payloads it holds, if any | That peer |
+| A peer's handshake gives message version 3 | `GetNotes`; and `Inventory` of the envelopes' payloads it holds, if any | That peer |
 | The node first knows both the template and the last week's share work | `GetNotes` | Every such peer |
 | Every 10 minutes | `GetNotes` | The peer asked longest ago |
 
@@ -1119,7 +1119,7 @@ without a relayer key sends no offer and announces nothing for others. It tells 
 peers with an `Offer` ([02](02-wire-messages.md) section 6.16) whether it does
 that for miners (a **swap**), for anyone whose payload pays its price, or both.
 What a payload pays is the sum of all its outputs to the script in the offer. A
-node sends its offer when a peer's handshake gives message version 2. It MUST
+node sends its offer when a peer's handshake gives message version 3. It MUST
 NOT count an offer whose signature does not cover the peer id of the connection
 it came on; that peer is at fault (12a.5).
 
@@ -1246,7 +1246,7 @@ What a compatible peer MUST do to interoperate:
 - List exactly `weak_count` distinct weak share hashes in a compact relay,
   prefilling only listed ones.
 - Not relay a weak share that fails its checks.
-- On message version 2, answer every `OutOfBand` request, and offer only
+- On message version 3, answer every `OutOfBand` request, and offer only
   payloads that it holds and that passed its own checks (section 12a).
 
 ## Open questions

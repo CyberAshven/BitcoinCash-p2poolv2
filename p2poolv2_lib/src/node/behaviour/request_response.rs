@@ -45,7 +45,7 @@ const GENESIS_TAG_LEN: usize = 8;
 /// A share chain is reset by re-anchoring its genesis, which changes this tag
 /// without anyone having to remember to bump a version. Two nodes built for
 /// different chains therefore cannot derive the same protocol string.
-fn genesis_tag(genesis_hash: BlockHash) -> String {
+pub fn genesis_tag(genesis_hash: BlockHash) -> String {
     let mut tag = genesis_hash.to_string();
     tag.truncate(GENESIS_TAG_LEN);
     tag
@@ -66,7 +66,7 @@ fn genesis_tag(genesis_hash: BlockHash) -> String {
 /// the alpha each has instead shipped as a flag day, with a new segment and
 /// a fresh store. `docs/sharechain/rule-history.md` lists the segments and
 /// when each changed.
-fn share_chain_rule_tag(chain: Chain) -> Option<String> {
+pub fn share_chain_rule_tag(chain: Chain) -> Option<String> {
     match chain {
         Chain::Bitcoin => None,
         Chain::BitcoinCash => Some(format!(

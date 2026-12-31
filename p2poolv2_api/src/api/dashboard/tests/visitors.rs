@@ -145,7 +145,8 @@ async fn what_nothing_answers_for_gets_a_line_to_sign_and_no_check() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert!(page.contains("It is not sent yet."));
-    let line = voucher::text(BitcoinCashNetwork::Chipnet, &payload().id(), UNTIL);
+    let genesis = node.state.out_of_band.as_ref().unwrap().notes.genesis();
+    let line = voucher::text(BitcoinCashNetwork::Chipnet, genesis, &payload().id(), UNTIL);
     assert!(page.contains(&line));
     // It stays in the box, to be sent again with the signature.
     assert!(page.contains(&format!(">{TRANSACTION}</textarea>")));

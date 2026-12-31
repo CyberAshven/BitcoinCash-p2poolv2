@@ -331,7 +331,7 @@ async fn submit(
                 size: u32::try_from(quote.size).unwrap_or(u32::MAX),
                 expiry,
             };
-            let note = SignedClaim::wallet(claim, purpose, &signature, network)
+            let note = SignedClaim::wallet(claim, purpose, &signature, network, notes.genesis())
                 .map_err(|error| ApiError::BadRequest(format!("The signature is {error}")))?;
             notes.submit(raw, Announce::With(note)).await
         }
@@ -384,9 +384,9 @@ mod tests {
     /// `chipnet_note` of `docs/porting/vectors/out_of_band.json`.
     const NOTE: &str = concat!(
         "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237",
-        "101d000000000040dd0e00381305001f29d3a2d8366f5e07d2a3be7901c9953192679b",
-        "8305f0c6c48fa59565b06fb113485e99d9fa0b22f7de63b7af81f591235f09f30ae1d0",
-        "4aba2fd919b6c0085501d6b6a5667f48a2f0d24f49651542dc0719bb01c9",
+        "101d000000000040dd0e0038130500201f88b22db2ec1fffd794db3592b00994a84929",
+        "12ae5fcae4f5a508fefc9ed39c21aa35ed800248830af8e469923a10899f6741f22a13",
+        "ed5393e12f6efbd55d4ed6b6a5667f48a2f0d24f49651542dc0719bb01c9",
     );
 
     fn request(json: &str) -> Result<OutOfBandRequest, serde_json::Error> {

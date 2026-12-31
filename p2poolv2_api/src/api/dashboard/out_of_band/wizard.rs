@@ -81,6 +81,7 @@ pub(super) enum Finish {
         claim: Claim,
         purpose: Purpose,
         network: BitcoinCashNetwork,
+        genesis: bitcoin::BlockHash,
         raw: Vec<Vec<u8>>,
         way: &'static str,
     },
@@ -218,12 +219,14 @@ pub(super) async fn prepare_operator(
         Way::Private => (Purpose::Swap, "private"),
         _ => return Err("Only Fast and Private use a wallet ticket.".to_string()),
     };
-    let line = voucher::ticket_text(network, purpose, &claim);
+    let genesis = out_of_band.notes.genesis();
+    let line = voucher::ticket_text(network, genesis, purpose, &claim);
     let raw = raw(&payload);
     let finish = Finish::Claim {
         claim,
         purpose,
         network,
+        genesis,
         raw,
         way: way_name,
     };
@@ -263,7 +266,7 @@ pub(super) async fn prepare_visitor(
         return Err("This node has no template yet, so it cannot show a line to sign.".to_string());
     }
     let until = super::commit_at(&payload, status.next_height).expiry;
-    let line = voucher::text(network, &payload.id(), until);
+    let line = voucher::text(network, out_of_band.notes.genesis(), &payload.id(), until);
     let finish = Finish::Voucher {
         until,
         network,
@@ -1126,10 +1129,11 @@ pub(super) async fn apply_finish<P: Pool>(
             claim,
             purpose,
             network,
+            genesis,
             raw,
             way,
         } => {
-            let note = SignedClaim::wallet(claim, purpose, signature, network)?;
+            let note = SignedClaim::wallet(claim, purpose, signature, network, genesis)?;
             let submitted = pool.submit(raw, Announce::With(note)).await?;
             Ok((submitted, Some(way)))
         }
@@ -1225,7 +1229,7 @@ mod tests {
         let network = BitcoinCashNetwork::Chipnet;
         let until = 123_456u32;
         let txid = Txid::from_byte_array([0x22; 32]);
-        let line = voucher::text(network, &txid, until);
+        let line = voucher::text(network, bitcoin::BlockHash::all_zeros(), &txid, until);
         Fixture {
             keys_hex,
             secret_hex,
@@ -1605,7 +1609,7 @@ mod tests {
         let address = BchShareAddress::new(network.share_network(), key_hash).encode();
         let until = 123_456u32;
         let txid = Txid::from_byte_array([0x22; 32]);
-        let line = voucher::text(network, &txid, until);
+        let line = voucher::text(network, bitcoin::BlockHash::all_zeros(), &txid, until);
         let digest = signed_msg_hash(&line);
         let message = bitcoin::secp256k1::Message::from_digest(digest.to_byte_array());
         let signature = BASE64_STANDARD.encode(
@@ -1773,7 +1777,10 @@ mod tests {
         match announce {
             Announce::Visitor(Some(voucher)) => {
                 assert_eq!(voucher.expiry, until);
-                assert_eq!(voucher.key_hash(network, &txid), Some(key_hash));
+                assert_eq!(
+                    voucher.key_hash(network, bitcoin::BlockHash::all_zeros(), &txid),
+                    Some(key_hash)
+                );
             }
             _ => panic!("expected a visitor voucher"),
         }
@@ -1814,7 +1821,7 @@ mod tests {
         let network = BitcoinCashNetwork::Chipnet;
         let until = 123_456u32;
         let txid = Txid::from_byte_array([0x22; 32]);
-        let line = voucher::text(network, &txid, until);
+        let line = voucher::text(network, bitcoin::BlockHash::all_zeros(), &txid, until);
         let digest = signed_msg_hash(&line);
         let message = bitcoin::secp256k1::Message::from_digest(digest.to_byte_array());
         let signature = BASE64_STANDARD.encode(
@@ -1935,7 +1942,10 @@ mod tests {
         let (_, announce) = pool.submitted.lock().await.take().unwrap();
         match announce {
             Announce::Visitor(Some(voucher)) => {
-                assert_eq!(voucher.key_hash(network, &txid), Some(key_hash));
+                assert_eq!(
+                    voucher.key_hash(network, bitcoin::BlockHash::all_zeros(), &txid),
+                    Some(key_hash)
+                );
             }
             _ => panic!("expected a visitor voucher"),
         }
@@ -2046,7 +2056,8 @@ mod tests {
             expiry: 1_234,
         };
         let network = BitcoinCashNetwork::Chipnet;
-        let line = voucher::ticket_text(network, Purpose::Note, &claim);
+        let genesis = bitcoin::BlockHash::all_zeros();
+        let line = voucher::ticket_text(network, genesis, Purpose::Note, &claim);
         let key = bitcoin::PrivateKey::from_slice(&[0x5e; 32], bitcoin::NetworkKind::Test).unwrap();
         let digest = signed_msg_hash(&line);
         let message = bitcoin::secp256k1::Message::from_digest(digest.to_byte_array());
@@ -2062,6 +2073,7 @@ mod tests {
             claim,
             purpose: Purpose::Note,
             network,
+            genesis,
             raw: vec![vec![0xbb]],
             way: "fast",
         };
@@ -2072,7 +2084,7 @@ mod tests {
         assert_eq!(raw, vec![vec![0xbb]]);
         match announce {
             Announce::With(note) => {
-                assert!(note.is_signed(network));
+                assert!(note.is_signed(network, genesis));
                 assert_eq!(note.purpose, Purpose::Note);
             }
             _ => panic!("expected a claim note"),

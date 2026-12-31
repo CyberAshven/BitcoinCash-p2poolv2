@@ -23,6 +23,15 @@ genesis re-pin.
 
 ### Added
 
+- The line a miner signs for an out-of-band transaction names the share
+  chain (part of #175): `P2Pool BCH <network> (<genesis tag>): ...`, so a
+  signature for one pool is worth nothing on another with the same share key.
+  P2P message version 3: nodes on it trade out-of-band messages only with each
+  other. Nodes on version 2 keep peering and pass on shares as before, but
+  need the update to see out-of-band transactions again. A line signed before
+  the update has to be signed again. `p2poolv2_cli out-of-band sign-note` takes
+  `--genesis` for another share chain. No share-chain rule or store format
+  change.
 - The WASM dashboard polls its overview panels on the 30-second timer and
   its visible chart tab on a 60-second timer, so hidden chart resources are
   not fetched. `/sharechain` is polled only on the Sharechain tab,

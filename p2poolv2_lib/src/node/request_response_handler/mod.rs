@@ -307,6 +307,16 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
         }
     }
 
+    /// The notes service as `peer_id` sees it: none unless its handshake gave
+    /// a message version with this node's out-of-band messages. An older peer
+    /// may ask for notes too, but takes their signatures for bad ones and
+    /// would stop listening to this node.
+    fn notes_for(&self, peer_id: &PeerId) -> Option<NotesHandle> {
+        self.notes
+            .clone()
+            .filter(|_| self.takes_notes.contains(peer_id))
+    }
+
     /// Send the block fetcher the share-chain peers, so blocks with no
     /// preferred peer are fetched round robin over all of them, not only
     /// over the peers whose headers or shares led to a fetch.
@@ -510,7 +520,7 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
             share_transaction_pool: self.share_transaction_pool.clone(),
             weak_share_tx: self.weak_share_tx.clone(),
             coinbase_rebuilder: self.coinbase_rebuilder.clone(),
-            notes: self.notes.clone(),
+            notes: self.notes_for(&peer),
         };
 
         let peer_handle = match self.peer_handles.get(&peer) {

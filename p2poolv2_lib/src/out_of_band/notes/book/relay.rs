@@ -187,7 +187,7 @@ impl NoteBook {
             self.send(peer, OutOfBandMessage::Declined(claim.id));
             return;
         }
-        if !request.is_signed(self.settings.network) {
+        if !request.is_signed(self.settings.network, self.settings.genesis) {
             self.shun(peer, now, "it sent a request with a bad signature");
             return;
         }
@@ -472,7 +472,7 @@ impl NoteBook {
         if !expiry_is_open(expiry, self.next_height()) {
             return unpaid(format!("it was signed for until block {expiry}"));
         }
-        let key = voucher.key_hash(network, &id);
+        let key = voucher.key_hash(network, self.settings.genesis, &id);
         let (Some(key), Some(claim)) = (key, visitors_claim(payload, expiry)) else {
             return unpaid("no key made this signature".to_string());
         };
