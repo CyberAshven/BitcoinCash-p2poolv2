@@ -20,6 +20,13 @@ header.site-header .header-search input[type="search"] {
   background-position: center left 0.6rem;
   background-size: 0.8rem auto;
 }
+/* On a narrow phone the search field gives way instead of making the page
+   wider than the screen. */
+header.site-header .header-right,
+header.site-header .header-right li:first-child,
+header.site-header .header-search input[type="search"] {
+  min-width: 0;
+}
 header.site-header .tabs li a[aria-current="page"] {
   text-decoration: none;
 }
@@ -63,6 +70,22 @@ nav[aria-label="breadcrumb"] ul {
   justify-content: flex-end;
   font-size: 0.78rem;
   padding-top: 0.5rem;
+}
+/* A long value in a panel's text, such as the trusted share, breaks where the
+   card ends. */
+.panel p code {
+  overflow-wrap: anywhere;
+}
+.payout-note {
+  font-size: 0.72rem;
+  color: var(--pico-muted-color);
+  margin: 0.5rem 0 0;
+}
+.payout-more {
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
 }
 .more-row .page-of {
   align-self: center;
@@ -162,11 +185,13 @@ tr.uncle-row {
 .hashrate-head {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 0.3rem;
 }
 .range-group {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 0.32rem;
   font-size: 0.72rem;
   margin-left: auto;
@@ -192,19 +217,25 @@ tr.uncle-row {
   margin-right: 0.75rem;
 }
 
-/* Keep the title and range buttons on one line. The buttons carry their own
-   font-size; this keeps the title at .panel h2's 0.95rem, not Pico's h2 size. */
+/* The title and the range buttons share one line where they fit. On a phone
+   the buttons go to a line of their own, on the right, instead of running off
+   the card. The buttons carry their own font-size; this keeps the title at
+   .panel h2's 0.95rem, not Pico's h2 size. */
 .panel h2.hashrate-head {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 0.4rem;
   min-width: 0;
   font-size: 0.95rem;
 }
 .panel h2.hashrate-head .range-group {
   margin-left: auto;
-  flex-shrink: 0;
+}
+/* The shares page's note stays beside its title and wraps its own text. */
+.panel h2.hashrate-head .panel-note {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 /* The heading's chart-tab switch: both names side by side, the active one
@@ -324,6 +355,12 @@ tr.uncle-row {
   gap: 0.4rem;
   margin: 0;
   padding: 0 0 0.4rem;
+  /* The row's exact height: a chip is 0.68rem at line-height 1.1 plus
+     its 0.2rem vertical padding and 2px border, over the 0.4rem bottom
+     padding. An empty row (the Blocks donut, which has no series) takes
+     the same height so the chart card never resizes between tabs. */
+  box-sizing: border-box;
+  min-height: calc(1.348rem + 2px);
   /* Pico styles [role=group] width:100% with children flex:1 1 auto, which
      stretched the pills across the row; it also paints a green box-shadow on
      the whole group when any chip is focused (click). Undo both. */
@@ -539,7 +576,10 @@ tr.uncle-row {
 .chart-wrap p.empty {
   color: var(--pico-muted-color);
   text-align: center;
-  padding: 3rem 0;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 3 / 1;
+  padding: 0 1rem;
   font-size: 0.85rem;
   margin: 0;
 }
@@ -648,16 +688,25 @@ tr.uncle-row {
    0.4rem + the line box (1.5 x 0.72rem) = 1.98rem, and the root font
    size steps with the viewport (pico's breakpoints: 39.6px at root 20,
    37.6 at 19, 41.6 at 21), so the card would jump between tabs by up to
-   2.4px either way. The margin goes, line-height is stated for the
-   sum's sake, and the padding takes 40px minus the line box: the gap
-   above the text stays ~18px at every breakpoint, the block is 40px,
-   and row + note is the other tabs' card height exactly. */
+   2.4px either way. The 40px box holds one or two lines at every
+   breakpoint, and row + note is the other tabs' card height exactly. On a
+   phone the text needs three lines: the box grows then, because cutting
+   the text off is worse than a taller card. */
 .donut-note {
   font-size: 0.72rem;
   line-height: 1.5;
   color: var(--pico-muted-color);
-  padding-top: calc(40px - 1.08rem);
+  min-height: 40px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-end;
   margin: 0;
+}
+/* The collecting note has no text yet; still hold its 40px so the card
+   keeps the other tabs' height while the Blocks data is in flight. */
+.donut-note:empty {
+  height: 40px;
+  padding-top: 0;
 }
 
 /* Blocks card row: the operator donut with the node software ring nested

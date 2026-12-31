@@ -91,6 +91,10 @@ fn a_share_at_the_minimum_is_credited_at_its_parents_weak_work() {
         .get_distribution_from_start_hash(tip, 0_u128.into(), &MockChainStoreHandle::default())
         .unwrap();
 
+    let rights = window
+        .share_rights_snapshot(tip, 0_u128.into(), &MockChainStoreHandle::default())
+        .unwrap();
+
     //* The share is credited at the parent's weak work, a quarter of its
     //* own; the parent, the chain's first share, at its own work.
     let weak_work = target_work(Target::from_compact(CompactTarget::from_consensus(
@@ -103,6 +107,9 @@ fn a_share_at_the_minimum_is_credited_at_its_parents_weak_work() {
         minimum_work * DIFFICULTY_SCALE
     );
     assert_eq!(weak_work, (minimum_work + 1) / 4 - 1);
+    //* The payout rights show the same work.
+    assert_eq!(rights.records[0].share_work, weak_work);
+    assert_eq!(rights.records[1].share_work, minimum_work);
 }
 
 #[test]

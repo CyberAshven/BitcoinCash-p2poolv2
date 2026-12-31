@@ -9,6 +9,13 @@ The API server is started automatically by the main `p2poolv2` node
 process. It binds to the hostname and port specified in the `[api]`
 section of the configuration file.
 
+It speaks HTTP/1.1 and serves a limited number of connections at once, one
+for every twenty files the node may open, and never more than the 3,276 for
+65,536 files. Further clients wait until a connection closes. A connection
+closes when the head of the next request is not complete 35 seconds after the
+last answer, so a client whose requests are further apart has to connect
+again. A WebSocket stays open.
+
 ## Authentication
 
 All REST endpoints are protected by optional HTTP Basic authentication.
@@ -58,8 +65,15 @@ dashboard's probes stay silent and drive their own `unauthorized` indicator.
 - [GET /share](#get-share) -- Look up a share by hash or height
 - [GET /share_headers](#get-share_headers) -- Raw share headers by height range
 - [GET /miner](#get-miner) -- One miner's shares and weight in the PPLNS window
+- [GET /payouts](#get-payouts) -- Every payee in the PPLNS window and its expected payout
+- [GET /share_address](#get-share_address) -- The share address of a wallet's address, and a miner's login (Bitcoin Cash)
+- [GET /share_utxos](#get-share_utxos) -- Share outputs and the payout rights on them (Bitcoin Cash)
 - [GET /hashrate](#get-hashrate) -- Hashrate history as JSON
+- [GET /kpi](#get-kpi) -- Overview KPI tiles as fixed-size scalars
 - [GET /found_blocks](#get-found_blocks) -- Bitcoin blocks found by the pool
+- [GET /found_blocks/summary](#get-found_blockssummary) -- One page of found blocks with effort averages and optional window aggregates
+- [GET /found_block](#get-found_block) -- One found block by Bitcoin block hash
+- [GET /found_block_shares](#get-found_block_shares) -- Which shares carry an accepted found block
 - [GET /payout_trees](#get-payout_trees) -- Payout trees of found blocks (Bitcoin Cash)
 - [GET /payout_tree](#get-payout_tree) -- One payout tree with its transactions (Bitcoin Cash)
 - [POST /share_transaction](#post-share_transaction) -- Submit a signed share transaction (Bitcoin Cash)
@@ -105,18 +119,27 @@ the current coinbase reward distribution when a job is active.
 
 ### GET /chain_info
 
-Returns information about the current share chain state.
+Returns which share chain the node is on, and its state.
 
 **Response fields:**
 
 | Field                      | Type            | Description                                 |
 |----------------------------|-----------------|---------------------------------------------|
+| `base_chain`               | `string`        | The chain the pool mines: `bch` or `btc`    |
+| `network`                  | `string`        | The network of that chain, such as `mainnet` or `chipnet`. Bitcoin's main network is `bitcoin` |
 | `genesis_blockhash`        | `string\|null`  | Blockhash of the genesis share              |
+| `genesis_tag`              | `string\|null`  | Its first eight characters, which name the share chain in protocol strings and signed lines |
+| `rule_tag`                 | `string\|null`  | The share-chain rules beyond upstream's, one segment for each; `null` on Bitcoin |
+| `protocol_string`          | `string\|null`  | What two nodes must have in common to connect |
 | `chain_tip_height`         | `number\|null`  | Height of the confirmed chain tip           |
 | `total_work`               | `string`        | Total accumulated work (hex)                |
 | `chain_tip_blockhash`      | `string\|null`  | Blockhash of the confirmed chain tip        |
 | `top_candidate_height`     | `number\|null`  | Height of the highest candidate share       |
 | `top_candidate_blockhash`  | `string\|null`  | Blockhash of the highest candidate share    |
+
+A share address does not say which pool it is for: every pool on one network
+spells it alike. The fields up to `protocol_string` do
+(`docs/architecture/address-format.md`, "Which pool a share is on").
 
 ### GET /shares
 
@@ -219,9 +242,10 @@ numbers are the payout's own.
 
 The node walks that window once per anchor, off the async runtime, and
 records every miner's credits; every request until it starts mining on a
-new share reads that snapshot, whatever address it asks about. So the
-window's lock, which job creation also takes, is held at most once per
-share chain tip, however many requests arrive.
+new share reads that snapshot, whatever address it asks about. So these
+requests hold the window's lock, which job creation also takes, at most once
+per share chain tip, however many arrive. `/share_utxos` makes a snapshot of
+its own in the same way.
 
 **Query parameters:**
 
@@ -253,13 +277,17 @@ An address with nothing in the window gets zero counts and an empty
 | `address_type`    | `string` | `payout` or `share`                                               |
 | `anchor`          | `string` | Share the window is anchored on (the share this node mines on)    |
 | `anchor_height`   | `number` | Height of the anchor                                              |
-| `window`          | `object` | `newest_height`, `oldest_height`, `share_count` and `weight` of the whole window |
+| `window`          | `object` | `newest_height`, `oldest_height`, `share_count` and `weight` of the whole window, and `weight_scale`, the unit of every weight in the response |
 | `share_count`     | `number` | Window shares this address mined                                  |
 | `uncle_count`     | `number` | Uncles this address mined that window shares include              |
 | `weak_share_count` | `number` | Weak shares this address mined that window shares carry (Bitcoin Cash) |
-| `weight`          | `string` | This address's summed weight                                      |
+| `weight`          | `string` | This address's summed weight, after each share's own donation and fee on Bitcoin Cash |
 | `share_fraction`  | `number` | `share_count` / `window.share_count`: its share of the window     |
 | `payout_fraction` | `number` | `weight` / `window.weight`: its fraction of the next block's PPLNS payout |
+| `payout_level`, `payout_level_satoshis` | `number` | Bitcoin Cash: the level its slice of a block is drawn at, and the smallest payment at that level. A share chain address has the level of the payout address its newest entry pays. `null` on Bitcoin, with nothing in the window, and when that payout address receives a donation or fee, which is never drawn |
+| `expected_income_a_month` | `number` | Estimated satoshis a month from its own weight, at the pool's recent block rate. `null` without a template or a pool hashrate |
+| `expected_payments_a_month` | `number` | Estimated payments a month at `payout_level`, at most one a block. The coinbase draws the whole slice of a payout address, so a share chain address has the payments of the payout address that gives its level, also when others mine to it. `null` without a level, a template or a pool hashrate |
+| `monthly_swing`   | `number` | Estimated distance of a month's income from its mean, as a fraction of it; the same slice decides whether the draw adds to it |
 | `shares`          | `array`  | Shares and uncles it earns weight from, newest first, at most `limit` |
 
 Each `shares` entry has `blockhash`, `height` (an uncle is credited at the
@@ -275,9 +303,22 @@ small difficulties are weighed exactly. Weights and difficulties are
 decimal strings because a window's total exceeds what a JSON number
 carries exactly in most clients.
 
-`payout_fraction` is a fraction of the PPLNS payout, which is the coinbase
-less the donation and fee set in the header of the share that finds the
-block. It is an estimate: the window moves with every share.
+On Bitcoin Cash each share pays its own donation and fee out of its own
+weight. As soon as one share in the window sets a donation or fee, every
+weight in the response, the window's included, is in units of `1 / 10^8` of
+the units above, as in the payout calculation; `difficulty` is never scaled.
+`window.weight_scale` says which applies: `100000000` then, `1` otherwise.
+Divide a weight by it before comparing it with one from another response, or
+use `payout_fraction`, which does not depend on the unit.
+
+Payout addresses that lock with the same script are one payee, as in the
+coinbase, whichever network class a share names the script under.
+
+`payout_fraction` is a fraction of the PPLNS payout. On Bitcoin that is the
+coinbase less the donation and fee set in the header of the share that finds
+the block. On Bitcoin Cash it is the whole coinbase, because the donations
+and fees are already taken off the weights. It is an estimate: the window
+moves with every share.
 
 **Example** (Bitcoin Cash chipnet, payout address without its prefix):
 
@@ -295,7 +336,8 @@ curl -u user:password 'http://127.0.0.1:46884/miner?address=qze95tc2dqrnltvxfa5y
     "newest_height": 1250,
     "oldest_height": 0,
     "share_count": 1251,
-    "weight": "62750000"
+    "weight": "62750000",
+    "weight_scale": 1
   },
   "share_count": 312,
   "uncle_count": 4,
@@ -345,6 +387,174 @@ same shape with `"address_type": "share"`, and each share's
   Bitcoin Cash header this node has not received yet, or the anchor is
   deeper than its window cache reaches.
 
+### GET /payouts
+
+Every payout address the current PPLNS window credits, whether or not it
+mines on this node, with what it would earn if a block were found now. On
+Bitcoin Cash the donation and fee recipients are listed too, with the weight
+the shares in the window give them.
+
+**Parameters:** `page` (optional, default 1). A page has 25 payees; a page
+past the end returns the last one.
+
+| Field            | Type     | Description                                                      |
+|------------------|----------|------------------------------------------------------------------|
+| `anchor`, `anchor_height`, `window` | | As in `/miner`                                     |
+| `coinbase_value` | `number` | Coinbase value of the current template in satoshis, or `null` without a template |
+| `total`          | `number` | Payees on all pages                                              |
+| `page`, `pages`, `page_size` | `number` | The page returned, how many there are, and the most payees on one |
+| `payees`         | `array`  | This page's payees, highest weight first, then by address        |
+
+Each `payees` entry has `address`, `weight` and `payout_fraction` (as in
+`/miner`), `payout_level` and `payout_level_satoshis` (as there),
+`expected_payout_satoshis` (`payout_fraction` of `coinbase_value`) and
+`expected_income_a_month` (from the pool's recent block rate). The expected
+amounts are `null` without a template, the monthly one also without a pool
+hashrate. They are averages: a payee whose slice is below its payout level
+is paid by a draw.
+
+**Errors:** `404` when the node does not pay from the share chain window or
+has no share chain yet, `503` as for `/miner`.
+
+### GET /share_address
+
+Returns the share address of a wallet's address, and with a payout address
+the login of a miner whose shares it is to own. Bitcoin Cash only: `404` on a
+Bitcoin node.
+
+A share address and a wallet's P2PKH address name the same key and differ in
+the prefix and the checksum alone, so the answer reads neither the store nor
+the share chain. The form on `/dashboard/help` gives the same answer without
+scripts, and `p2poolv2_cli bch-share-address` converts an address offline.
+
+**Query parameters:**
+
+| Parameter | Type     | Description                                          |
+|-----------|----------|------------------------------------------------------|
+| `owner`   | `string` | The address that is to own the shares (required): a P2PKH CashAddr of the miner's own wallet, with or without its prefix, or a share address |
+| `payout`  | `string` | The address a found block pays, of any type P2Pool pays. With it the answer has a `login` |
+| `worker`  | `string` | The worker name in that login                        |
+
+The owner is never filled in from the payout address.
+
+**Response fields:**
+
+| Field            | Type           | Description                                      |
+|------------------|----------------|--------------------------------------------------|
+| `network`        | `string`       | The Bitcoin Cash network the addresses are for   |
+| `share_address`  | `string`       | The owner's key as the share chain spells it     |
+| `wallet_address` | `string`       | The same key as its wallet spells it             |
+| `login`          | `object\|null` | `user`, `password`, `user_identity` and `short_password` |
+| `notes`          | `array`        | What to know about these addresses, as sentences |
+
+`user_identity` is `user` and `password` in one line, for a miner without a
+password field and for a Stratum V2 channel. `short_password` is `p2p=self`
+when the payout address has the owner's key, otherwise `null`.
+
+The login is for a node that takes the owner from it. One whose operator set
+`miner_address` refuses any other owner
+([Miner options](../docs/miner-options.md#options)).
+
+An address that cannot be used gets `400`, with the reason in `error`.
+
+### GET /share_utxos
+
+Returns share chain outputs and the payout rights on them, for wallets,
+explorers and order books. It only reads; `POST /share_transaction` hands in a
+transaction that spends them. Bitcoin Cash only: `404` on a Bitcoin node.
+
+An output holds share units, which its script spends. The payout right of a
+share sits on one output at a time and decides whom a found block pays for
+that share (`docs/atomic-swap/bch-share-trading.md`, "Payout rights").
+
+**Query parameters (either `address` or `outpoint`):**
+
+| Parameter  | Type     | Default   | Description                                 |
+|------------|----------|-----------|---------------------------------------------|
+| `address`  | `string` | --        | Who holds the rights: a share address, or the P2PKH CashAddr of the same key |
+| `outpoint` | `string` | --        | One output, as `<txid>:<vout>`              |
+| `to`       | `number` | chain tip | With `address`: list shares up to this height (inclusive) |
+| `limit`    | `number` | 100       | With `address`: the most shares listed (1-100) |
+
+An address is looked up by the payout rights it holds, on every share that a
+found block can still pay. An output without a right, such as the change of a
+sale, is found by its outpoint alone, since the node keeps no list of outputs
+by script.
+
+Whoever runs the node can tell which addresses are asked for together. A
+wallet that keeps its addresses apart asks its own node.
+
+For the next page, ask again with `to` one below the last `share_height`. The
+pages fit together while `chain_tip_blockhash` stays the same.
+
+**Response fields:**
+
+| Field                 | Type     | Description                                 |
+|-----------------------|----------|---------------------------------------------|
+| `fork`                | `object` | Which share chain this is: the fields of [`/chain_info`](#get-chain_info) up to `protocol_string` |
+| `chain_tip_blockhash` | `string` | The confirmed tip the rights are read at    |
+| `chain_tip_height`    | `number` | Its height                                  |
+| `total`               | `number` | The rights the address holds, on every page together; 1 for an outpoint |
+| `outputs`             | `array`  | The outputs those rights sit on, newest share first |
+
+Each output:
+
+| Field                    | Type           | Description                               |
+|--------------------------|----------------|-------------------------------------------|
+| `outpoint`               | `string`       | `<txid>:<vout>`                           |
+| `height`                 | `number`       | Height of the confirmed share that carries it |
+| `units`                  | `number`       | The share units in it; a share mines 100,000,000 |
+| `script_pubkey`          | `string`       | The script that spends it (hex)           |
+| `coinbase_root_height`   | `number\|null` | Height of the oldest share the units were mined in; `null` when the node does not know it |
+| `first_spendable_height` | `number\|null` | The first share that may spend it, for an output a miner was paid with; `null` for any other |
+| `last_spendable_height`  | `number\|null` | The last share that may spend it before it expires. A sale does not extend it. `null` without a known root: no share may spend it |
+| `spent`                  | `boolean`      | Whether a confirmed share has spent it    |
+| `spendable`              | `boolean`      | Whether the next share could carry a transaction that spends it |
+| `htlc_locked`            | `boolean`      | Whether it is locked in a sale: its script is P2SH32, which on the share chain only the trading contract can spend |
+| `payout_right`           | `object\|null` | The payout right on it                    |
+
+The payout right:
+
+| Field             | Type      | Description                                     |
+|-------------------|-----------|-------------------------------------------------|
+| `share_hash`      | `string`  | The share whose payout it is                    |
+| `share_height`    | `number`  | Height of that share                            |
+| `owner`           | `string`  | Share address of the miner of that share        |
+| `holder`          | `string`  | Share address of who holds the right now        |
+| `payout_address`  | `string`  | The address a found block pays for the share    |
+| `share_work`      | `string`  | The share's own work as the payout window weighs it: its exact work, or its parent's weak work when it was mined at the minimum difficulty (decimal) |
+| `paid_by_window`  | `boolean` | Whether a block found by the next share would pay for it. False while the share is immature, once the window has moved past it, and when its Bitcoin Cash block [is not on the chain](../docs/sharechain/current-chain.md) |
+
+`share_work` is not yet what the holder is credited with. The payout takes the
+share's own donation and fee off it, also after a sale, and adds a part of the
+work of the uncles and weak shares it carries. [`/miner`](#get-miner) with the
+`payout_address` lists the result as `weight`, and `share_work` as
+`difficulty`. The two are in different units: a share with nothing taken off or
+added has a `weight` of 10 times its `share_work`, times `window.weight_scale`.
+
+`paid_by_window` takes the next block to build on the same Bitcoin Cash block
+as the tip share's. A new Bitcoin Cash block can change it before the next
+share does.
+
+A right can sit on a spent output: the transaction that spent it had no output
+to move the right to. Its holder is still paid.
+
+Uncles and weak shares are paid too, but have no output on the share chain, so
+they are not listed. [`/miner`](#get-miner) counts them.
+
+The three heights have the names the Electrum server gives them. What a share
+is worth is not in the answer: it depends on the blocks the pool will find.
+
+**Errors:**
+
+- `400` -- neither `address` nor `outpoint`, or both; one that is malformed or
+  for another network; `limit` out of range.
+- `404` -- no confirmed share on this node has the outpoint, or the node has
+  no payout rights. A node prunes shares long after their outputs expired, and
+  during its first sync it does not have all of them yet.
+- `503` -- as for `/miner`, or the share chain changed while it was read or is
+  still loading. Ask again.
+
 ### GET /hashrate
 
 The node's hashrate history as JSON: the same once-a-minute samples (kept
@@ -364,6 +574,8 @@ where unknown at that time.
   `pool_hashrate` is the other nodes' work plus shares older than the
   ten-minute window.
 - `network_hashrate`: template difficulty × 2^32 / 600.
+- `block_interval_secs`: seconds between Bitcoin Cash blocks now, 600 or 60
+  after a network's switch to one-minute blocks.
 
 The top-level values are the newest sample (read live before the first one).
 
@@ -371,6 +583,52 @@ The top-level values are the newest sample (read live before the first one).
 {"window_secs":3600,"sample_interval_secs":60,"pool_hashrate":7.7e9,"local_hashrate":7.5e9,
  "network_hashrate":5.8e14,
  "history":[{"time":1792672402,"pool_hashrate":7.6e9,"local_hashrate":null,"network_hashrate":5.8e14}]}
+```
+
+### GET /kpi
+
+The overview's KPI tiles as fixed-size scalars, so the WASM dashboard can
+poll one small response instead of the hashrate history, miner list,
+chain info and found-block summary. Values use the same fallbacks the
+overview uses. Public like `/hashrate`.
+
+- `hashrate.pool_hashrate`: current pool rate, else the newest sample
+  that has one.
+- `hashrate.local_hashrate`: `{value, sample_time, window_secs}`. `value`
+  is the newest sample's local rate, or the live ten-minute window read
+  before the first sample. `sample_time` is that sample's unix time, or
+  `null` for the live pre-sample read; the browser drops the value once
+  the page clock is more than `window_secs` past it.
+- `hashrate.network_hashrate`: current network rate, else the newest
+  sample that has one.
+- `hashrate.share_difficulty`: current pool share difficulty, `null`
+  until the first notify is built.
+- `hashrate.work_since_last_block`: confirmed share work since the last
+  accepted block find.
+- `hashrate.network_difficulty`: the live tracker difficulty, else
+  `network_difficulty_from_hashrate`; used for the block effort.
+- `hashrate.network_difficulty_from_hashrate`: the difficulty implied by
+  the displayed network rate and block interval; used for the network
+  card.
+- `hashrate.block_interval_secs`: seconds between Bitcoin Cash blocks now,
+  as `/hashrate` reports it; the Blocks chart's distribution scales its
+  window with it.
+- `miners`: `miners_online`, `workers_online`,
+  `accepted_shares_total` and `rejected_shares_total`.
+- `chain.tip_height`: confirmed share-chain tip height.
+- `blocks`: `total` accepted found blocks and `last_bitcoin_time`, the
+  newest one's header time (`null` when none).
+
+```json
+{"hashrate":{"pool_hashrate":7.7e9,
+  "local_hashrate":{"value":7.5e9,"sample_time":1792672402,"window_secs":600},
+  "network_hashrate":5.8e14,"share_difficulty":5000.0,
+  "work_since_last_block":4000.0,"network_difficulty":8.1e7,
+  "network_difficulty_from_hashrate":8.1e7,"block_interval_secs":600.0},
+ "miners":{"miners_online":2,"workers_online":3,
+  "accepted_shares_total":312,"rejected_shares_total":4},
+ "chain":{"tip_height":1249},
+ "blocks":{"total":3,"last_bitcoin_time":1792675942}}
 ```
 
 ### GET /found_blocks
@@ -393,12 +651,72 @@ is the same array either way.
 
 `coinbase_tag` is the coinbase tag of the share that carried the block,
 read from the share body in the node's store; it is `null` when that
-body has been pruned. The WASM dashboard reads it from this response,
-so opening a block page or the Blocks chart's donut never fires a
-`/share?hash=` lookup per block.
+body has been pruned. The WASM dashboard reads it from
+`/found_blocks/summary` and `/found_block`, so opening a block page or
+the Blocks chart's donut never fires a `/share?hash=` lookup per block.
+The full list stays for the TUI and other callers; the dashboard no
+longer polls it.
 
 Only blocks in the node's best chain are listed. A block a Bitcoin Cash
 reorganisation took out of it moves to `/orphaned_blocks`.
+
+### GET /found_blocks/summary
+
+One page of accepted found blocks, newest first, with effort averages and
+optional chart and tag aggregates over a recent window. The row shape and
+`coinbase_tag` are the same as `/found_blocks`.
+
+| Parameter | Default | Range | Meaning |
+|---|---|---|---|
+| `num` | 5 | 1..=100 | Rows in this page |
+| `offset` | 0 | any | Newest rows to skip |
+| `window` | none | 1..=31536000 seconds | Seconds before now for `window` |
+
+Invalid values answer `400`. `total` is the number of accepted found blocks
+in all, not just the page. `effort_averages` holds `newest_10`,
+`newest_50`, `newest_100` and `all`: the mean of each find's work over its
+network difficulty, skipping finds without a positive difficulty, or `null`
+when no find in that slice qualifies.
+
+`window` is present only when the request named one. Its `seconds` echoes
+the query, `chart_blocks` lists `{bitcoin_height, bitcoin_time}` for accepted
+blocks within `now - seconds <= bitcoin_time <= now` (future-dated blocks
+excluded), and `tag_counts` counts exact coinbase tags in the same window,
+newest find first, with `tag: null` for finds whose share carries no tag.
+
+```json
+{"total":3716,
+ "blocks":[{"bitcoin_height":289001,"bitcoin_blockhash":"0000...","share_blockhash":"47fb...",
+   "bitcoin_time":1792675942,"miner_bitcoin_address":"bchtest:qr...","effort":null,
+   "coinbase_tag":"P2Poolv2 | Operator | BCHN 29.2.1 | ab3x"}],
+ "effort_averages":{"newest_10":1.25,"newest_50":0.98,"newest_100":0.91,"all":0.93},
+ "window":{"seconds":3600,
+   "chart_blocks":[{"bitcoin_height":289001,"bitcoin_time":1792675942}],
+   "tag_counts":[{"tag":"P2Poolv2 | Operator | BCHN 29.2.1 | ab3x","count":1},
+     {"tag":null,"count":2}]}}
+```
+
+### GET /found_block
+
+One accepted found block by its Bitcoin block hash, in the same row shape as
+`/found_blocks`. `hash` is required and must be a 64-hex-character Bitcoin
+block hash; a missing or malformed value answers `400`, and a hash that is
+not an accepted found block answers `404`. A block reorganised out of the
+best chain is not returned.
+
+### GET /found_block_shares
+
+Which of the comma-separated `hashes` (share block hashes) carry a Bitcoin
+Cash block the node accepted and BCHN still has in its best chain. The answer
+is a JSON array of the matching share hashes in input order. Missing,
+candidate, orphaned and unknown shares are left out.
+
+| Parameter | Default | Range | Meaning |
+|---|---|---|---|
+| `hashes` | none | at most 100 hashes | Comma-separated share block hashes |
+
+A missing or blank `hashes` answers `[]`. An empty segment, a malformed hash,
+more than 100 hashes or an oversized query answers `400`.
 
 ### GET /orphaned_blocks
 
@@ -457,19 +775,23 @@ Bitcoin Cash: hand this node a transaction, or a package of them, that
 consensus allows but default relay refuses. The node's out-of-band service
 checks it, prices it and mines it in the node's templates for its own fee
 (`docs/out-of-band/`). Always behind the login, also on a node whose share
-chain pages are public: whoever has it sends with the node's own mining key.
+chain pages are public: sending signs a ticket line in the miner's wallet, so
+the node holds no miner key.
 
 **Request:**
 
 | Field          | Type       | Description                                         |
 |----------------|------------|-----------------------------------------------------|
 | `transactions` | `[string]` | Signed transactions, consensus serialized, in hex, parent first: one, or a package of up to 25 |
-| `announce`     | `string`   | `"fast"`: tell the pool with a note this node signs (`[out_of_band] share_key_path`). `"private"`: have another miner check it and announce it with their key, against this node's. `"paid"`: have the miner announce it whom it pays in one of its outputs |
-| `note`         | `string`   | Tell the pool with this note, in hex, as `p2poolv2_cli out-of-band sign-note` prints it, or have another miner do it against this request, as `sign-note --private` prints it |
+| `announce`     | `string`   | `"fast"`: announce at once with a ticket the miner's wallet signed (needs `signature` and `expiry`). `"private"`: have another miner check it and announce it with their relayer key, against a request the miner's wallet signed (needs `signature` and `expiry`). `"paid"`: have the miner announce it whom it pays in one of its outputs |
+| `signature`    | `string`   | With `fast` or `private`: the base64 wallet signature of the ticket line. The line names the network, the transaction id, the quoted fee and size, and `expiry`; sign the line for the quoted fee and size, as `/out_of_band/quote` returns them |
+| `expiry`       | `u32`      | With `fast` or `private`: the last height on the signed line |
+| `note`         | `string`   | Tell the pool with an externally signed claim, in hex, as `p2poolv2_cli out-of-band sign-note` prints it, or have another miner do it against this request, as `sign-note --private` prints it |
 | `envelope`     | `bool`     | It came in an envelope: a commit in the newest block names it |
 
-Give at most one of the last three. With none of them the transaction stays
-on this node.
+Give at most one of `announce`, `note` and `envelope`; `signature` and
+`expiry` go only with `fast` or `private`. With none of them the transaction
+stays on this node.
 
 **Response:** `id` (the txid, or the package's hash), `txids`, `size`, `fee`,
 `bar` (the least it had to pay for this node to take it), `pool_bar` (the least
@@ -513,7 +835,7 @@ Under `notes`, what the node trades with the pool:
 | `queued`, `under_way`, `live` | Transactions noted by others that wait, are being fetched or checked, and are offered to the pool |
 | `next_height` | The height of the next block |
 | `work_counted` | Whether the node has counted the shares of the last week. Until then, for some minutes after it starts, no note counts |
-| `own_key` | With a share key: its `key_hash`, the `worth` of its work in the last week in weak shares, the notes it `lost`, the `allowance_left`, and `paused_seconds` while a false claim pauses it |
+| `relayer_key` | With a dedicated relayer key (`relayer_key_path`): its `key_hash`, the `worth` of its work in the last week in weak shares, the notes it `lost`, the `allowance_left`, and `paused_seconds` while a false claim pauses it |
 | `relayers` | The connected miners who would announce for others now: `key_hash`, `worth`, `swaps` (for free, for a miner), and `price_sats` with the `address` to pay it to |
 | `sent_through_relayers` | The transactions other miners are to announce for this node: `id`, `size`, `fee`, `state`, and the key hashes of the miners `told` of it |
 | `relaying` | What this node announces for others: `swaps`, `price_sats`, `address`, the `room` left this week and the `paid_room` of it for those who pay, `under_way`, `lost`, and since the start the paid ones mined (`paid_mined`) and what they paid (`income_sats`) |
@@ -557,6 +879,8 @@ time filtering.
 | `limit`      | `number` | 100           | Max shares to return (1-1000)                |
 | `start_time` | `string` | epoch (0)     | RFC 3339 timestamp for range start           |
 | `end_time`   | `string` | current time  | RFC 3339 timestamp for range end             |
+
+A time before 1970 is refused with HTTP 400.
 
 ### WebSocket /ws
 

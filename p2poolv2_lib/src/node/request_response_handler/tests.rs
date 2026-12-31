@@ -1063,6 +1063,31 @@ async fn test_notes_are_traded_only_with_peers_that_read_them() {
     }
 }
 
+/// A peer that asks for notes before its handshake, or on an older message
+/// version, is answered as if this node had no such service: an older peer
+/// would take the signatures for bad ones.
+#[tokio::test]
+async fn test_notes_are_served_only_to_peers_that_read_them() {
+    let (mut handler, _task, _swarm_rx) = build_test_handler_with_notes();
+    let older = PeerId::random();
+    let same = PeerId::random();
+    let newer = PeerId::random();
+    handler.add_peer(older);
+    handler.add_peer(same);
+    handler.add_peer(newer);
+    assert!(handler.notes_for(&older).is_none());
+    assert!(handler.notes_for(&same).is_none());
+
+    let version = OUT_OF_BAND_MESSAGE_VERSION;
+    send_handshake(&mut handler, older, Some(version - 1));
+    send_handshake(&mut handler, same, Some(version));
+    send_handshake(&mut handler, newer, Some(version + 1));
+
+    assert!(handler.notes_for(&older).is_none());
+    assert!(handler.notes_for(&same).is_some());
+    assert!(handler.notes_for(&newer).is_some());
+}
+
 /// A peer reached only by a lookup trades no notes until it has a
 /// connection that is not one.
 #[tokio::test]

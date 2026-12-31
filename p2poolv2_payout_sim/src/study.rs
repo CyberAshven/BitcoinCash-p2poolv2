@@ -158,7 +158,7 @@ pub(crate) fn refusing_asic_gain(report: &Report, all_carry: &Report) -> f64 {
 }
 
 /// Honest (carrying nodes') weak shares that expire or are lost.
-fn honest_weak_lost(report: &Report) -> f64 {
+pub(crate) fn honest_weak_lost(report: &Report) -> f64 {
     let races = report
         .home_chain()
         .races
@@ -187,7 +187,7 @@ pub(crate) fn run_refusing_groups(groups: &[Scenario]) -> Vec<Report> {
 
 /// The stale fraction of the found shares of a report's untracked classes
 /// on carrying (or non-carrying) nodes; `None` when there are none.
-fn stale_of(report: &Report, on_carrying_node: bool) -> Option<f64> {
+pub(crate) fn stale_of(report: &Report, on_carrying_node: bool) -> Option<f64> {
     let (stale, found) = report
         .classes
         .iter()
@@ -262,7 +262,7 @@ pub fn refusing_races(base: &Scenario) -> String {
 }
 
 /// The fork choice rule a report's races ran under.
-fn fork_choice_name(report: &Report) -> String {
+pub(crate) fn fork_choice_name(report: &Report) -> String {
     report
         .scenario
         .share_races

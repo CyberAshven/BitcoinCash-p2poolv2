@@ -391,10 +391,31 @@ pub struct GetNetworkInfo {
     pub subversion: Option<String>,
 }
 
+/// The longest target interval of CHIP-2025-03, in ticks: a ten-minute
+/// block's. The shortest is 1.
+const LONGEST_TARGET_INTERVAL: i64 = 600;
+
+/// The `ticks` a node reports for the block `hash` at `height`, or `None`,
+/// with an error in the log, when no block there can have them: each block up
+/// to it adds its target interval, 1 to 600 ticks. Callers add to ticks and
+/// take them from each other, and an overflow would stop P2Pool. A block
+/// without reported ticks is an everyday case for every caller.
+pub fn possible_block_ticks(hash: impl fmt::Display, height: u32, ticks: i64) -> Option<i64> {
+    let least = i64::from(height);
+    let most = least * LONGEST_TARGET_INTERVAL;
+    if (least..=most).contains(&ticks) {
+        return Some(ticks);
+    }
+    error!(
+        "The node reports ticks {ticks} for block {hash} at height {height}, where a block has {least} to {most}. P2Pool takes them as not reported."
+    );
+    None
+}
+
 /// The fields of a verbose `getblockheader` result that are read.
 #[derive(Debug, Deserialize)]
 struct VerboseBlockHeader {
-    height: u64,
+    height: u32,
     /// BCHN's adaptive block size limit (ABLA) state of the block. Absent
     /// from Bitcoin Core, and from BCHN for a block it keeps no state for.
     #[serde(default)]
@@ -421,13 +442,14 @@ struct AblaState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockHeaderSummary {
     /// Height of the block.
-    pub height: u64,
+    pub height: u32,
     /// Size limit, in bytes, of a block built on this one: BCHN's
     /// `ablastate.nextblocksizelimit`, the larger of the node's floor and its
     /// ABLA limit. `None` when the node reports no ABLA state for the block.
     pub next_block_size_limit: Option<u64>,
     /// CHIP-2025-03's `ticks` of the block, the sum of the target
-    /// intervals up to it. `None` when the node does not report them.
+    /// intervals up to it. `None` when the node does not report them, or
+    /// reports what no block at this height has ([`possible_block_ticks`]).
     pub ticks: Option<i64>,
     /// The block's own target interval in ticks (`target_time`).
     pub target_time: Option<i64>,
@@ -656,11 +678,22 @@ impl BitcoindRpcClient {
             .await
     }
 
+    /// The serialized block with `block_hash`, as hex, from `getblock` at
+    /// verbosity `0`. Works on BCHN, BCHD, and Knuth (v1.9.0 and later).
+    pub async fn get_raw_block_hex(&self, block_hash: &str) -> Result<String, BitcoindRpcError> {
+        self.request(
+            "getblock",
+            vec![serde_json::json!(block_hash), serde_json::json!(0)],
+        )
+        .await
+    }
+
     /// Height of the block with `block_hash`, and the size limit BCHN applies
     /// to a block built on it, from a verbose `getblockheader`.
     ///
     /// An error means the node does not know the block, so a template
-    /// building on it is not on this node's chain.
+    /// building on it is not on this node's chain, or reports a height that
+    /// does not fit 32 bits.
     pub async fn get_block_header_summary(
         &self,
         block_hash: &str,
@@ -671,10 +704,13 @@ impl BitcoindRpcClient {
                 vec![serde_json::json!(block_hash), serde_json::json!(true)],
             )
             .await?;
+        let ticks = header
+            .ticks
+            .and_then(|ticks| possible_block_ticks(block_hash, header.height, ticks));
         Ok(BlockHeaderSummary {
             height: header.height,
             next_block_size_limit: header.ablastate.map(|state| state.nextblocksizelimit),
-            ticks: header.ticks,
+            ticks,
             target_time: header.target_time,
             next_target_time: header.next_target_time,
         })

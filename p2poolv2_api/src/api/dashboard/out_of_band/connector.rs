@@ -1,0 +1,324 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The status page and session store shared by the out-of-band wallet
+//! connectors. The browser only polls this page; each connector task talks to
+//! its relay and updates the job in memory.
+
+use crate::api::dashboard::{DashboardState, error_page, html, site};
+use crate::api::error::ApiError;
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
+use maud::{Html, html};
+use p2poolv2_lib::config::BitcoinCashNetwork;
+use p2poolv2_lib::out_of_band::notes::Submitted;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
+
+/// The CAIP-2 chain id for `network`, as the wallet connectors carry it.
+pub(super) fn chain_id(network: BitcoinCashNetwork) -> &'static str {
+    match network {
+        BitcoinCashNetwork::Mainnet => "bch:bitcoincash",
+        BitcoinCashNetwork::Regtest => "bch:bchreg",
+        BitcoinCashNetwork::Chipnet | BitcoinCashNetwork::Scalenet => "bch:bchtest",
+    }
+}
+
+/// The Bitcoin network class a cash address on `network` uses.
+pub(super) fn wanted_network_class(network: BitcoinCashNetwork) -> bitcoin::Network {
+    match network {
+        BitcoinCashNetwork::Mainnet => bitcoin::Network::Bitcoin,
+        BitcoinCashNetwork::Regtest => bitcoin::Network::Regtest,
+        BitcoinCashNetwork::Chipnet | BitcoinCashNetwork::Scalenet => bitcoin::Network::Testnet,
+    }
+}
+
+/// Cryptographically random bytes from the operating system.
+pub(super) fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes).expect("the operating system random source");
+    bytes
+}
+
+/// Seconds since the Unix epoch.
+pub(super) fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// The token a status page URL carries: 32 hex characters from fresh bytes.
+pub(super) fn token() -> String {
+    hex::encode(random_bytes::<16>())
+}
+
+/// How long a finished or stale session stays in memory.
+pub(super) const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 60);
+
+/// The most live wallet sessions one node keeps at once.
+pub(super) const MAX_SESSIONS: usize = 64;
+
+/// Which connector a status page belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Connector {
+    Wizard,
+    WalletConnect,
+    CashConnect,
+}
+
+impl Connector {
+    fn pairing_hint(self) -> &'static str {
+        match self {
+            Self::Wizard => "Open this link in a WizardConnect wallet, or scan the code:",
+            Self::WalletConnect => "Open this link in a WalletConnect wallet, or scan the code:",
+            Self::CashConnect => "Open this link in a CashConnect wallet, or scan the code:",
+        }
+    }
+}
+
+/// What the status page shows.
+#[derive(Debug, Clone)]
+pub(crate) enum JobStatus {
+    /// Show `uri` and its QR; waiting for a wallet to scan it.
+    Pairing { uri: String, qr: String },
+    /// The wallet connected and its addresses are being read.
+    Connecting { wallet: String },
+    /// The wallet is being asked to sign the line with `address`.
+    Signing { wallet: String, address: String },
+    /// The wallet is being asked for a signature the connector can check but
+    /// not use for a ticket, with a note about why.
+    Waiting { wallet: String, note: String },
+    /// The transaction was submitted.
+    Done {
+        submitted: Submitted,
+        way: Option<&'static str>,
+    },
+    /// The session stopped with `reason`.
+    Failed { reason: String },
+}
+
+/// One session's state and when it was last changed.
+#[derive(Debug, Clone)]
+pub(crate) struct Job {
+    pub(super) status: JobStatus,
+    /// The page `Back` returns to.
+    pub(super) back: &'static str,
+    connector: Connector,
+    pub(super) changed: Instant,
+}
+
+impl Job {
+    pub(super) fn new(status: JobStatus, back: &'static str) -> Self {
+        Self::with_connector(Connector::Wizard, status, back)
+    }
+
+    pub(super) fn with_connector(
+        connector: Connector,
+        status: JobStatus,
+        back: &'static str,
+    ) -> Self {
+        Self {
+            status,
+            back,
+            connector,
+            changed: Instant::now(),
+        }
+    }
+
+    pub(super) fn is_live(&self) -> bool {
+        matches!(
+            self.status,
+            JobStatus::Pairing { .. }
+                | JobStatus::Connecting { .. }
+                | JobStatus::Signing { .. }
+                | JobStatus::Waiting { .. }
+        )
+    }
+
+    pub(crate) fn status(&self) -> &JobStatus {
+        &self.status
+    }
+
+    pub(crate) fn back(&self) -> &'static str {
+        self.back
+    }
+}
+
+/// The sessions one connector is running, by their unguessable token.
+#[derive(Clone, Default)]
+pub(crate) struct Sessions {
+    jobs: Arc<Mutex<HashMap<String, Arc<Mutex<Job>>>>>,
+}
+
+impl Sessions {
+    /// Keep `job` under `token` unless too many live sessions are waiting.
+    pub(super) async fn add(&self, token: String, job: Arc<Mutex<Job>>) -> bool {
+        let mut jobs = self.jobs.lock().await;
+        let now = Instant::now();
+        jobs.retain(|_, job| {
+            job.try_lock().map_or(true, |job| {
+                now.duration_since(job.changed) < SESSION_LIFETIME
+            })
+        });
+        if jobs.len() >= MAX_SESSIONS {
+            jobs.retain(|_, job| job.try_lock().map_or(true, |job| job.is_live()));
+        }
+        if jobs.len() >= MAX_SESSIONS {
+            return false;
+        }
+        jobs.insert(token, job);
+        true
+    }
+
+    /// The job under `token`, if it exists and is not stale.
+    pub(crate) async fn get(&self, token: &str) -> Option<Job> {
+        let mut jobs = self.jobs.lock().await;
+        let now = Instant::now();
+        jobs.retain(|_, job| {
+            job.try_lock().map_or(true, |job| {
+                now.duration_since(job.changed) < SESSION_LIFETIME
+            })
+        });
+        let job = jobs.get(token)?.lock().await.clone();
+        (Instant::now().duration_since(job.changed) < SESSION_LIFETIME).then_some(job)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn insert_for_test(
+        &self,
+        token: String,
+        status: JobStatus,
+        back: &'static str,
+    ) {
+        let job = Arc::new(Mutex::new(Job::new(status, back)));
+        self.add(token, job).await;
+    }
+}
+
+/// The status page body for a connector session.
+pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> Html {
+    let body = html! {
+        div.panel.transaction {
+            h2 { "Wallet connection" }
+            @match job.status() {
+                JobStatus::Pairing { uri, qr } => {
+                    p { (job.connector.pairing_hint()) }
+                    p { a href=(uri) { (uri) } }
+                    div { (Html::from_already_escaped(qr.clone())) }
+                    p.form-note { "Waiting for the wallet to connect..." }
+                }
+                JobStatus::Connecting { wallet } => {
+                    p { "Connected to " strong { (wallet) } ". Reading its addresses..." }
+                    p.form-note { "Waiting for the wallet..." }
+                }
+                JobStatus::Signing { wallet, address } => {
+                    p { "Connected to " strong { (wallet) } " with share address " code { (address) } "." }
+                    p { "Approve the signature request in the wallet." }
+                    p.form-note { "Waiting for the signature..." }
+                }
+                JobStatus::Waiting { wallet, note } => {
+                    p { "Connected to " strong { (wallet) } "." }
+                    p { (note) }
+                    p.form-note { "Waiting for the signature..." }
+                }
+                JobStatus::Done { submitted, way } => {
+                    div.verdict.good role="status" {
+                        strong { "Sent." }
+                        @if let Some(way) = way { " Way: " code { (way) } "." }
+                    }
+                    p { "The node accepted the signed ticket and handed the transaction to the pool." }
+                    p.form-note { "Transaction id " code { (submitted.accepted.id) } }
+                }
+                JobStatus::Failed { reason } => {
+                    div.verdict.bad role="status" {
+                        strong { "Wallet signing did not complete. " }
+                        (reason)
+                    }
+                }
+            }
+            p { a href=(job.back()) { "Back to Get a transaction mined" } }
+        }
+    };
+    crate::api::dashboard::pages::layout(
+        site,
+        "Wallet connection",
+        crate::api::dashboard::pages::Tab::None,
+        &[
+            crate::api::dashboard::pages::Crumb {
+                label: "Dashboard".to_string(),
+                href: Some("/dashboard".to_string()),
+            },
+            crate::api::dashboard::pages::Crumb {
+                label: "Wallet connection".to_string(),
+                href: None,
+            },
+        ],
+        job.is_live().then_some(2),
+        None,
+        None,
+        "",
+        body,
+    )
+}
+
+/// The status page for a connector session token.
+pub(super) async fn status_page_for(
+    state: &Arc<DashboardState>,
+    sessions: Option<&Sessions>,
+    token: &str,
+) -> Response {
+    let app = &state.app;
+    let job = match sessions {
+        Some(sessions) => sessions.get(token).await,
+        None => None,
+    };
+    match job {
+        Some(job) => {
+            let page = job_page(&site(app), &job);
+            let mut response = html(page).into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+            response
+        }
+        None => error_page(
+            app,
+            ApiError::NotFound(
+                "This wallet connection expired or does not exist. Open Get a transaction mined and try again."
+                    .to_string(),
+            ),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chains_cover_every_network() {
+        assert_eq!(chain_id(BitcoinCashNetwork::Mainnet), "bch:bitcoincash");
+        assert_eq!(chain_id(BitcoinCashNetwork::Regtest), "bch:bchreg");
+        assert_eq!(chain_id(BitcoinCashNetwork::Chipnet), "bch:bchtest");
+        assert_eq!(chain_id(BitcoinCashNetwork::Scalenet), "bch:bchtest");
+        assert_eq!(
+            wanted_network_class(BitcoinCashNetwork::Mainnet),
+            bitcoin::Network::Bitcoin
+        );
+        assert_eq!(
+            wanted_network_class(BitcoinCashNetwork::Regtest),
+            bitcoin::Network::Regtest
+        );
+        assert_eq!(
+            wanted_network_class(BitcoinCashNetwork::Chipnet),
+            bitcoin::Network::Testnet
+        );
+        assert_eq!(
+            wanted_network_class(BitcoinCashNetwork::Scalenet),
+            bitcoin::Network::Testnet
+        );
+    }
+}

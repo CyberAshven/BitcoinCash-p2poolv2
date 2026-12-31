@@ -22,10 +22,12 @@ use crate::shares::share_version::{
 };
 use crate::shares::validation::tally_share_version_votes_between;
 use crate::shares::weak::{WeakShare, WeakSummary};
+use crate::store::HeaderSyncRefusal;
 use crate::store::block_tx_metadata::{BlockMetadata, Status};
 use crate::store::dag_store::{BlockValidSearch, MAX_UNCLES_DEPTH, ShareDag, UncleInfo};
 use crate::store::found_block::{
-    EffortInputs, EffortSnapshot, FoundBlock, FoundBlockStatus, LatestFoundBlocks,
+    EffortInputs, EffortSnapshot, FoundBlock, FoundBlockStatus, FoundBlockSummary,
+    LatestFoundBlocks,
 };
 use crate::store::mined_payload::{MinedPayload, PoolIncome};
 use crate::store::payout_tree::StoredPayoutTree;
@@ -53,7 +55,7 @@ pub(crate) const COMMON_ANCESTOR_DEPTH: usize = 2160; // 6 shares per minute * 6
 
 /// Maximum age in seconds for the confirmed chain tip to be considered
 /// current. Used to suppress block fetching during initial header sync.
-const MAX_TIP_AGE_SECS: u64 = 300;
+pub(crate) const MAX_TIP_AGE_SECS: u64 = 300;
 
 /// Counts of the share version vote a handle keeps
 /// ([`ChainStoreHandle::tally_share_version_votes`]): one for each parent the
@@ -65,7 +67,7 @@ const VERSION_TALLIES_KEPT: usize = 128;
 ///
 /// Split out of `is_current` so the boundary is decidable without reading a
 /// clock: `is_current` fetches the tip and the time, this decides.
-fn is_tip_current(tip_time: u32, now_secs: u64) -> bool {
+pub(crate) fn is_tip_current(tip_time: u32, now_secs: u64) -> bool {
     now_secs.saturating_sub(tip_time as u64) <= MAX_TIP_AGE_SECS
 }
 
@@ -281,6 +283,15 @@ impl ChainStoreHandle {
         vout: u32,
     ) -> Result<bitcoin::TxOut, StoreError> {
         self.store_handle.get_output(txid, vout)
+    }
+
+    /// Get one transaction output and its coinbase origin. See
+    /// `Store::get_output_with_origin`.
+    pub fn get_output_with_origin(
+        &self,
+        outpoint: &bitcoin::OutPoint,
+    ) -> Result<(bitcoin::TxOut, OutputOrigin), StoreError> {
+        self.store_handle.store().get_output_with_origin(outpoint)
     }
 
     /// Whether any outpoint is spent by a transaction on the confirmed chain.
@@ -541,6 +552,24 @@ impl ChainStoreHandle {
         is_tip_current(tip_header.time, now_secs)
     }
 
+    /// Return true when a deep share-chain split has stopped this node from
+    /// choosing a chain or handing out mining work.
+    pub fn is_deep_split_stopped(&self) -> bool {
+        self.store_handle.store().is_deep_split_stopped()
+    }
+
+    /// Classify whether organising a header batch hit a refused branch or a
+    /// deep share-chain split stop.
+    pub fn header_sync_refusal(
+        &self,
+        blockhashes: &[BlockHash],
+        candidate_changed: bool,
+    ) -> HeaderSyncRefusal {
+        self.store_handle
+            .store()
+            .header_sync_refusal(blockhashes, candidate_changed)
+    }
+
     /// Read what ASERT needs from `share_hash` as the parent of the next
     /// share: its height, time and bits, and its own parent's time.
     ///
@@ -604,6 +633,35 @@ impl ChainStoreHandle {
         self.store_handle.get_latest_found_blocks(limit, scan_limit)
     }
 
+    /// Get the accepted found block with `bitcoin_blockhash`, if any.
+    pub fn get_accepted_found_block_by_blockhash(
+        &self,
+        bitcoin_blockhash: &BlockHash,
+    ) -> Result<Option<FoundBlock>, StoreError> {
+        self.store_handle
+            .get_accepted_found_block_by_blockhash(bitcoin_blockhash)
+    }
+
+    /// Get the found-block summary data, newest first, with optional
+    /// window aggregates.
+    pub fn get_found_block_summary(
+        &self,
+        window_seconds: Option<u64>,
+        now: u64,
+    ) -> Result<FoundBlockSummary, StoreError> {
+        self.store_handle
+            .get_found_block_summary(window_seconds, now)
+    }
+
+    /// Get the input share hashes whose bitcoin blocks were accepted.
+    pub fn get_accepted_found_block_share_hashes(
+        &self,
+        share_hashes: &[BlockHash],
+    ) -> Result<Vec<BlockHash>, StoreError> {
+        self.store_handle
+            .get_accepted_found_block_share_hashes(share_hashes)
+    }
+
     /// Get claimed block candidates still awaiting BCHN verification.
     pub fn get_candidate_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError> {
         self.store_handle.get_candidate_found_blocks()
@@ -623,6 +681,17 @@ impl ChainStoreHandle {
     ) -> Result<Vec<(FoundBlock, FoundBlockStatus)>, StoreError> {
         self.store_handle
             .get_latest_accepted_and_orphaned_found_blocks(limit)
+    }
+
+    /// Whether a block at `bitcoin_height` is known to this store as a
+    /// candidate, accepted, or orphaned pool block.
+    pub fn has_found_block(
+        &self,
+        bitcoin_height: u64,
+        bitcoin_blockhash: &BlockHash,
+    ) -> Result<bool, StoreError> {
+        self.store_handle
+            .has_found_block(bitcoin_height, bitcoin_blockhash)
     }
 
     /// The known Bitcoin Cash header with hash `block_hash`, if any.
@@ -656,16 +725,29 @@ impl ChainStoreHandle {
         }
     }
 
+    /// The difficulty the chain required of a block whose bitcoin prev
+    /// is `prev`, `None` when it cannot be determined: no known header
+    /// with that hash, no Bitcoin Cash rules on this node (Bitcoin), or
+    /// rules that do not check nBits (scalenet).
+    ///
+    /// Derived from the prev header's nBits under
+    /// [`BchHeaderRules::sizing_bits`], which leaves out the test
+    /// networks' minimum-difficulty allowance, so a minimum-difficulty
+    /// template on chipnet does not read as difficulty 1.
+    pub fn chain_difficulty_for_prev(&self, prev: &BlockHash) -> Option<f64> {
+        let network = self.bitcoin_cash_network()?;
+        let known_prev = self.get_bch_header(prev).ok()??;
+        let required = BchHeaderRules::for_network(network).sizing_bits(&known_prev)?;
+        Some(bitcoin::Target::from_compact(required).difficulty_float())
+    }
+
     /// The difficulty the chain required of `block`'s height, `None`
     /// when it cannot be determined: no header to name the bitcoin
     /// prev, no known prev header, no Bitcoin Cash rules on this node
     /// (Bitcoin), or rules that do not check nBits (scalenet).
     fn chain_difficulty(&self, block: &FoundBlock) -> Option<f64> {
-        let network = self.bitcoin_cash_network()?;
         let prev = self.effort_prev_blockhash(block)?;
-        let known_prev = self.get_bch_header(&prev).ok()??;
-        let required = BchHeaderRules::for_network(network).sizing_bits(&known_prev)?;
-        Some(bitcoin::Target::from_compact(required).difficulty_float())
+        self.chain_difficulty_for_prev(&prev)
     }
 
     /// The bitcoin prev whose required nBits size `block`'s effort
@@ -697,6 +779,11 @@ impl ChainStoreHandle {
     /// The hash at `height` on the node's BCHN best chain, as last indexed.
     pub fn get_bch_best_hash(&self, height: u32) -> Result<Option<BlockHash>, StoreError> {
         self.store_handle.get_bch_best_hash(height)
+    }
+
+    /// Height of the tip of the BCH best-chain index, if any.
+    pub fn get_bch_best_tip(&self) -> Result<Option<u32>, StoreError> {
+        self.store_handle.get_bch_best_tip()
     }
 
     /// The Bitcoin Cash headers a message carrying `shares` attaches, at
@@ -1606,15 +1693,21 @@ impl ChainStoreHandle {
     /// Returns the new chain height, which can be higher than the
     /// height of the `header`
     pub async fn promote_block(&self, header: ShareHeader) -> Result<Option<u32>, StoreError> {
+        if self.is_deep_split_stopped() {
+            return Ok(None);
+        }
         let blockhash = header.block_hash();
         let uncle_count = header.uncles.len();
         let difficulty = header.get_difficulty(self.network);
         self.organise_header(header).await?;
         let height = self.organise_block().await?;
-        let log_height = height.map(|h| h as i64).unwrap_or(-1);
-        info!("Promoted block {blockhash} to confirmed height {log_height}: diff={difficulty}");
-        if uncle_count > 0 {
-            info!("Confirmed block {blockhash} references {uncle_count} uncle(s)");
+        if let Some(confirmed_height) = height {
+            info!(
+                "Promoted block {blockhash} to confirmed height {confirmed_height}: diff={difficulty}"
+            );
+            if uncle_count > 0 {
+                info!("Confirmed block {blockhash} references {uncle_count} uncle(s)");
+            }
         }
         Ok(height)
     }
@@ -1672,6 +1765,7 @@ mockall::mock! {
         pub fn check_prevouts(&self, outpoints: &[bitcoin::OutPoint], spending_height: u32, min_coinbase_root_height: u32, coinbase_maturity: usize) -> Result<PrevoutCheck, StoreError>;
         pub fn all_block_and_uncle_data_available(&self, blockhashes: &[BlockHash], prune_height: u32) -> Result<bool, StoreError>;
         pub fn get_output(&self, txid: &bitcoin::Txid, vout: u32) -> Result<bitcoin::TxOut, StoreError>;
+        pub fn get_output_with_origin(&self, outpoint: &bitcoin::OutPoint) -> Result<(bitcoin::TxOut, OutputOrigin), StoreError>;
         pub fn is_any_prevout_spent(&self, outpoints: &[bitcoin::OutPoint]) -> Result<bool, StoreError>;
         pub fn are_all_txids_confirmed(&self, txids: &[bitcoin::Txid]) -> Result<bool, StoreError>;
         pub fn get_share_transactions(&self, share_hash: &BlockHash) -> Result<Vec<ShareTransaction>, StoreError>;
@@ -1688,12 +1782,18 @@ mockall::mock! {
         pub fn get_share_header(&self, share_hash: &BlockHash) -> Result<ShareHeader, StoreError>;
         pub fn get_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_latest_found_blocks(&self, limit: usize, scan_limit: usize) -> Result<LatestFoundBlocks, StoreError>;
+        pub fn get_accepted_found_block_by_blockhash(&self, bitcoin_blockhash: &BlockHash) -> Result<Option<FoundBlock>, StoreError>;
+        pub fn get_found_block_summary(&self, window_seconds: Option<u64>, now: u64) -> Result<FoundBlockSummary, StoreError>;
+        pub fn get_accepted_found_block_share_hashes(&self, share_hashes: &[BlockHash]) -> Result<Vec<BlockHash>, StoreError>;
         pub fn get_candidate_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_orphaned_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_latest_accepted_and_orphaned_found_blocks(&self, limit: usize) -> Result<Vec<(FoundBlock, FoundBlockStatus)>, StoreError>;
+        pub fn has_found_block(&self, bitcoin_height: u64, bitcoin_blockhash: &BlockHash) -> Result<bool, StoreError>;
         pub fn get_bch_header(&self, block_hash: &BlockHash) -> Result<Option<KnownBchHeader>, StoreError>;
+        pub fn chain_difficulty_for_prev(&self, prev: &BlockHash) -> Option<f64>;
         pub async fn add_bch_headers(&self, headers: Vec<KnownBchHeader>) -> Result<(), StoreError>;
         pub fn get_bch_best_hash(&self, height: u32) -> Result<Option<BlockHash>, StoreError>;
+        pub fn get_bch_best_tip(&self) -> Result<Option<u32>, StoreError>;
         pub fn carried_bch_headers(&self, shares: &[ShareHeader], weak_shares: &[WeakShare], room: usize) -> Vec<bitcoin::block::Header>;
         pub async fn set_bch_best_chain(&self, updates: Vec<(u32, BlockHash)>, tip_height: u32) -> Result<(), StoreError>;
         pub async fn record_accepted_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
@@ -1715,6 +1815,8 @@ mockall::mock! {
         pub fn get_chain_tip_header(&self) -> Result<ShareHeader, StoreError>;
         pub fn get_candidate_tip_header(&self) -> Result<ShareHeader, StoreError>;
         pub fn is_current(&self) -> bool;
+        pub fn is_deep_split_stopped(&self) -> bool;
+        pub fn header_sync_refusal(&self, blockhashes: &[BlockHash], candidate_changed: bool) -> HeaderSyncRefusal;
         pub fn get_mining_base(&self) -> Result<MiningBase, StoreError>;
         pub fn is_share_recent(&self, share_hash: &BlockHash) -> bool;
         pub fn is_beyond_uncle_depth_of_mining_base(&self, parent: &BlockHash) -> Result<bool, StoreError>;

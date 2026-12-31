@@ -17,16 +17,16 @@ share and share transaction inside these messages are in
 [03](03-share-format.md); when each message is sent is in
 [08](08-sync-and-relay.md).
 
-Source of truth: commit `1c4d225c` (branch `alpha`). All paths are relative
+Source of truth: commit `64dc1805` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Encoding
 
 Messages use Bitcoin consensus encoding, as implemented by rust-bitcoin
-0.32 (`Encodable` and `Decodable`; `lib/node/messages.rs:136`, "P2P network
+0.32 (`Encodable` and `Decodable`; `lib/node/messages.rs:140`, "P2P network
 messages, encoded using bitcoin consensus_encode"). It is not bincode,
 protobuf or JSON. The `serde` derive on `GetData`
-(`lib/node/messages.rs:1240`) is for the local API and never reaches the
+(`lib/node/messages.rs:1244`) is for the local API and never reaches the
 wire.
 
 | Type in this section | Encoding |
@@ -35,7 +35,7 @@ wire.
 | CompactSize | Bitcoin's variable-length integer: 1 byte below `0xfd`, else `0xfd` + u16, `0xfe` + u32, `0xff` + u64, all little-endian. The shortest form is required: rust-bitcoin rejects a longer one (`NonMinimalVarInt`) |
 | Hash | 32 bytes in internal byte order (the reverse of the display order explorers show) |
 | Flag | 1 byte. Senders write `0x00` or `0x01`. The reference decoder reads any non-zero byte as true (rust-bitcoin `read_bool`) |
-| Presence byte | 1 byte, exactly `0x00` (absent) or `0x01` (present); any other value is a decoding error (`decode_optional_blockhash`, `lib/node/messages.rs:275`-`285`) |
+| Presence byte | 1 byte, exactly `0x00` (absent) or `0x01` (present); any other value is a decoding error (`decode_optional_blockhash`, `lib/node/messages.rs:279`-`289`) |
 | BCH header | The 80-byte Bitcoin Cash block header |
 | Transaction | Bitcoin Cash transaction serialization: version, inputs, outputs, lock time, no witness data |
 | List of X | CompactSize count, then each X |
@@ -58,7 +58,7 @@ frame in each direction ([01](01-transport-and-handshake.md), section 5).
 
 There is no network magic and no command string; the first payload byte is
 the message discriminant. Built by `RawMessage::new_with_version` and its
-encoder (`lib/node/messages.rs:323`-`341`, `:1127`-`1137`); read by
+encoder (`lib/node/messages.rs:327`-`345`, `:1131`-`1141`); read by
 `ConsensusCodec::read_message`
 (`lib/node/behaviour/request_response.rs:298`-`355`).
 
@@ -85,7 +85,7 @@ the limit by construction (section 10).
 A sender MUST NOT add bytes after the message. A receiver MUST refuse a
 payload with bytes left over (step 6), so each message has exactly one
 accepted encoding. `RawMessage`'s decoder refuses it too
-(`lib/node/messages.rs:1166`-`1172`). Before upstream P2Poolv2 #864 the
+(`lib/node/messages.rs:1170`-`1176`). Before upstream P2Poolv2 #864 the
 reference decoder ignored such bytes; it never sent any.
 
 ### 2.1 Failure handling
@@ -104,7 +104,7 @@ message. It MAY disconnect the sender; the reference node does not.
 Bitcoin Cash nodes negotiate request-response version 1.1.0 only
 ([01](01-transport-and-handshake.md), section 2.5). The version changes only
 the layout of `GetShareHeaders` (`Message::consensus_encode_with_version`,
-`lib/node/messages.rs:908`-`916`). A compatible peer MUST encode and decode
+`lib/node/messages.rs:912`-`920`). A compatible peer MUST encode and decode
 `GetShareHeaders` in its 1.1.0 layout (section 6.3). The 1.0.0 layout, which
 leaves out the resume point, is used only between Bitcoin nodes.
 
@@ -112,7 +112,7 @@ leaves out the resume point, is used only between Bitcoin nodes.
 
 The payload's first byte selects the message (`message_discriminants`,
 `lib/node/messages.rs:49`-`88`). A byte not in this table is a decoding
-error (`lib/node/messages.rs:1106`, "Invalid Message discriminant").
+error (`lib/node/messages.rs:1110`, "Invalid Message discriminant").
 
 | Value | Message | Kind | The reference node answers it with | The reference node sends it |
 |---|---|---|---|---|
@@ -134,11 +134,11 @@ error (`lib/node/messages.rs:1106`, "Invalid Message discriminant").
 | 15 | `CarriedWeakShares` | Response to `GetCarriedWeakShares` | | Yes |
 | 16 | `ShareWithoutPayouts` | Request | `Ack` | Yes |
 | 17 | `HandshakeWithMessageVersion` | Request | `Ack` | Yes: a Bitcoin Cash node's only handshake |
-| 18 | `OutOfBand` | Request or response, by its kind (section 6.16) | `OutOfBand`, or `Ack` for a kind that asks for nothing | To a peer on message version 2 or newer, while it runs the out-of-band service |
+| 18 | `OutOfBand` | Request or response, by its kind (section 6.16) | `OutOfBand`, or `Ack` for a kind that asks for nothing | To a peer on message version 3 or newer, while it runs the out-of-band service |
 
 Values 10 and 11 are the same messages as 4 and 5 with carried Bitcoin Cash
 headers in front; a sender uses them only when it carries at least one
-header (`lib/node/messages.rs:941`-`962`).
+header (`lib/node/messages.rs:945`-`966`).
 
 ## 5. Shared fields
 
@@ -150,7 +150,7 @@ header (`lib/node/messages.rs:941`-`962`).
 | 1 | 32 | Hash | Share hash (kind 0), txid (kind 1), or the weak share's proof-of-work hash (kind 2) |
 
 Any other kind is a decoding error (`getdata_discriminants`,
-`lib/node/messages.rs:129`-`134`; decoder `:1270`-`1280`). The proof-of-work
+`lib/node/messages.rs:133`-`138`; decoder `:1274`-`1284`). The proof-of-work
 hash of a weak share is the hash of the Bitcoin Cash header it carries
 (`WeakShare::pow_hash`, `lib/shares/weak.rs:362`).
 
@@ -162,7 +162,7 @@ hash of a weak share is the hash of the Bitcoin Cash header it carries
 | 1 | var | List of Hash | The hashes |
 
 Any other kind is a decoding error (`inventory_discriminants`,
-`lib/node/messages.rs:121`-`126`; decoder `:1217`-`1235`). No count limit
+`lib/node/messages.rs:125`-`130`; decoder `:1221`-`1239`). No count limit
 applies at decoding beyond the frame size. A receiver of kind 2 uses at
 most the first 640 hashes (`WEAK_CAP`; `forward_weak_share_hashes`,
 `lib/node/p2p_message_handlers/receivers/inventory.rs:74`-`79`).
@@ -176,14 +176,14 @@ their bodies, oldest first (`shares::bch_carried_headers`;
 
 | Form | Layout | Count allowed | Source |
 |---|---|---|---|
-| Required list (discriminants 10, 11) | CompactSize n, then n BCH headers | 1 to 128 | `decode_bch_headers`, `lib/node/messages.rs:860`-`872` |
-| Optional list (discriminants 13, 16) | CompactSize n, then n BCH headers | 0 to 128 | `decode_optional_bch_headers`, `lib/node/messages.rs:877`-`889` |
+| Required list (discriminants 10, 11) | CompactSize n, then n BCH headers | 1 to 128 | `decode_bch_headers`, `lib/node/messages.rs:864`-`876` |
+| Optional list (discriminants 13, 16) | CompactSize n, then n BCH headers | 0 to 128 | `decode_optional_bch_headers`, `lib/node/messages.rs:881`-`893` |
 
 The count is checked before any header is read. 128 is
 `MAX_CARRIED_BCH_HEADERS` (`lib/shares/bch_carried_headers.rs:58`). A
 reference sender also keeps a share's message within the payload size
 (section 10): the largest Bitcoin Cash share carries at most 88 headers
-(`carried_header_room`, `lib/node/messages.rs:1290`).
+(`carried_header_room`, `lib/node/messages.rs:1294`).
 
 ### 5.4 Share block, share header, weak share
 
@@ -246,7 +246,7 @@ hold, and to every `GetData` for a transaction id (`handle_getdata_block`,
 | var | 0 or 32 | Hash | `resume_after`: the last header the requester received, when present |
 
 Source: `GetShareHeaders::consensus_encode_with_version` and its decoder
-(`lib/node/messages.rs:223`-`255`). Under 1.0.0 the presence byte and hash
+(`lib/node/messages.rs:227`-`259`). Under 1.0.0 the presence byte and hash
 are absent. The locator has no count limit at decoding beyond the frame
 size. The answer is `ShareHeaders` or `ShareHeadersWithBch`, with at most
 `MAX_HEADERS_IN_RESPONSE` (600) headers on 1.1.0 (`handle_getheaders`,
@@ -277,7 +277,7 @@ response (`handle_response`, `lib/node/p2p_message_handlers/mod.rs:494`).
 | var | var | Share header batch | Below |
 
 The share header batch (`ShareHeaderBatch`, encoder and decoder
-`lib/node/messages.rs:500`-`592`):
+`lib/node/messages.rs:504`-`596`):
 
 | Field | Size | Type | Notes |
 |---|---|---|---|
@@ -292,14 +292,14 @@ The share header batch (`ShareHeaderBatch`, encoder and decoder
 620 is `MAX_SHARE_HEADER_BATCH_LENGTH`, `MAX_HEADERS_IN_RESPONSE` (600)
 plus `MAX_BLOCKS_PER_HEIGHT` (20) (`lib/node/messages.rs:44`-`45`;
 `lib/store/dag_store.rs:45`). Both counts are checked before anything is
-allocated (`lib/node/messages.rs:531`-`556`).
+allocated (`lib/node/messages.rs:535`-`560`).
 
 Each header's branch is the coinbase merkle branch its coinbase proof is
 checked against ([06](06-coinbase-and-commitments.md)). Shares mined on one
 block template share a branch, which the table carries once.
 
 Encoder rules (`ShareHeaderBatch::from_headers_with_branches`,
-`lib/node/messages.rs:428`-`453`; encoder `:500`-`521`):
+`lib/node/messages.rs:432`-`457`; encoder `:504`-`525`):
 
 - Branches are listed in the order each first appears among the headers,
   each distinct branch once.
@@ -309,7 +309,7 @@ Encoder rules (`ShareHeaderBatch::from_headers_with_branches`,
   Otherwise `has_root` is 1 and the root is written. For every share but
   genesis the root is derivable.
 
-Decoder rules (`lib/node/messages.rs:558`-`578`):
+Decoder rules (`lib/node/messages.rs:562`-`582`):
 
 - A `branch_index` not below `branch_count` is a decoding error.
 - With `has_root` 0, the receiver derives the merkle root from the coinbase
@@ -393,7 +393,8 @@ for good: a later message version changes the value, never the layout.
 | Message version | Messages |
 |---|---|
 | 1 | Types 0 to 17 of this section, `GetShareHeaders` in its 1.1.0 layout |
-| 2 (`BCH_MESSAGE_VERSION`) | Version 1 and type 18, `OutOfBand` (section 6.16) |
+| 2 | Version 1 and type 18, `OutOfBand`, whose claims were signed without the base chain and the genesis tag. Retired: to a version 2 peer, a newer node has no out-of-band service |
+| 3 (`BCH_MESSAGE_VERSION`) | Version 1 and type 18, `OutOfBand`, as section 6.16 has it |
 
 Everything the share chain needs is in version 1. A port MAY give version 1
 in its handshake and leave type 18 out: it is then never sent one, and
@@ -406,6 +407,11 @@ The rules that let nodes on different message versions keep peering:
   arrives, it MUST treat the peer as `BCH_MIN_MESSAGE_VERSION`.
 - A node MUST keep reading the messages of every version from
   `BCH_MIN_MESSAGE_VERSION` to its own.
+- Type 18 is the one exception: a node on version 3 trades it only with
+  peers on version 3 or newer. A version 2 node reads the claims of version 3
+  as badly signed and stops listening to the peer that sent one. So it is
+  answered as by a node without the service (section 6.16), and so is a peer
+  whose handshake has not arrived.
 - A node disconnects a peer whose handshake gives a version below
   `BCH_MIN_MESSAGE_VERSION` (1 today), after the `Ack`
   (`handle_handshake`, `lib/node/p2p_message_handlers/receivers/handshake.rs`).
@@ -423,7 +429,7 @@ that replaced it.
 | 0 | 1 | u8 | `0x09` |
 
 One byte. The response to every request that has no answer of its own
-(`Message::Ack`, `lib/node/messages.rs:179`-`185`).
+(`Message::Ack`, `lib/node/messages.rs:183`-`189`).
 
 ### 6.11 `WeakShare` (12)
 
@@ -448,12 +454,12 @@ kind 2 it carries the weak share asked for.
 | var | var | CompactSize | `prefilled` count, at most 640 |
 | var | var | Weak shares | `prefilled`: some of those weak shares whole, in the order carried |
 
-Encoder `lib/node/messages.rs:677`-`687`, `:990`-`995`; decoder
-`:689`-`703`, `:1082`-`1088`. Decoding fails when the share block carries
+Encoder `lib/node/messages.rs:681`-`691`, `:994`-`999`; decoder
+`:693`-`707`, `:1086`-`1092`. Decoding fails when the share block carries
 weak shares or their pruned form, or when either count exceeds `WEAK_CAP`
 (640, `lib/shares/weak.rs:92`); counts are checked before anything is
 allocated (`decode_weak_hashes`, `decode_whole_weak_shares`,
-`lib/node/messages.rs:831`-`843`, `:894`-`906`).
+`lib/node/messages.rs:835`-`847`, `:898`-`910`).
 
 After decoding, the reference node also requires that the list has exactly
 the header's `weak_count` hashes, none twice, and that every prefilled weak
@@ -469,7 +475,7 @@ Filling the list is in [08](08-sync-and-relay.md). Answered with `Ack`.
 | 1 | 32 | Hash | Hash of the share that carries the weak shares |
 | 33 | var | List of Hash | Proof-of-work hashes of the weak shares wanted; at most 640 |
 
-Encoder `lib/node/messages.rs:1002`-`1007`; decoder `:1096`-`1099`. Answered
+Encoder `lib/node/messages.rs:1006`-`1011`; decoder `:1100`-`1103`. Answered
 with `CarriedWeakShares` (`handle_get_carried_weak_shares`,
 `lib/node/p2p_message_handlers/receivers/share_with_weak_hashes.rs:226`).
 
@@ -482,7 +488,7 @@ with `CarriedWeakShares` (`handle_get_carried_weak_shares`,
 | 33 | var | CompactSize | Count, at most 640 |
 | var | var | Weak shares | Each weak share asked for that the share carries |
 
-Encoder `lib/node/messages.rs:1008`-`1021`; decoder `:1100`-`1103`. The
+Encoder `lib/node/messages.rs:1012`-`1025`; decoder `:1104`-`1107`. The
 reference node returns the carried weak shares whose proof-of-work hashes
 were asked for, in the order the share carries them, and none when it does
 not hold the share's body
@@ -497,11 +503,11 @@ not hold the share's body
 | var | var | Share with weak hashes | The fields of section 6.12 after the header list, with a coinbase of no outputs |
 | var | 8 | u64 LE | `coinbase_value`: total of the removed outputs in satoshis |
 
-Encoder `lib/node/messages.rs:788`-`794`, `:996`-`1001`; decoder
-`:796`-`815`, `:1089`-`1095`. The coinbase keeps its version, input and
+Encoder `lib/node/messages.rs:792`-`798`, `:1000`-`1005`; decoder
+`:800`-`819`, `:1093`-`1099`. The coinbase keeps its version, input and
 lock time, and its output list is written as a count of 0. A sender
 computes `coinbase_value` as the sum of the output values, held at
-`2^64 - 1` if it overflows (`ShareWithoutPayouts::new`, `:739`-`751`).
+`2^64 - 1` if it overflows (`ShareWithoutPayouts::new`, `:743`-`755`).
 
 Decoding fails when the share header has no difficulty band (its owner is
 not a Bitcoin Cash P2PKH share owner, `ShareHeader::carries_band`,
@@ -514,7 +520,7 @@ Answered with `Ack`.
 
 ### 6.16 `OutOfBand` (18)
 
-Message version 2 only (section 6.9a). These messages pass on transactions
+Message version 3 only (section 6.9a). These messages pass on transactions
 that Bitcoin Cash consensus allows and default relay refuses, and the notes
 that announce them ([out-of-band](../../out-of-band/README.md)). They change
 no share and no coinbase, so a port MAY leave them out by staying at message
@@ -557,37 +563,43 @@ another length, or another `offset` than it asked for. A node answers
 `NotFound` for a payload it does not offer, and for an `offset` at or past
 the payload's end (`Shelf::chunk`, `lib/out_of_band/shelf.rs`).
 
-**Signed claim.** What a share key signs to announce a payload
-(`SignedClaim`, `lib/out_of_band/note.rs`):
+**Signed claim.** What a miner's wallet or a node's relayer key signs to
+announce a payload (`SignedClaim`, `lib/out_of_band/note.rs`):
 
 | Offset | Size | Type | Field |
 |---|---|---|---|
-| 0 | 1 | u8 | `version`, 1 |
+| 0 | 1 | u8 | `version`: 1 |
 | 1 | 1 | u8 | `purpose`: 0, a note; 1, a request to another miner to announce the payload with a note of their own |
 | 2 | 32 | Hash | Payload id |
 | 34 | 8 | u64 LE | Claimed fee, in satoshis |
 | 42 | 4 | u32 LE | Claimed size, in bytes |
 | 46 | 4 | u32 LE | Expiry: the last height the payload may be mined at |
-| 50 | 33 or 65 | bytes | The share key's public key, SEC1: 33 bytes when the first is `0x02` or `0x03`, 65 when it is `0x04` |
-| 83 or 115 | 64 | bytes | Signature: Bitcoin Cash Schnorr (the May 2019 upgrade's) over the digest below, with no hash type byte |
+| 50 | 65 | bytes | The signer's message signature of the line below, in Bitcoin's signed-message format, header byte 27 to 34 |
+| 115 | 20 | bytes | HASH160 of the key the signature recovers |
 
-147 or 179 bytes. Another version, an unknown purpose, or a public key that
-starts with another byte is a decoding error, so each claim has one
-encoding. The digest (`Claim::digest`) is a single SHA-256:
+A claim is 135 bytes. Another version, an unknown purpose, or a signature
+header byte outside 27 to 34 is a decoding error.
+
+The signer signs UTF-8 text with the base chain, the network's name, the
+8-hex-character genesis tag (`genesis_tag`), the purpose's words, and every
+field of the claim:
 
 ```text
-SHA-256( SHA-256(tag) || SHA-256(tag) || genesis || bytes 0 to 49 of the claim )
+P2Pool BCH <network> (<genesis_tag>): my shares vouch for <id>, fee <fee> sat, size <size> bytes, until block <expiry>
+P2Pool BCH <network> (<genesis_tag>): my shares ask another miner to announce <id>, fee <fee> sat, size <size> bytes, until block <expiry>
 ```
 
-`tag` is the ASCII text `p2poolv2/out-of-band/claim`, and `genesis` the hash
-of the share chain's genesis share
-([01](01-transport-and-handshake.md) section 2.3) in internal byte order. A
-claim is thus good on one network only, and is never the signature of a
-transaction. The signer is known by the HASH160 of the public key as
-written, which is the `miner_address` in the headers of the shares it found
-([03](03-share-format.md)).
+The first line is for purpose 0 and the second for purpose 1. The signature
+is over Bitcoin's signed-message hash of that line (`signed_msg_hash`). To
+check it, recover the public key from the signature and the line, take its
+HASH160 as the key's identity, and compare it with the key hash. A signature
+of another line recovers another key, with no work in the share chain. A
+claim carries no key of its own; its signer is the key the signature
+recovers, which must have work in the last week like any other. A miner's
+wallet signs for its own node; a node signs for the opt-in relayer role with
+its own dedicated relayer key, never with the miner's wallet key.
 
-The purpose is inside the signed bytes, so a request is never a note. A
+The purpose is inside the signed line, so a request is never a note. A
 receiver MUST take a claim in `Notes` only with purpose 0 and one in `Swap`
 only with purpose 1.
 
@@ -604,8 +616,8 @@ one against the peer that sent it ([08](08-sync-and-relay.md) section 12a).
 | 8 | u64 LE | With flag 2 only: the price in satoshis, at least 1 |
 | 1 | u8 | With flag 2 only: the length of the locking script the price is paid to |
 | 23, 25 or 35 | bytes | With flag 2 only: that script, one a Bitcoin Cash address stands for: P2SH20, P2PKH or P2SH32. Any other is a decoding error |
-| 33 or 65 | bytes | The share key's public key, as in a claim |
-| 64 | bytes | Signature, as in a claim, over the digest below |
+| 33 or 65 | bytes | The share key's public key, SEC1 |
+| 64 | bytes | Bitcoin Cash Schnorr signature over the digest below |
 
 The digest (`Offer::digest`) covers the libp2p peer id of the node that
 makes the offer (its multihash bytes), so no other node can pass it on as its
@@ -618,7 +630,7 @@ SHA-256( SHA-256(tag) || SHA-256(tag) || genesis || the bytes before the public 
 `tag` is here the ASCII text `p2poolv2/out-of-band/offer`. An offer with
 neither flag takes back an earlier one.
 
-A node on message version 2 that does not run the out-of-band service MUST
+A node on message version 3 that does not run the out-of-band service MUST
 still answer (`OutOfBandMessage::answer_without_service`): `GetNotes` with a
 `Notes` of none, `GetPayload` with `NotFound`, `Swap` and `Relay` with
 `Declined`, and the rest with `Ack`.
@@ -641,7 +653,7 @@ A node handles a response only for a request it made on that stream. The
 reference node hands a `WeakShare` or `NotFound` of kind 2 to its weak share
 fetcher, a `CarriedWeakShares` to the share waiting for it, an `OutOfBand` to
 its out-of-band notes, and the rest to `handle_response` (`dispatch_response`,
-`lib/node/request_response_handler/mod.rs:571`-`645`;
+`lib/node/request_response_handler/mod.rs:581`-`655`;
 `lib/node/p2p_message_handlers/mod.rs:423`-`499`), which ignores message
 types it does not expect.
 
@@ -711,7 +723,7 @@ transactions (`BCH_SHARE_BODY_SIZE_LIMIT`, 1,204,800 bytes,
 (`lib/node/messages/tests.rs:134`, `:89`) guard the margin. Carried
 Bitcoin Cash headers take what the share leaves:
 `test_largest_bch_share_block_with_its_carried_header_room_fits_max_message_size`
-(`:1908`).
+(`:1921`).
 
 Lists without a count limit of their own (locators, `Inventory` hashes,
 share transactions in a share block) are bounded only by the frame size.
@@ -724,11 +736,11 @@ Every vector in this section is asserted by a reference test and published
 for porters in `docs/porting/vectors/wire.json` (field names are described
 in the file). The frame vectors are under `frames`, by the name in the first
 column; each is asserted by `wire_vector_<name>` in
-`lib/node/messages/tests.rs` (`:1167` to `:1601`), which builds the message
+`lib/node/messages/tests.rs` (`:1167` to `:1614`), which builds the message
 from the file's `inputs`, frames it with `RawMessage`, checks the frame
 bytes against `frame_hex` and decodes them back to the same message. The
 must-fail vectors are under `must_fail`; each is asserted by
-`wire_vector_must_fail_<name>` (`:1620` to `:1899`), which checks the
+`wire_vector_must_fail_<name>` (`:1633` to `:1912`), which checks the
 decoder refuses the bytes for the reason given. Hashes in the inputs are in
 display order, as the tests write them; on the wire they are reversed.
 
@@ -768,17 +780,18 @@ parentheses give the older round-trip test that uses the same inputs.
 | `handshake_height_42_tip_h5` | `Handshake` height 42, tip `H5` (`:594`) | `25000000` `02fcf3af` `082a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` |
 | `handshake_height_0_tip_zero` | `Handshake` height 0, tip `Z` (`:619`) | `25000000` `58d4943c` `0800000000` + 32 zero bytes |
 | `handshake_message_version_1_height_42_tip_h5` | `HandshakeWithMessageVersion` version 1, height 42, tip `H5` | `29000000` `dcd847a2` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000001000000` |
-| `handshake_message_version_2_height_42_tip_h5` | `HandshakeWithMessageVersion` version 2, height 42, tip `H5` (what a Bitcoin Cash node sends) | `29000000` `68f5abae` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000002000000` |
+| `handshake_message_version_2_height_42_tip_h5` | `HandshakeWithMessageVersion` version 2, height 42, tip `H5` | `29000000` `68f5abae` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000002000000` |
+| `handshake_message_version_3_height_42_tip_h5` | `HandshakeWithMessageVersion` version 3, height 42, tip `H5` (what a Bitcoin Cash node sends) | `29000000` `28215460` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000003000000` |
 | `ack` | `Ack` (`:641`) | `01000000` `2ad16b18` `09` |
 | `out_of_band_get_notes` | `OutOfBand` `GetNotes` | `02000000` `a10d5233` `1200` |
 | `out_of_band_notes_none` | `OutOfBand` `Notes`, none | `03000000` `f7df2229` `120100` |
-| `out_of_band_notes_one` | `OutOfBand` `Notes`, one: the claim `chipnet_note_compressed_key`, below | `96000000` `b77dbcb5` `120101` + the 147 bytes of its `encoded` |
+| `out_of_band_notes_one` | `OutOfBand` `Notes`, one: the claim `chipnet_note`, below | `8a000000` `db4ca8f8` `120101` + the 135 bytes of its `encoded` |
 | `out_of_band_inventory_t` | `OutOfBand` `Inventory` `[T]` | `23000000` `e7b64618` `1202014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
 | `out_of_band_get_payload_t_offset_262144` | `OutOfBand` `GetPayload` `T`, offset 262,144 | `26000000` `380f6381` `12034e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d200000400` |
 | `out_of_band_payload_t_offset_262144` | `OutOfBand` `Payload` `T`, size 262,149, offset 262,144, its last 5 bytes `0102030405` | `30000000` `c0fc87bb` `12044e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d20500040000000400050102030405` |
 | `out_of_band_not_found_t` | `OutOfBand` `NotFound` `T` | `22000000` `734b53db` `12054e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
 | `out_of_band_offer` | `OutOfBand` `Offer`: `mainnet_offer_for_miners_and_for_pay`, below | `a7000000` `58e98622` `1206` + the 165 bytes of its `encoded` |
-| `out_of_band_swap` | `OutOfBand` `Swap`: the claim `chipnet_request_compressed_key`, below | `95000000` `f3dfbce6` `1207` + the 147 bytes of its `encoded` |
+| `out_of_band_swap` | `OutOfBand` `Swap`: the claim `chipnet_request`, below | `89000000` `dac07a4a` `1207` + the 135 bytes of its `encoded` |
 | `out_of_band_relay_t` | `OutOfBand` `Relay` `T`, fee 1,904,695, size 974,144, expiry 332,600 | `32000000` `28616e33` `12084e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500` |
 | `out_of_band_declined_t` | `OutOfBand` `Declined` `T` | `22000000` `9fe3a239` `12094e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
 
@@ -799,9 +812,9 @@ decoded as protocol version 1.1.0.
 | `share_headers_621_branches` | `04` + CompactSize 621 (`fd6d02`) + 621 empty branches (`00` each) + header count `00` | Branch table above 620 | `test_share_header_batch_decode_rejects_branch_table_over_limit`, `:1031` (620 accepted, `:1045`) |
 | `share_headers_branch_index_outside_table` | `04` `00` `01` `0000`: 0 branches and one header naming branch 0. The decoder reads the branch index before the header, so it refuses the batch before any header byte | Branch index outside the table | `test_share_header_batch_decode_rejects_branch_index_outside_table`, `:1013` |
 | `out_of_band_unknown_kind` | `12ff` | `OutOfBand` kind 255 (section 6.16) | |
-| `out_of_band_257_notes`, `out_of_band_257_ids` | `1201` or `1202` + CompactSize 257 (`fd0101`) + 257 x 147, or 257 x 32, zero bytes | More than 256 notes or ids | |
+| `out_of_band_257_notes`, `out_of_band_257_ids` | `1201` or `1202` + CompactSize 257 (`fd0101`) + 257 x 135, or 257 x 32, zero bytes | More than 256 notes or ids | |
 | `out_of_band_payload_one_byte_over` | `1204` + `T` + size 262,145 + offset 0 + CompactSize 262,145 (`fe01000400`) + 262,145 zero bytes | More than 262,144 payload bytes | |
-| `out_of_band_note_unknown_purpose` | `12010101ff` + 145 zero bytes | Claim purpose 255 | |
+| `out_of_band_note_unknown_purpose` | `12010101ff` + 133 zero bytes | Claim purpose 255 | |
 | (none) | `ShareWithoutPayouts` whose coinbase has outputs, whose share carries weak shares whole, or whose header is not a Bitcoin Cash one | Section 6.15 | `test_share_without_payouts_decode_refuses_malformed_shares`, `:877` |
 
 The `ShareWithoutPayouts` row has no entry in `wire.json`: its bytes contain
@@ -809,11 +822,10 @@ a whole share built by `TestShareBlockBuilder`, as the next paragraph
 explains.
 
 Signed claims and offers (section 6.16) have vectors of their own in
-[out_of_band.json](../vectors/out_of_band.json): three whole claims, two
-notes, with either form of public key and for chipnet and mainnet, and a
-request; two whole offers, without and with a price; and five claims and four
-offers that MUST fail to decode. Each whole one comes with the share key, the
-signed bytes, the digest, the key hash and the signature. The entries are
+[out_of_band.json](../vectors/out_of_band.json): two whole claims, a note and a
+request on chipnet; two whole offers, without and with a price; and five
+claims and four offers that MUST fail to decode. Each whole one comes with the
+signing key, the signed line, the key hash and the signature. The entries are
 asserted by `claim_vector_<name>` and `claim_vector_must_fail_<name>` in
 `lib/out_of_band/note/tests.rs`, and by `offer_vector_<name>` and
 `offer_vector_must_fail_<name>` in `lib/out_of_band/offer/tests.rs`.

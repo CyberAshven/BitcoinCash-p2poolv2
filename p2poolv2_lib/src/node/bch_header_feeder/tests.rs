@@ -3,19 +3,31 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
-use crate::config::{BitcoinCashNetwork, Chain};
+use crate::accounting::payout::payout_distribution::MockPayoutDistribution;
+use crate::accounting::{CoinbasePayouts, OutputPair};
+use crate::config::{BitcoinCashNetwork, Chain, StratumConfig};
+use crate::pool_difficulty::{AsertParent, PoolDifficulty};
 use crate::shares::bch_asert::tests::{MAINNET_PAIRS, chipnet_times_around_activation, header};
 use crate::shares::bch_asert::{BCH_POW_LIMIT_BITS, BchAsert};
 use crate::shares::bch_headers::tests::ten_minute_header;
+use crate::store::writer::StoreError;
+use crate::stratum::sv2::PoolTransactionCache;
+use crate::stratum::work::coinbase_tag::NodeCoinbaseTag;
 use crate::stratum::work::gbt::start_gbt;
+use crate::stratum::work::notify::start_notify;
 use crate::stratum::work::template_trigger::merge_template_triggers;
-use crate::test_utils::{TestLog, bch_template_transaction};
+use crate::stratum::work::tracker::start_tracker_actor;
+use crate::test_utils::{
+    TestLog, bch_template_transaction, genesis_for_tests, test_share_chain_id,
+};
 use bitcoin::block::Version;
 use bitcoin::consensus::serialize;
-use bitcoin::{CompactTarget, Target, TxMerkleNode};
+use bitcoin::{Address, CompactTarget, Network, PubkeyHash, Target, TxMerkleNode};
 use bitcoindrpc::test_utils::{mock_method, setup_mock_bitcoin_rpc};
+use p2poolv2_wallet::payout_address::PayoutAddress;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
+use tokio::sync::watch;
 use wiremock::matchers::{body_partial_json, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -147,7 +159,10 @@ struct Held {
     writes: Vec<Vec<u32>>,
     index: BTreeMap<u32, BlockHash>,
     tip: Option<u32>,
+    index_reads: usize,
     index_writes: usize,
+    /// The next write of the index is made and reported as failed.
+    index_write_fails: bool,
 }
 
 /// A mocked store backed by `held`, behaving as the RocksDB store does.
@@ -168,9 +183,15 @@ fn store_holding(held: Arc<Mutex<Held>>) -> ChainStoreHandle {
         Ok(())
     });
     let index_reads = Arc::clone(&held);
+    store.expect_get_bch_best_hash().returning(move |height| {
+        let mut held = index_reads.lock().unwrap();
+        held.index_reads += 1;
+        Ok(held.index.get(&height).copied())
+    });
+    let tip_reads = Arc::clone(&held);
     store
-        .expect_get_bch_best_hash()
-        .returning(move |height| Ok(index_reads.lock().unwrap().index.get(&height).copied()));
+        .expect_get_bch_best_tip()
+        .returning(move || Ok(tip_reads.lock().unwrap().tip));
     let index_writes = Arc::clone(&held);
     store
         .expect_set_bch_best_chain()
@@ -180,6 +201,9 @@ fn store_holding(held: Arc<Mutex<Held>>) -> ChainStoreHandle {
             held.index.extend(updates);
             held.tip = Some(tip);
             held.index_writes += 1;
+            if std::mem::take(&mut held.index_write_fails) {
+                return Err(StoreError::Database("reported as failed".to_string()));
+            }
             Ok(())
         });
     store
@@ -1081,7 +1105,7 @@ async fn the_first_sync_gives_up_on_a_slow_or_absent_bchn() {
 #[tokio::test]
 async fn an_empty_store_on_one_minute_blocks_learns_until_the_span_is_covered() {
     for (first_time, tip_ticks, learned, interval) in [
-        (1_810_400_000, 999_999_960, 3, 60),
+        (1_810_400_000, 1_140, 3, 60),
         (1_700_000_000, 11_400, 1, 600),
     ] {
         let chain = chain_dated_from(20, 0, first_time);
@@ -1334,6 +1358,202 @@ async fn a_walk_that_stopped_part_way_goes_on_in_the_next_round() {
     assert_eq!(held.tip, Some(59));
 }
 
+/// A walk that stops twice, here on BCHN errors at heights 40 and 20, stores
+/// headers of the second stretch below a tip the index already has. The round
+/// that ends the walk indexes those too.
+#[tokio::test]
+async fn a_walk_that_stopped_twice_leaves_no_gap_in_the_index() {
+    let chain = chain_from_first_block(60, 0);
+    let served: Vec<(u32, Header)> = at_heights(&chain)
+        .into_iter()
+        .filter(|(height, _)| *height != 40 && *height != 20)
+        .collect();
+    let server = bchn(&chain[59], &served).await;
+    let held = Arc::new(Mutex::new(Held::default()));
+    let mut feeder = feeder(&server, &held);
+    feeder.store_chunk = 5;
+
+    let stopped = feeder.sync_once().await;
+    assert!(stopped.is_err(), "{stopped:?}");
+    let first_stretch = held.lock().unwrap().headers.len();
+    answer(
+        &server,
+        serde_json::json!({
+            "method": "getblockheader",
+            "params": [chain[40].block_hash().to_string(), false]
+        }),
+        serde_json::json!(hex::encode(serialize(&chain[40]))),
+    )
+    .await;
+    // The walk goes on and stops again, which is logged and tried again.
+    assert_eq!(feeder.sync_once().await, Ok(0));
+    let both_stretches = held.lock().unwrap().headers.len();
+    assert!(both_stretches > first_stretch, "{both_stretches}");
+    answer(
+        &server,
+        serde_json::json!({
+            "method": "getblockheader",
+            "params": [chain[20].block_hash().to_string(), false]
+        }),
+        serde_json::json!(hex::encode(serialize(&chain[20]))),
+    )
+    .await;
+    assert_eq!(feeder.sync_once().await, Ok(60 - both_stretches));
+
+    let held = held.lock().unwrap();
+    let not_indexed: Vec<u32> = at_heights(&chain)
+        .into_iter()
+        .filter(|(height, header)| held.index.get(height) != Some(&header.block_hash()))
+        .map(|(height, _)| height)
+        .collect();
+    assert!(not_indexed.is_empty(), "{not_indexed:?}");
+}
+
+/// A gap in the index of a store from before, such as a node leaves that was
+/// stopped twice during its first walk, is closed by the first round.
+#[tokio::test]
+async fn the_first_round_closes_a_gap_in_the_index() {
+    let chain = chain_from_first_block(6, 0);
+    let server = bchn(&chain[5], &[]).await;
+    let best_chain: BTreeMap<u32, BlockHash> =
+        (0..).zip(chain.iter().map(Header::block_hash)).collect();
+    let held = Arc::new(Mutex::new(Held {
+        headers: at_heights(&chain)
+            .into_iter()
+            .map(|(height, header)| (header.block_hash(), known(height, header)))
+            .collect(),
+        index: best_chain.clone(),
+        tip: Some(5),
+        ..Held::default()
+    }));
+    held.lock().unwrap().index.remove(&2);
+
+    assert_eq!(feeder(&server, &held).sync_once().await, Ok(0));
+
+    assert_eq!(held.lock().unwrap().index, best_chain);
+}
+
+/// The template relay walks a new store too, and rounds come while it does.
+/// What it stores below the headers a round has indexed is indexed later.
+#[tokio::test]
+async fn headers_another_walk_stored_are_indexed_by_a_later_round() {
+    let chain = chain_from_first_block(40, 0);
+    let server = bchn(&chain[39], &[]).await;
+    let known_chain = at_heights(&chain)
+        .into_iter()
+        .map(|(height, header)| (header.block_hash(), known(height, header)));
+    let held = Arc::new(Mutex::new(Held {
+        headers: known_chain.clone().skip(30).collect(),
+        ..Held::default()
+    }));
+    let feeder = feeder(&server, &held);
+    assert_eq!(feeder.sync_once().await, Ok(0));
+    assert_eq!(held.lock().unwrap().index.len(), 10);
+
+    held.lock().unwrap().headers.extend(known_chain);
+    assert_eq!(feeder.sync_once().await, Ok(0));
+
+    assert_eq!(held.lock().unwrap().index.len(), 40);
+}
+
+/// Once a round has found the whole span indexed, the next one looks at a new
+/// block and the one below it.
+#[tokio::test]
+async fn a_later_round_looks_down_to_the_first_height_that_is_right() {
+    let chain = chain_from_first_block(20, 0);
+    let held = Arc::new(Mutex::new(Held::default()));
+    let earlier = bchn(&chain[18], &at_heights(&chain)).await;
+    assert_eq!(feeder(&earlier, &held).sync_once().await, Ok(19));
+    let reads_before = held.lock().unwrap().index_reads;
+
+    let later = bchn(&chain[19], &at_heights(&chain)).await;
+    assert_eq!(feeder(&later, &held).sync_once().await, Ok(1));
+
+    let held = held.lock().unwrap();
+    assert_eq!(held.index_reads - reads_before, 2);
+    assert_eq!(held.index[&19], chain[19].block_hash());
+}
+
+/// A node whose whole span is indexed falls far behind, and its walk to the
+/// new best block stops twice. The next rounds go on with it all the same and
+/// leave no gap.
+#[tokio::test]
+async fn a_walk_to_a_much_later_block_that_stopped_twice_leaves_no_gap() {
+    let chain = chain_from_first_block(60, 0);
+    let held = Arc::new(Mutex::new(Held::default()));
+    let earlier = bchn(&chain[9], &at_heights(&chain)[..10]).await;
+    assert_eq!(feeder(&earlier, &held).sync_once().await, Ok(10));
+
+    let first_stop = bchn(&chain[59], &at_heights(&chain)[40..]).await;
+    let mut stopped = feeder(&first_stop, &held);
+    stopped.store_chunk = 5;
+    let result = stopped.sync_once().await;
+    assert!(result.is_err(), "{result:?}");
+    let second_stop = bchn(&chain[59], &at_heights(&chain)[20..]).await;
+    let mut stopped = feeder(&second_stop, &held);
+    stopped.store_chunk = 5;
+    assert_eq!(stopped.sync_once().await, Ok(0));
+    let known_so_far = held.lock().unwrap().headers.len();
+    assert!(known_so_far > 10 && known_so_far < 50, "{known_so_far}");
+
+    let all = bchn(&chain[59], &at_heights(&chain)).await;
+    assert_eq!(feeder(&all, &held).sync_once().await, Ok(60 - known_so_far));
+
+    assert_eq!(held.lock().unwrap().index.len(), 60);
+}
+
+/// The best block falls back to the one the index ended at before a walk that
+/// stopped part way, then returns. The index has forgotten what it had above
+/// that block, so the walk is gone on with.
+#[tokio::test]
+async fn a_best_block_that_falls_back_and_returns_leaves_no_gap() {
+    let chain = chain_from_first_block(40, 0);
+    let held = Arc::new(Mutex::new(Held::default()));
+    let earlier = bchn(&chain[9], &at_heights(&chain)[..10]).await;
+    assert_eq!(feeder(&earlier, &held).sync_once().await, Ok(10));
+    let stop = bchn(&chain[39], &at_heights(&chain)[20..]).await;
+    let mut stopped = feeder(&stop, &held);
+    stopped.store_chunk = 5;
+    let result = stopped.sync_once().await;
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(stopped.sync_once().await, Ok(0));
+    assert_eq!(held.lock().unwrap().tip, Some(39));
+
+    assert_eq!(feeder(&earlier, &held).sync_once().await, Ok(0));
+    assert_eq!(held.lock().unwrap().tip, Some(9));
+    let returned = bchn(&chain[39], &at_heights(&chain)).await;
+    let learned = feeder(&returned, &held).sync_once().await;
+
+    assert!(learned.is_ok(), "{learned:?}");
+    assert_eq!(held.lock().unwrap().index.len(), 40);
+}
+
+/// The index of a walk that stopped part way is written, and the write is
+/// reported as failed. The next round looks at the whole span, so the walk is
+/// gone on with.
+#[tokio::test]
+async fn an_index_write_reported_as_failed_leaves_no_gap() {
+    let chain = chain_from_first_block(40, 0);
+    let held = Arc::new(Mutex::new(Held::default()));
+    let earlier = bchn(&chain[9], &at_heights(&chain)[..10]).await;
+    assert_eq!(feeder(&earlier, &held).sync_once().await, Ok(10));
+    let stop = bchn(&chain[39], &at_heights(&chain)[20..]).await;
+    let mut stopped = feeder(&stop, &held);
+    stopped.store_chunk = 5;
+    let result = stopped.sync_once().await;
+    assert!(result.is_err(), "{result:?}");
+    held.lock().unwrap().index_write_fails = true;
+    let failed = stopped.sync_once().await.unwrap_err();
+    assert!(failed.contains("best-chain index"), "{failed}");
+    assert_eq!(held.lock().unwrap().tip, Some(39));
+
+    let all = bchn(&chain[39], &at_heights(&chain)).await;
+    let learned = feeder(&all, &held).sync_once().await;
+
+    assert!(learned.is_ok(), "{learned:?}");
+    assert_eq!(held.lock().unwrap().index.len(), 40);
+}
+
 /// The block after which these tests pin mainnet's switch to one-minute
 /// blocks, as a release would.
 const TEST_SWITCH: u32 = 1_003_000;
@@ -1441,6 +1661,65 @@ async fn a_first_walks_starting_ticks_must_give_the_chains_nbits() {
     }
 }
 
+/// A node that reports the fewest ticks a block at the tip's height can have.
+/// They are below the ASERT anchor's, where no nBits judge them, and counted
+/// down they would fall below zero, which the store cannot read back. The
+/// walk does not take them and counts from the pins.
+#[tokio::test]
+async fn a_first_walk_refuses_reported_ticks_below_the_anchors() {
+    let first_height = 1_005_339;
+    let chain = one_minute_mainnet_chain(30, first_height);
+    let served: Vec<(u32, Header)> = (first_height..).zip(chain.iter().copied()).collect();
+    let (tip_height, tip) = *served.last().unwrap();
+    let server = bchn_reporting(&served, Some(i64::from(tip_height))).await;
+    let held = Arc::new(Mutex::new(Held::default()));
+    let mut feeder = feeder(&server, &held);
+    feeder.tick_schedule = TickSchedule::for_network(BitcoinCashNetwork::Mainnet)
+        .with_switch(crate::shares::bch_asert::IntervalSwitch {
+            height: TEST_SWITCH,
+            interval: 60,
+        })
+        .unwrap();
+    feeder.rules = Some(BchHeaderRules::for_network(BitcoinCashNetwork::Mainnet));
+    feeder.initial_header_ticks = 15 * 60;
+
+    let learned = feeder.learn_from(tip.block_hash()).await;
+
+    assert_eq!(learned, Ok(15));
+    assert_eq!(
+        held.lock().unwrap().headers[&tip.block_hash()].ticks,
+        ticks_after_test_switch(tip_height)
+    );
+}
+
+/// A new block on a known parent takes its ticks from the parent. Impossible
+/// ones from the node are logged and do not keep the block from being known,
+/// or its work would be withdrawn.
+#[tokio::test]
+async fn a_new_block_with_impossible_reported_ticks_is_learned() {
+    let (log, _capture) = TestLog::capture();
+    let [parent, tip, _] = mainnet_chain();
+    let server = bchn_reporting(&[(661_648, tip)], Some(i64::MAX)).await;
+    let held = Arc::new(Mutex::new(Held::default()));
+    held.lock()
+        .unwrap()
+        .headers
+        .insert(parent.block_hash(), known(661_647, parent));
+
+    let learned = feeder(&server, &held).learn_from(tip.block_hash()).await;
+
+    assert_eq!(learned, Ok(1));
+    assert_eq!(
+        held.lock().unwrap().headers[&tip.block_hash()],
+        known(661_648, tip)
+    );
+    let logged = log.text();
+    assert!(
+        logged.contains("ERROR") && logged.contains("ticks 9223372036854775807"),
+        "{logged}"
+    );
+}
+
 /// Blocks 600 seconds apart from 12,000 seconds before mainnet's activation
 /// time: block 25 is the first whose median time past (block 20's time)
 /// reaches it, so its next block is one minute.
@@ -1536,7 +1815,7 @@ async fn a_walk_reaching_a_known_header_keeps_the_values_worked_up_from_it() {
     let (log, _capture) = TestLog::capture();
     let chain = chain_from_first_block(40, 0);
     let served = at_heights(&chain);
-    let server = bchn_reporting(&served, Some(39 * 600 + 540)).await;
+    let server = bchn_reporting(&served, Some(39 * 600 - 540)).await;
     let held = Arc::new(Mutex::new(Held::default()));
     for (height, header) in chain.iter().enumerate().take(10) {
         held.lock()
@@ -1565,4 +1844,659 @@ async fn a_walk_reaching_a_known_header_keeps_the_values_worked_up_from_it() {
     }
     let logged = log.text();
     assert!(logged.contains("keeps the values worked up"), "{logged}");
+}
+
+/// One failed verbose `getblockheader` for a new template's parent must not
+/// leave the parent unknown and make the notifier withdraw mining work: the
+/// relay retries quickly, learns the header on the next call, and the
+/// notifier publishes the new template without withdrawing.
+#[tokio::test]
+async fn one_failed_verbose_header_call_keeps_miners_working() {
+    let chain = chain_from_first_block(3, 0);
+    let server = bchn(&chain[2], &at_heights(&chain)).await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblockheader",
+            "params": [chain[2].block_hash().to_string(), true]
+        })))
+        .respond_with(ResponseTemplate::new(503).set_body_string("busy"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    let held = Arc::new(Mutex::new(Held::default()));
+    {
+        let mut locked = held.lock().unwrap();
+        locked
+            .headers
+            .insert(chain[0].block_hash(), known(0, chain[0]));
+        locked
+            .headers
+            .insert(chain[1].block_hash(), known(1, chain[1]));
+    }
+
+    let (template_tx, mut template_rx) = watch::channel(None);
+    let (input_tx, input_rx) = mpsc::channel(4);
+    let (notify_tx, notify_rx) = mpsc::channel(4);
+
+    let genesis = genesis_for_tests();
+    let genesis_hash = genesis.block_hash();
+    let genesis_header = genesis.header.clone();
+    let mut notify_store = ChainStoreHandle::default();
+    let notify_reads = Arc::clone(&held);
+    notify_store
+        .expect_get_bch_header()
+        .returning(move |hash| Ok(notify_reads.lock().unwrap().headers.get(hash).copied()));
+    notify_store
+        .expect_get_mining_base_and_uncles()
+        .returning(move || Ok((genesis_hash, vec![])));
+    notify_store.expect_get_asert_parent().returning(|_| {
+        let header = genesis_for_tests().header;
+        Ok(AsertParent::from_header(&header, 0, header.time))
+    });
+    notify_store
+        .expect_get_share_header()
+        .returning(|_| Ok(genesis_for_tests().header));
+    notify_store
+        .expect_chain_difficulty_for_prev()
+        .returning(|_| None);
+    notify_store
+        .expect_get_confirmed_headers_in_range()
+        .returning(|_, _| Ok(vec![]));
+
+    let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+    config.chain = Chain::BitcoinCash;
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+    let address = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    ));
+    let mut payout = MockPayoutDistribution::default();
+    payout.expect_pplns_weights().returning(|| None);
+    payout.expect_pays_paying_share_alone().returning(|| false);
+    payout
+        .expect_get_output_distribution()
+        .returning(move |store, _, paying_block, amount, _| {
+            let bch_prev = paying_block
+                .bch_prev
+                .expect("BCH paying block carries previous block hash");
+            if store
+                .get_bch_header(&bch_prev)
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Err(format!("unknown BCH parent {bch_prev}").into());
+            }
+            Ok(CoinbasePayouts::direct(vec![OutputPair {
+                address: address.clone(),
+                amount,
+            }]))
+        });
+
+    let pool_difficulty = PoolDifficulty::new(genesis_header.bits, genesis_header.time, 0);
+    let relay = tokio::spawn(relay_templates_learning_prevs(
+        BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap(),
+        store_holding(Arc::clone(&held)),
+        Some(BitcoinCashNetwork::Regtest),
+        input_rx,
+        notify_tx,
+        None,
+    ));
+    let notifier = tokio::spawn(async move {
+        start_notify(
+            notify_rx,
+            template_tx,
+            notify_store,
+            &config,
+            NodeCoinbaseTag::new("", "", test_share_chain_id()),
+            Box::new(payout),
+            pool_difficulty,
+            PoolTransactionCache::new(),
+            None,
+            None,
+            start_tracker_actor(),
+        )
+        .await;
+    });
+
+    let base_template: BlockTemplate = serde_json::from_str(include_str!(
+        "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+    ))
+    .unwrap();
+    let mut first_template = base_template.clone();
+    first_template.previousblockhash = chain[1].block_hash().to_string();
+    first_template.height = 2;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(first_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(template_rx.borrow_and_update().is_some());
+
+    let mut next_template = base_template;
+    next_template.previousblockhash = chain[2].block_hash().to_string();
+    next_template.height = 3;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(next_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .expect("notifier must publish work after the retry learns the parent")
+        .unwrap();
+    let prepared = template_rx
+        .borrow_and_update()
+        .clone()
+        .expect("one failed header call must not withdraw mining work");
+    assert_eq!(
+        prepared.template().previousblockhash,
+        chain[2].block_hash().to_string()
+    );
+    assert!(
+        held.lock()
+            .unwrap()
+            .headers
+            .contains_key(&chain[2].block_hash())
+    );
+
+    drop(input_tx);
+    relay.await.unwrap();
+    notifier.await.unwrap();
+}
+
+/// One failed raw `getblockheader` during the walk for a new template's
+/// parent must also recover on retry and keep miners working.
+#[tokio::test]
+async fn one_failed_raw_header_call_keeps_miners_working() {
+    let chain = chain_from_first_block(3, 0);
+    let server = bchn(&chain[2], &at_heights(&chain)).await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblockheader",
+            "params": [chain[2].block_hash().to_string(), false]
+        })))
+        .respond_with(ResponseTemplate::new(503).set_body_string("busy"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    let held = Arc::new(Mutex::new(Held::default()));
+    {
+        let mut locked = held.lock().unwrap();
+        locked
+            .headers
+            .insert(chain[0].block_hash(), known(0, chain[0]));
+        locked
+            .headers
+            .insert(chain[1].block_hash(), known(1, chain[1]));
+    }
+
+    let (template_tx, mut template_rx) = watch::channel(None);
+    let (input_tx, input_rx) = mpsc::channel(4);
+    let (notify_tx, notify_rx) = mpsc::channel(4);
+
+    let genesis = genesis_for_tests();
+    let genesis_hash = genesis.block_hash();
+    let genesis_header = genesis.header.clone();
+    let mut notify_store = ChainStoreHandle::default();
+    let notify_reads = Arc::clone(&held);
+    notify_store
+        .expect_get_bch_header()
+        .returning(move |hash| Ok(notify_reads.lock().unwrap().headers.get(hash).copied()));
+    notify_store
+        .expect_get_mining_base_and_uncles()
+        .returning(move || Ok((genesis_hash, vec![])));
+    notify_store.expect_get_asert_parent().returning(|_| {
+        let header = genesis_for_tests().header;
+        Ok(AsertParent::from_header(&header, 0, header.time))
+    });
+    notify_store
+        .expect_get_share_header()
+        .returning(|_| Ok(genesis_for_tests().header));
+    notify_store
+        .expect_chain_difficulty_for_prev()
+        .returning(|_| None);
+    notify_store
+        .expect_get_confirmed_headers_in_range()
+        .returning(|_, _| Ok(vec![]));
+
+    let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+    config.chain = Chain::BitcoinCash;
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+    let address = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    ));
+    let mut payout = MockPayoutDistribution::default();
+    payout.expect_pplns_weights().returning(|| None);
+    payout.expect_pays_paying_share_alone().returning(|| false);
+    payout
+        .expect_get_output_distribution()
+        .returning(move |store, _, paying_block, amount, _| {
+            let bch_prev = paying_block
+                .bch_prev
+                .expect("BCH paying block carries previous block hash");
+            if store
+                .get_bch_header(&bch_prev)
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Err(format!("unknown BCH parent {bch_prev}").into());
+            }
+            Ok(CoinbasePayouts::direct(vec![OutputPair {
+                address: address.clone(),
+                amount,
+            }]))
+        });
+
+    let pool_difficulty = PoolDifficulty::new(genesis_header.bits, genesis_header.time, 0);
+    let relay = tokio::spawn(relay_templates_learning_prevs(
+        BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap(),
+        store_holding(Arc::clone(&held)),
+        Some(BitcoinCashNetwork::Regtest),
+        input_rx,
+        notify_tx,
+        None,
+    ));
+    let notifier = tokio::spawn(async move {
+        start_notify(
+            notify_rx,
+            template_tx,
+            notify_store,
+            &config,
+            NodeCoinbaseTag::new("", "", test_share_chain_id()),
+            Box::new(payout),
+            pool_difficulty,
+            PoolTransactionCache::new(),
+            None,
+            None,
+            start_tracker_actor(),
+        )
+        .await;
+    });
+
+    let base_template: BlockTemplate = serde_json::from_str(include_str!(
+        "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+    ))
+    .unwrap();
+    let mut first_template = base_template.clone();
+    first_template.previousblockhash = chain[1].block_hash().to_string();
+    first_template.height = 2;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(first_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(template_rx.borrow_and_update().is_some());
+
+    let mut next_template = base_template;
+    next_template.previousblockhash = chain[2].block_hash().to_string();
+    next_template.height = 3;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(next_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .expect("notifier must publish work after the retry learns the parent")
+        .unwrap();
+    let prepared = template_rx
+        .borrow_and_update()
+        .clone()
+        .expect("one failed raw header call must not withdraw mining work");
+    assert_eq!(
+        prepared.template().previousblockhash,
+        chain[2].block_hash().to_string()
+    );
+    assert!(
+        held.lock()
+            .unwrap()
+            .headers
+            .contains_key(&chain[2].block_hash())
+    );
+
+    drop(input_tx);
+    relay.await.unwrap();
+    notifier.await.unwrap();
+}
+
+/// When the node keeps refusing `getblockheader`, the relay stops after its
+/// short retry cap and the notifier withdraws mining work rather than mining
+/// on an unknown parent.
+#[tokio::test]
+async fn persistent_header_failure_still_withdraws_mining_work() {
+    let chain = chain_from_first_block(3, 0);
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblockheader"
+        })))
+        .respond_with(ResponseTemplate::new(503).set_body_string("busy"))
+        .mount(&server)
+        .await;
+
+    let held = Arc::new(Mutex::new(Held::default()));
+    {
+        let mut locked = held.lock().unwrap();
+        locked
+            .headers
+            .insert(chain[0].block_hash(), known(0, chain[0]));
+        locked
+            .headers
+            .insert(chain[1].block_hash(), known(1, chain[1]));
+    }
+
+    let (template_tx, mut template_rx) = watch::channel(None);
+    let (input_tx, input_rx) = mpsc::channel(4);
+    let (notify_tx, notify_rx) = mpsc::channel(4);
+
+    let genesis = genesis_for_tests();
+    let genesis_hash = genesis.block_hash();
+    let genesis_header = genesis.header.clone();
+    let mut notify_store = ChainStoreHandle::default();
+    let notify_reads = Arc::clone(&held);
+    notify_store
+        .expect_get_bch_header()
+        .returning(move |hash| Ok(notify_reads.lock().unwrap().headers.get(hash).copied()));
+    notify_store
+        .expect_get_mining_base_and_uncles()
+        .returning(move || Ok((genesis_hash, vec![])));
+    notify_store.expect_get_asert_parent().returning(|_| {
+        let header = genesis_for_tests().header;
+        Ok(AsertParent::from_header(&header, 0, header.time))
+    });
+    notify_store
+        .expect_get_share_header()
+        .returning(|_| Ok(genesis_for_tests().header));
+    notify_store
+        .expect_chain_difficulty_for_prev()
+        .returning(|_| None);
+    notify_store
+        .expect_get_confirmed_headers_in_range()
+        .returning(|_, _| Ok(vec![]));
+
+    let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+    config.chain = Chain::BitcoinCash;
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+    let address = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    ));
+    let mut payout = MockPayoutDistribution::default();
+    payout.expect_pplns_weights().returning(|| None);
+    payout.expect_pays_paying_share_alone().returning(|| false);
+    payout
+        .expect_get_output_distribution()
+        .returning(move |store, _, paying_block, amount, _| {
+            let bch_prev = paying_block
+                .bch_prev
+                .expect("BCH paying block carries previous block hash");
+            if store
+                .get_bch_header(&bch_prev)
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Err(format!("unknown BCH parent {bch_prev}").into());
+            }
+            Ok(CoinbasePayouts::direct(vec![OutputPair {
+                address: address.clone(),
+                amount,
+            }]))
+        });
+
+    let pool_difficulty = PoolDifficulty::new(genesis_header.bits, genesis_header.time, 0);
+    let relay = tokio::spawn(relay_templates_learning_prevs(
+        BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap(),
+        store_holding(Arc::clone(&held)),
+        Some(BitcoinCashNetwork::Regtest),
+        input_rx,
+        notify_tx,
+        None,
+    ));
+    let notifier = tokio::spawn(async move {
+        start_notify(
+            notify_rx,
+            template_tx,
+            notify_store,
+            &config,
+            NodeCoinbaseTag::new("", "", test_share_chain_id()),
+            Box::new(payout),
+            pool_difficulty,
+            PoolTransactionCache::new(),
+            None,
+            None,
+            start_tracker_actor(),
+        )
+        .await;
+    });
+
+    let base_template: BlockTemplate = serde_json::from_str(include_str!(
+        "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+    ))
+    .unwrap();
+    let mut first_template = base_template.clone();
+    first_template.previousblockhash = chain[1].block_hash().to_string();
+    first_template.height = 2;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(first_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(template_rx.borrow_and_update().is_some());
+
+    let mut next_template = base_template;
+    next_template.previousblockhash = chain[2].block_hash().to_string();
+    next_template.height = 3;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(next_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .expect("notifier must withdraw work when the parent stays unknown")
+        .unwrap();
+    assert!(
+        template_rx.borrow_and_update().is_none(),
+        "must never mine on an unknown parent"
+    );
+    assert!(
+        !held
+            .lock()
+            .unwrap()
+            .headers
+            .contains_key(&chain[2].block_hash())
+    );
+    assert_eq!(
+        header_requests(&server).await,
+        usize::try_from(TEMPLATE_PARENT_ATTEMPTS).unwrap(),
+        "retries must stop at TEMPLATE_PARENT_ATTEMPTS"
+    );
+
+    drop(input_tx);
+    relay.await.unwrap();
+    notifier.await.unwrap();
+}
+
+/// When the first header attempt already spends longer than
+/// `TEMPLATE_PARENT_RETRY_LIMIT`, the relay stops without sending another
+/// request and the notifier withdraws mining work.
+#[tokio::test]
+async fn slow_header_failure_stops_at_retry_limit_and_withdraws_work() {
+    let chain = chain_from_first_block(3, 0);
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblockheader"
+        })))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .set_body_string("busy")
+                .set_delay(TEMPLATE_PARENT_RETRY_LIMIT + Duration::from_millis(100)),
+        )
+        .mount(&server)
+        .await;
+
+    let held = Arc::new(Mutex::new(Held::default()));
+    {
+        let mut locked = held.lock().unwrap();
+        locked
+            .headers
+            .insert(chain[0].block_hash(), known(0, chain[0]));
+        locked
+            .headers
+            .insert(chain[1].block_hash(), known(1, chain[1]));
+    }
+
+    let (template_tx, mut template_rx) = watch::channel(None);
+    let (input_tx, input_rx) = mpsc::channel(4);
+    let (notify_tx, notify_rx) = mpsc::channel(4);
+
+    let genesis = genesis_for_tests();
+    let genesis_hash = genesis.block_hash();
+    let genesis_header = genesis.header.clone();
+    let mut notify_store = ChainStoreHandle::default();
+    let notify_reads = Arc::clone(&held);
+    notify_store
+        .expect_get_bch_header()
+        .returning(move |hash| Ok(notify_reads.lock().unwrap().headers.get(hash).copied()));
+    notify_store
+        .expect_get_mining_base_and_uncles()
+        .returning(move || Ok((genesis_hash, vec![])));
+    notify_store.expect_get_asert_parent().returning(|_| {
+        let header = genesis_for_tests().header;
+        Ok(AsertParent::from_header(&header, 0, header.time))
+    });
+    notify_store
+        .expect_get_share_header()
+        .returning(|_| Ok(genesis_for_tests().header));
+    notify_store
+        .expect_chain_difficulty_for_prev()
+        .returning(|_| None);
+    notify_store
+        .expect_get_confirmed_headers_in_range()
+        .returning(|_, _| Ok(vec![]));
+
+    let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+    config.chain = Chain::BitcoinCash;
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+    let address = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    ));
+    let mut payout = MockPayoutDistribution::default();
+    payout.expect_pplns_weights().returning(|| None);
+    payout.expect_pays_paying_share_alone().returning(|| false);
+    payout
+        .expect_get_output_distribution()
+        .returning(move |store, _, paying_block, amount, _| {
+            let bch_prev = paying_block
+                .bch_prev
+                .expect("BCH paying block carries previous block hash");
+            if store
+                .get_bch_header(&bch_prev)
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Err(format!("unknown BCH parent {bch_prev}").into());
+            }
+            Ok(CoinbasePayouts::direct(vec![OutputPair {
+                address: address.clone(),
+                amount,
+            }]))
+        });
+
+    let pool_difficulty = PoolDifficulty::new(genesis_header.bits, genesis_header.time, 0);
+    let relay = tokio::spawn(relay_templates_learning_prevs(
+        BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap(),
+        store_holding(Arc::clone(&held)),
+        Some(BitcoinCashNetwork::Regtest),
+        input_rx,
+        notify_tx,
+        None,
+    ));
+    let notifier = tokio::spawn(async move {
+        start_notify(
+            notify_rx,
+            template_tx,
+            notify_store,
+            &config,
+            NodeCoinbaseTag::new("", "", test_share_chain_id()),
+            Box::new(payout),
+            pool_difficulty,
+            PoolTransactionCache::new(),
+            None,
+            None,
+            start_tracker_actor(),
+        )
+        .await;
+    });
+
+    let base_template: BlockTemplate = serde_json::from_str(include_str!(
+        "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+    ))
+    .unwrap();
+    let mut first_template = base_template.clone();
+    first_template.previousblockhash = chain[1].block_hash().to_string();
+    first_template.height = 2;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(first_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(template_rx.borrow_and_update().is_some());
+
+    let mut next_template = base_template;
+    next_template.previousblockhash = chain[2].block_hash().to_string();
+    next_template.height = 3;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(next_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .expect("notifier must withdraw work after a slow header failure")
+        .unwrap();
+    assert!(
+        template_rx.borrow_and_update().is_none(),
+        "must never mine on an unknown parent"
+    );
+    assert_eq!(
+        header_requests(&server).await,
+        1,
+        "a slow failure past TEMPLATE_PARENT_RETRY_LIMIT must not send extra retries"
+    );
+
+    drop(input_tx);
+    relay.await.unwrap();
+    notifier.await.unwrap();
 }

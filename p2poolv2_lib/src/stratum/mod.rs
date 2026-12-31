@@ -64,6 +64,6 @@ pub mod sv2;
 #[cfg(feature = "stratum-v1")]
 pub mod tls;
 pub mod util;
-pub(crate) mod validate_username;
+pub mod validate_username;
 pub mod work;
 pub mod zmq_listener;

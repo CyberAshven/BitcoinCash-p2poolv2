@@ -32,7 +32,8 @@ use crate::shares::bch_sighash::{self, SighashError, SighashType};
 use bitcoin::absolute::LockTime;
 use bitcoin::consensus::encode::serialize;
 use bitcoin::hashes::Hash;
-use bitcoin::secp256k1::Secp256k1;
+use bitcoin::secp256k1::{Message, Secp256k1};
+use bitcoin::sign_message::{MessageSignature, signed_msg_hash};
 use bitcoin::transaction::Version;
 use bitcoin::{
     Amount, NetworkKind, OutPoint, PrivateKey, PubkeyHash, ScriptBuf, Sequence, Transaction, TxIn,
@@ -180,6 +181,18 @@ impl TradeKey {
     ) -> Result<[u8; SCHNORR_SIGNATURE_LENGTH], TradeError> {
         bch_schnorr::sign(&self.private_key.inner.secret_bytes(), digest)
             .ok_or(TradeError::InvalidKey)
+    }
+
+    /// Sign `text` in Bitcoin's signed-message format, as a wallet does.
+    pub(crate) fn sign_message(&self, text: &str) -> Result<MessageSignature, TradeError> {
+        let digest = signed_msg_hash(text);
+        let message = Message::from_digest(digest.to_byte_array());
+        let signature =
+            Secp256k1::signing_only().sign_ecdsa_recoverable(&message, &self.private_key.inner);
+        Ok(MessageSignature::new(
+            signature,
+            self.public_key.len() == 33,
+        ))
     }
 }
 

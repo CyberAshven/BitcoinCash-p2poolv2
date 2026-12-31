@@ -9,7 +9,7 @@ leaves, the tree and `AuxProof` v2, and `shares::bch_asert` the ASERT
 header check. Earlier formats: [Rule history](sharechain/rule-history.md).
 
 Pickaxe's specification is
-[`docs/merge-mining.md`](https://github.com/CyberAshven/pickaxe-miner/blob/feat/merge-mining-v2/docs/merge-mining.md)
+[`docs/merge-mining.md`](https://github.com/CyberAshven/pickaxe-miner/blob/dev/docs/merge-mining.md)
 in pickaxe-miner (PR #70). P2Pool's unit tests pin its vectors at commit
 [`a1c80a1ba6ad6b1542af54f4af28058d3241c3df`](https://github.com/CyberAshven/pickaxe-miner/commit/a1c80a1ba6ad6b1542af54f4af28058d3241c3df):
 the leaf, the two-token root
@@ -264,8 +264,8 @@ is not valid (at most 1 MiB). It reads the file again whenever its
 modification time changes, so the tool that claims a token can write the
 new state hash and target; a changed file that is broken keeps the last good
 tokens and logs why. No file ships with the node, since a vault's state
-changes with every claim. tSAFA was deployed on chipnet with an earlier
-covenant; it and the next deployment's parameters are in
+changes with every claim. tSAFA runs on chipnet since 2026-12-31; its
+deployment and its parameters are in
 [the SAFA tool's README](../p2poolv2_safa/README.md#chipnet-tsafa-deployment).
 
 **Each miner's root.** Every pool-built job (Stratum V1, and Stratum V2
@@ -447,8 +447,11 @@ default to `1..=3` sat/byte and `800`-satoshi outputs and vault floor). The
 vault holds no market: anyone can top it up by strictly increasing its
 satoshis (at least 1 whole satoshi), and only a claim takes anything out.
 Threads, parameters, tests and the chipnet tSAFA deployment are in its
-README; a run against BCHN with a real P2Pool coinbase and an independent
-review are open
+README; a line-by-line review by an AI agent (not an independent outside
+audit) is in [`p2poolv2_safa/REVIEW.md`](../p2poolv2_safa/REVIEW.md), and
+the v2 covenant has been run against BCHN `29.2.0` and BCHN MR 2184
+(`29.2.1`) on regtest with real P2Pool-format coinbases, while an
+independent outside audit remains open
 ([regtest evidence](../p2poolv2_safa/README.md#regtest-evidence-and-reproduction)).
 
 Any token covenant must append a zero sign byte before converting a 32-byte

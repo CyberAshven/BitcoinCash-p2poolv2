@@ -16,13 +16,16 @@ use crate::api::dashboard::out_of_band::visit::Terms;
 use crate::api::dashboard::out_of_band::{Checked, FORM, Outcome, PAGE, Way};
 use bitcoin::Txid;
 use maud::{Html, html};
+use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::envelope::Note;
+use p2poolv2_lib::out_of_band::note::{Claim, Purpose};
 use p2poolv2_lib::out_of_band::notes::book::OWN_NOTE_BLOCKS;
 use p2poolv2_lib::out_of_band::notes::{
     ErrandState, ErrandStatus, NotesStatus, RelayerStatus, Submitted,
 };
 use p2poolv2_lib::out_of_band::payload::{MAX_PACKAGE_TRANSACTIONS, MAX_TRANSACTION_SIZE};
 use p2poolv2_lib::out_of_band::service::{Accepted, OutOfBandStatus, Placed, Refused};
+use p2poolv2_lib::out_of_band::voucher;
 use p2poolv2_lib::store::mined_payload::PoolIncome;
 
 mod visitor;
@@ -49,7 +52,7 @@ pub(crate) enum Reader {
     Operator { is_public: bool },
     /// Anyone else, on a public node, with what it asks of them; none while it
     /// cannot say.
-    Visitor(Option<Terms>),
+    Visitor(Option<Box<Terms>>),
 }
 
 /// What the form holds.
@@ -60,6 +63,10 @@ pub(crate) struct Filled {
     /// A visitor's signature and the block its line ends with, to be sent
     /// again.
     pub(crate) voucher: Option<(String, u32)>,
+    /// The operator's signature for the fast line, kept after a bad one.
+    pub(crate) fast_signature: String,
+    /// The operator's signature for the private line, kept after a bad one.
+    pub(crate) private_signature: String,
 }
 
 /// Everything the page shows.
@@ -71,6 +78,10 @@ pub(crate) struct TransactionView {
     pub(crate) extra_fees: Option<ExtraFees>,
     /// The most inputs this node takes at once.
     pub(crate) max_inputs: usize,
+    /// The Bitcoin Cash network the wallet signs its line for.
+    pub(crate) network: Option<BitcoinCashNetwork>,
+    /// The genesis share hash the wallet signs its line for.
+    pub(crate) genesis: Option<bitcoin::BlockHash>,
     pub(crate) reader: Reader,
     pub(crate) filled: Filled,
     /// What came of the last button pressed.
@@ -118,7 +129,7 @@ pub(crate) fn transaction(view: &TransactionView) -> Html {
             @match (&view.extra_fees, &view.reader) {
                 (None, _) => (service_off()),
                 (Some(_), Reader::Operator { .. }) => (form(view)),
-                (Some(_), Reader::Visitor(terms)) => (visitor::form(view, terms.as_ref())),
+                (Some(_), Reader::Visitor(terms)) => (visitor::form(view, terms.as_deref())),
             }
         }
         @if let Some(extra_fees) = &view.extra_fees { (tiles(view, extra_fees)) }
@@ -194,9 +205,9 @@ fn tiles(view: &TransactionView, extra_fees: &ExtraFees) -> Html {
                     &["This node is busy with a check".to_string()]))
             }
             @if let Some(notes) = notes {
-                @if let Some(key) = &notes.own_key {
-                    (kpi_card("Your mining key",
-                        if key_trouble(notes).is_none() { "Ready" } else { "Not ready" }.to_string(), "", None,
+                @if let Some(key) = &notes.relayer_key {
+                    (kpi_card("Relayer key",
+                        if relayer_key_trouble(notes).is_none() { "Ready" } else { "Not ready" }.to_string(), "", None,
                         &[format!("Misses left this week: {}", fmt_count(key.allowance_left))]))
                 }
                 @if let Some(relaying) = notes.relaying.as_ref().filter(|relaying| relaying.price_sats.is_some()) {
@@ -227,7 +238,10 @@ fn service_off() -> Html {
 /// The operator's form: the box, what came of the last button pressed, and
 /// the ways to send.
 fn form(view: &TransactionView) -> Html {
-    let is_checked = matches!(view.outcome, Some(Outcome::Checked(_)));
+    let is_checked = matches!(
+        view.outcome,
+        Some(Outcome::Checked(_) | Outcome::BadSignature { .. })
+    );
     html! {
         form.transaction-form method="post" action=(FORM) {
             (paste_box(&view.filled.transactions, view.max_inputs))
@@ -259,6 +273,12 @@ fn paste_box(transactions: &str, max_inputs: usize) -> Html {
 fn answer(view: &TransactionView, outcome: &Outcome) -> Html {
     match outcome {
         Outcome::Checked(checked) => checked_answer(view, checked),
+        Outcome::BadSignature { checked, reason } => html! {
+            (verdict("bad", "The signature does not count.", html! {
+                (sentence(reason)) " Copy the line below into your wallet with the address that owns your shares, sign it, and paste the signature it gives."
+            }))
+            (checked_answer(view, checked))
+        },
         Outcome::Sent { way, submitted } => sent_answer(view, *way, submitted),
         Outcome::Refused(refused) => refused_answer(refused),
         Outcome::Unpaid(unpaid) => visitor::unpaid_answer(unpaid),
@@ -332,7 +352,7 @@ fn checked_answer(view: &TransactionView, checked: &Checked) -> Html {
         (ids(&quote.txids))
         @if missing == 0 {
             @if let Some(notes) = view.notes() {
-                (ways(notes, checked))
+                (ways(notes, checked, view))
             } @else {
                 (verdict("wait", "This node is busy checking.", html! { "Check it again in a moment to send it." }))
             }
@@ -351,28 +371,77 @@ fn ids(txids: &[Txid]) -> Html {
 }
 
 /// The ways to send what pays enough.
-fn ways(notes: &NotesStatus, checked: &Checked) -> Html {
-    let key = key_trouble(notes);
-    let has_key = key.is_none();
+fn ways(notes: &NotesStatus, checked: &Checked, view: &TransactionView) -> Html {
     let swaps = notes.relayers.iter().any(|relayer| relayer.swaps);
+    let claim = ticket_claim(checked);
+    let network = view.network;
+    let genesis = view.genesis;
+    let can_sign = claim.is_some() && network.is_some() && genesis.is_some();
+    let fast_line = claim
+        .as_ref()
+        .zip(network.zip(genesis))
+        .map(|(claim, (network, genesis))| {
+            voucher::ticket_text(network, genesis, Purpose::Note, claim)
+        });
+    let private_line =
+        claim
+            .as_ref()
+            .zip(network.zip(genesis))
+            .map(|(claim, (network, genesis))| {
+                voucher::ticket_text(network, genesis, Purpose::Swap, claim)
+            });
     html! {
-        (way(Way::Private, "Send it privately", has_key && swaps, html! {
-            "Free. Another miner checks it and announces it with their key. Only the miners this node asks "
+        (way(Way::Private, "Send it privately", can_sign && swaps, html! {
+            "Free. Sign this line in your wallet with the address that owns your shares; this node asks "
+            "another miner to check it and announce it with their own relayer key. Only the miners this node asks "
             "learn that it came from you: one, and a few more only if the first decline."
-            @if has_key && !swaps {
+            @if !swaps {
                 (warning("No miner connected to this node does so right now. Try again later."))
             }
+            @if let Some(line) = &private_line {
+                p.form-note { "The line to sign:" span.mono { (line) } }
+                label for="signature_private" { "The signature" }
+                input #signature_private type="text" name="signature_private" autocomplete="off"
+                    autocapitalize="off" spellcheck="false" value=(view.filled.private_signature);
+                button.outline type="submit" name="wizard" value="private" disabled[!can_sign || !swaps] {
+                    "Sign with WizardConnect"
+                }
+                button.outline type="submit" name="walletconnect" value="private" disabled[!can_sign || !swaps] {
+                    "Sign with WalletConnect"
+                }
+                button.outline type="submit" name="cashconnect" value="private" disabled[!can_sign || !swaps] {
+                    "Sign with CashConnect"
+                }
+            }
         }))
-        (way(Way::Fast, "Send it fast", has_key, html! {
-            "Free. This node announces it at once with your mining key, so every node of the pool sees "
-            "which miner sent it."
+        (way(Way::Fast, "Send it fast", can_sign, html! {
+            "Free. Sign this line in your wallet with the address that owns your shares; this node announces "
+            "it at once with your signature, so every node of the pool sees which miner sent it."
+            @if let Some(line) = &fast_line {
+                p.form-note { "The line to sign:" span.mono { (line) } }
+                label for="signature_fast" { "The signature" }
+                input #signature_fast type="text" name="signature_fast" autocomplete="off"
+                    autocapitalize="off" spellcheck="false" value=(view.filled.fast_signature);
+                button.outline type="submit" name="wizard" value="fast" disabled[!can_sign] {
+                    "Sign with WizardConnect"
+                }
+                button.outline type="submit" name="walletconnect" value="fast" disabled[!can_sign] {
+                    "Sign with WalletConnect"
+                }
+                button.outline type="submit" name="cashconnect" value="fast" disabled[!can_sign] {
+                    "Sign with CashConnect"
+                }
+            }
         }))
-        @if let Some(key) = &key { p.form-note { "Both need a mining key." (warning(key)) } }
-        p.form-note {
-            "Sent is sent: you cannot take it back here. Only an ordinary payment that spends one of its "
-            "coins stops it."
+        @if claim.is_none() {
+            (warning("This node has no template yet, so it cannot show a line to sign."))
         }
-        details open[!has_key] {
+        p.form-note {
+            "Both need shares that count in the last week behind the address you sign with. The signature "
+            "moves no coins and is good for this transaction only. Sent is sent: you cannot take it back here. "
+            "Only an ordinary payment that spends one of its coins stops it."
+        }
+        details open[!swaps || !can_sign] {
             summary { "Other ways" }
             (pay_a_miner(&notes.relayers, checked.pays_a_miner))
             (way(Way::Local, "Keep it on this node", true, html! {
@@ -381,6 +450,17 @@ fn ways(notes: &NotesStatus, checked: &Checked) -> Html {
             (envelope(checked))
         }
     }
+}
+
+/// The claim a wallet ticket signs for what `checked` found.
+fn ticket_claim(checked: &Checked) -> Option<Claim> {
+    let commit = checked.commit.as_ref()?;
+    Some(Claim {
+        id: checked.quote.id,
+        fee: checked.quote.fee,
+        size: u32::try_from(checked.quote.size).ok()?,
+        expiry: commit.expiry,
+    })
 }
 
 /// Why something does not work now.
@@ -406,11 +486,12 @@ fn way(way: Way, label: &str, is_open: bool, text: Html) -> Html {
     }
 }
 
-/// Why this node's share key announces nothing now; `None` when it does.
-fn key_trouble(notes: &NotesStatus) -> Option<String> {
-    let Some(key) = &notes.own_key else {
+/// Why this node's relayer key announces nothing for others now; `None` when
+/// it does.
+fn relayer_key_trouble(notes: &NotesStatus) -> Option<String> {
+    let Some(key) = &notes.relayer_key else {
         return Some(
-            "This node has none: put the key your shares are owned by in a file, and set share_key_path under [out_of_band] to it."
+            "This node has none. It is optional: relaying for other miners needs a dedicated relayer key in relayer_key_path, never your wallet key. Sending from this node uses your wallet signature instead."
                 .to_string(),
         );
     };
@@ -804,10 +885,10 @@ fn visitors_here(notes: &NotesStatus) -> Html {
             } @else {
                 "Someone who does not mine needs an envelope, unless you set a price: " code { "relay_price" }
                 " and " code { "relay_address" } " under " code { "[out_of_band]" } ", beside "
-                code { "share_key_path" } ". "
+                code { "relayer_key_path" } ". "
             }
             @if relaying.is_some() {
-                "Your mining key announces what they send, and what fails uses up its misses: at most half of "
+                "Your relayer key announces what they send, and what fails uses up its misses: at most half of "
                 "them in a week. " code { "relay_swap = false" } " stops the free way."
             }
         },

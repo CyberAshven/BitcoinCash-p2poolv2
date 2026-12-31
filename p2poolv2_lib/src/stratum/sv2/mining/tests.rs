@@ -44,8 +44,9 @@ use bitcoin::{Address, Amount, CompressedPublicKey, Network, Transaction};
 use bitcoindrpc::BitcoindRpcClient;
 use bitcoindrpc::test_utils::{mock_submit_block_with_any_body, setup_mock_bitcoin_rpc};
 use p2poolv2_config::DEFAULT_VERSION_MASK;
-use p2poolv2_wallet::bch_share::encode_payout_address;
-use p2poolv2_wallet::bch_share::{BchShareAddress, BchShareNetwork};
+use p2poolv2_wallet::bch_share::{
+    BchShareAddress, BchShareNetwork, CashAddrType, encode_cashaddr, encode_payout_address,
+};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use std::sync::RwLock;
 use tempfile::TempDir;
@@ -256,6 +257,99 @@ async fn a_declared_job_past_the_minimum_difficulty_mark_is_refused() {
         MESSAGE_TYPE_SET_CUSTOM_MINING_JOB_SUCCESS
     );
     assert_eq!(channels.channels[&1].jobs.len(), 1);
+}
+
+/// On chipnet the template can switch to minimum-difficulty bits (`1d00ffff`)
+/// while the parent hash stays the same. Declares a job prepared before that
+/// switch, asks for it with `nbits` (its own when `None`) after the switch,
+/// checks that no job is installed and returns the error code.
+async fn error_for_a_declared_job_after_the_bits_switch(nbits: Option<u32>) -> String {
+    let (ctx, _emissions, _directories) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let mut open = open_extended_request(&bch_identity());
+    channels
+        .handle(MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL, &mut open, None)
+        .await
+        .unwrap();
+    let prepared = test_bch_prepared();
+    let mut switched_template = prepared.template().as_ref().clone();
+    switched_template.bits = "1d00ffff".into();
+    assert_ne!(switched_template.bits, prepared.template().bits);
+    let current = test_bch_prepared_for_template(switched_template);
+    let token = prepared
+        .mining_job_token([1; 32], prepared.template().curtime)
+        .unwrap();
+    let (mut request_bytes, declared) = test_bch_custom_job(
+        Arc::clone(&prepared),
+        token,
+        vec![],
+        false,
+        prepared.template().coinbasevalue,
+    );
+    let mut request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
+    request.nbits = nbits.unwrap_or(request.nbits);
+    let frames = channels
+        .install_custom_job(&request, Vec::new(), declared, Some(current))
+        .await
+        .unwrap();
+    assert!(channels.channels[&1].jobs.is_empty());
+    let mut response_payload = payload(&frames[0]);
+    let error = SetCustomMiningJobError::from_bytes(&mut response_payload).unwrap();
+    error.error_code.as_utf8_or_hex()
+}
+
+/// A job that keeps the bits from before the switch was installed before this
+/// check and took the channel back to the old bits.
+#[tokio::test]
+async fn a_declared_job_with_its_own_old_bits_after_the_bits_switch_is_a_stale_chain_tip() {
+    assert_eq!(
+        error_for_a_declared_job_after_the_bits_switch(None).await,
+        ERROR_CODE_SET_CUSTOM_MINING_JOB_STALE_CHAIN_TIP
+    );
+}
+
+/// A job that carries the new bits on a token from before the switch got
+/// `invalid-custom-job` before this check.
+#[tokio::test]
+async fn a_declared_job_with_the_new_bits_on_an_old_token_is_a_stale_chain_tip() {
+    assert_eq!(
+        error_for_a_declared_job_after_the_bits_switch(Some(0x1d00_ffff)).await,
+        ERROR_CODE_SET_CUSTOM_MINING_JOB_STALE_CHAIN_TIP
+    );
+}
+
+/// On an unchanged template (same parent hash and same bits), a declared job
+/// whose `nbits` disagrees with the template is still `invalid-custom-job`.
+#[tokio::test]
+async fn a_declared_job_with_wrong_nbits_on_unchanged_template_is_still_invalid_custom_job() {
+    let (ctx, _emissions, _directories) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let mut open = open_extended_request(&bch_identity());
+    channels
+        .handle(MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL, &mut open, None)
+        .await
+        .unwrap();
+    let prepared = test_bch_prepared();
+    let token = prepared
+        .mining_job_token([3; 32], prepared.template().curtime)
+        .unwrap();
+    let (mut request_bytes, declared) = test_bch_custom_job(
+        Arc::clone(&prepared),
+        token,
+        vec![],
+        false,
+        prepared.template().coinbasevalue,
+    );
+    let mut request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
+    request.nbits ^= 1;
+    let frames = channels
+        .install_custom_job(&request, Vec::new(), declared, Some(prepared))
+        .await
+        .unwrap();
+    let mut response_payload = payload(&frames[0]);
+    let error = SetCustomMiningJobError::from_bytes(&mut response_payload).unwrap();
+    assert_eq!(error.error_code.as_utf8_or_hex(), "invalid-custom-job");
+    assert!(channels.channels[&1].jobs.is_empty());
 }
 
 /// A declared job is installed whatever its coinbase tag: none, the tag of
@@ -2827,6 +2921,47 @@ async fn a_bitcoin_cash_channel_with_a_taproot_share_address_is_refused() {
         .await
         .unwrap();
 
+    let mut refused_payload = payload(&refused[0]);
+    let refusal = OpenMiningChannelError::from_bytes(&mut refused_payload).unwrap();
+    assert_eq!(refusal.error_code.as_utf8_or_hex(), "invalid-share-address");
+}
+
+/// With `p2p=self` the key that the payout address pays owns the channel's
+/// shares. A payout address without a key is refused.
+#[tokio::test]
+async fn a_bitcoin_cash_channel_takes_its_share_hash_from_the_payout_address_on_request() {
+    let (mut ctx, _emissions, _directories) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    ctx.cash_share = None;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let script_hash = encode_cashaddr("bchreg", CashAddrType::PayToScriptHash, &[0x55; 20]);
+    let mut open_with_key = open_extended_request(&format!("{}.rig1,p2p=self", bch_identity()));
+    let mut open_without_key = open_extended_request(&format!("{script_hash}.rig1,p2p=self"));
+
+    let opened = channels
+        .handle(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            &mut open_with_key,
+            None,
+        )
+        .await
+        .unwrap();
+    let refused = channels
+        .handle(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            &mut open_without_key,
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        frame_type(&opened[0]),
+        MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS
+    );
+    assert_eq!(
+        channels.channels[&1].session.share_owner,
+        Some(ShareOwner::CashP2pkh([0x22; 20]))
+    );
     let mut refused_payload = payload(&refused[0]);
     let refusal = OpenMiningChannelError::from_bytes(&mut refused_payload).unwrap();
     assert_eq!(refusal.error_code.as_utf8_or_hex(), "invalid-share-address");

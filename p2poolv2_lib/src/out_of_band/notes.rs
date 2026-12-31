@@ -7,20 +7,24 @@
 //! it took.
 //!
 //! A payload travels in two ways. A *note* ([`SignedClaim`]) announces one
-//! with a share key's signature: the key must have found shares in the last
-//! week ([`ShareWork`]), and what it costs this node for nothing is counted
-//! against that work. An *envelope*'s commit in the newest block announces
-//! one by paying for it on chain. Either way a node offers its peers only
-//! what its own service took, so a payload that fails stops at the first
-//! node, and each peer answers for what it announces.
+//! with a ticket that proves a share key: the key must have found shares in
+//! the last week ([`ShareWork`]), and what it costs this node for nothing is
+//! counted against that work. The ticket is a message signature over a line
+//! naming the claim, by the miner's wallet or the node's dedicated relayer
+//! key, so a node can send without a miner key. An
+//! *envelope*'s commit in the newest block announces one by paying for it on
+//! chain. Either way a node offers its peers only what its own service took,
+//! so a payload that fails stops at the first node, and each peer answers for
+//! what it announces.
 //!
 //! A note tells the pool which key sent a payload. An operator who would
-//! rather not tell has another miner announce it ([`Announce::Private`]), who
-//! signs a note with a key of its own. Anyone can do the same without a share
-//! key by paying that miner in the payload itself ([`Announce::Paid`]). Both
-//! work without a node too, on that miner's public page
-//! ([`Announce::Visitor`]): whoever mines signs a line of text in the wallet
-//! that holds the share key ([`Voucher`]).
+//! rather not tell has another miner announce it ([`Announce::Private`]),
+//! against a request the miner's wallet signed and with a note signed by the
+//! relayer's dedicated key ([`Announce::With`] carries either ticket). Anyone
+//! can do the same without a share key by paying that miner in the payload
+//! itself ([`Announce::Paid`]). Both work without a node too, on that miner's
+//! public page ([`Announce::Visitor`]): whoever mines signs a line of text in
+//! the wallet that holds the share key ([`Voucher`]).
 //!
 //! The rules are in [`book`], which does no I/O. This module is the way in
 //! ([`NotesHandle`]) and the loop around it ([`NotesTask`]).
@@ -29,7 +33,7 @@ use crate::node::SwarmSend;
 use crate::node::messages::Message;
 use crate::node::messages::out_of_band::OutOfBandMessage;
 use crate::out_of_band::bar::PoolBar;
-use crate::out_of_band::note::SignedClaim;
+use crate::out_of_band::note::{KeyHash, SignedClaim};
 use crate::out_of_band::notes::book::{Action, NoteBook, NotesSettings};
 use crate::out_of_band::offer::Price;
 use crate::out_of_band::payload::Payload;
@@ -44,7 +48,7 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 #[cfg(not(test))]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::store::mined_payload::MinedPayload;
-use bitcoin::{CompactTarget, Txid};
+use bitcoin::{BlockHash, CompactTarget, Txid};
 use libp2p::PeerId;
 use serde::Serialize;
 use std::time::Duration;
@@ -77,16 +81,19 @@ const WORK_EVERY: Duration = Duration::from_secs(30);
 /// [`Announce::Visitor`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Announce {
-    /// With a note signed by this node's own share key.
+    /// With a note signed by this node's dedicated relayer key, for a node
+    /// configured to relay for others; the dashboard uses [`Announce::With`]
+    /// with the miner's wallet-signed ticket instead.
     Fast,
     /// With a note signed elsewhere, or by another miner against a request
     /// signed elsewhere, as the claim's purpose says.
     With(SignedClaim),
     /// It came in an envelope, whose commit announces it.
     Envelope,
-    /// By another miner, against a request signed by this node's own share
-    /// key. This node does not hold it, and the pool does not learn who sent
-    /// it.
+    /// By another miner, against a request signed by this node's dedicated
+    /// relayer key. This node does not hold it, and the pool does not learn
+    /// who sent it. The dashboard sends a wallet-signed request through
+    /// [`Announce::With`] instead.
     Private,
     /// By another miner that the payload pays.
     Paid,
@@ -135,9 +142,10 @@ pub struct NotesStatus {
     /// Whether this node has counted the shares of the last week. Until then
     /// no key has any work.
     pub work_counted: bool,
-    /// The share key this node signs its own notes with; none without one.
+    /// The dedicated relayer key this node announces for others with; none
+    /// without one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub own_key: Option<KeyStatus>,
+    pub relayer_key: Option<KeyStatus>,
     /// The peers that would announce a payload for others now, most work
     /// first.
     pub relayers: Vec<RelayerStatus>,
@@ -152,7 +160,7 @@ pub struct NotesStatus {
     pub pool_bar: Option<PoolBar>,
 }
 
-/// A peer that announces payloads for others with its own share key.
+/// A peer that announces payloads for others with its dedicated relayer key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RelayerStatus {
     /// The key's hash, in hex.
@@ -206,7 +214,7 @@ pub enum ErrandState {
     Stopped { reason: String },
 }
 
-/// What this node announces for others with its share key.
+/// What this node announces for others with its dedicated relayer key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RelayingStatus {
     /// Whether it does so for free, for a miner with work.
@@ -272,11 +280,18 @@ enum NotesCmd {
         reply: oneshot::Sender<Option<Result<Submitted, Refused>>>,
     },
     Status(oneshot::Sender<NotesStatus>),
+    /// The weak shares' worth of work for each key asked of.
+    Worth {
+        keys: Vec<KeyHash>,
+        reply: oneshot::Sender<Vec<u64>>,
+    },
 }
 
 /// The way in for the peers' messages and the payloads handed to this node.
 #[derive(Debug, Clone)]
 pub struct NotesHandle {
+    /// Genesis share hash of the share chain this handle serves.
+    genesis: BlockHash,
     /// Unbounded, since a peer whose going is missed would be asked for
     /// good: at most two for each connection.
     changes: mpsc::UnboundedSender<PeerChange>,
@@ -287,6 +302,11 @@ pub struct NotesHandle {
 }
 
 impl NotesHandle {
+    /// The genesis share hash of the share chain this handle serves.
+    pub fn genesis(&self) -> BlockHash {
+        self.genesis
+    }
+
     /// `peer` takes these messages from now on. This node dialed it if
     /// `is_dialed`.
     pub fn peer_joined(&self, peer: PeerId, is_dialed: bool) {
@@ -376,6 +396,20 @@ impl NotesHandle {
         self.commands.send(NotesCmd::Status(reply)).await.ok()?;
         answer.await.ok()
     }
+
+    /// The work each of `keys` did in the share chain's last week, in the
+    /// order asked; `None` once the task has stopped.
+    pub async fn worth(&self, keys: &[KeyHash]) -> Option<Vec<u64>> {
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(NotesCmd::Worth {
+                keys: keys.to_vec(),
+                reply,
+            })
+            .await
+            .ok()?;
+        answer.await.ok()
+    }
 }
 
 /// The task that trades notes with the pool, ready to run.
@@ -419,8 +453,10 @@ impl NotesNetwork {
         let (tip, tip_rx) = watch::channel(None);
         let (mined, mined_rx) = mpsc::unbounded_channel();
         let shelf = Shelf::default();
+        let genesis = settings.genesis;
         let network = Self {
             handle: NotesHandle {
+                genesis,
                 changes,
                 messages,
                 answers,
@@ -537,6 +573,9 @@ impl NotesTask {
                 }
                 Event::Command(NotesCmd::Status(reply)) => {
                     let _ = reply.send(self.book.status(now));
+                }
+                Event::Command(NotesCmd::Worth { keys, reply }) => {
+                    let _ = reply.send(self.book.worth(&keys));
                 }
                 Event::Tick => {
                     if swarm.is_closed() {

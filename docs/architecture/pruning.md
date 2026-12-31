@@ -11,8 +11,11 @@ spendability, and deleting old block bodies.
 **Status.**
 - Implemented: header sync, body fetch, two-zone validation, output
   spendability, the confirmation pipeline, block body deletion, the
-  missing-input marker ("Missing Input at Write Time") and the reorg depth
-  limit at `PAYOUT_DEPTH` below the confirmed tip ("Reorg Depth Limit").
+  missing-input marker ("Missing Input at Write Time"), the reorg depth
+  limit at `PAYOUT_DEPTH` (`BCH_PAYOUT_DEPTH` on Bitcoin Cash) below the
+  confirmed tip ("Reorg Depth Limit"), trusted share checkpoints
+  (`trusted_share` plus a built-in chipnet release checkpoint), and the
+  behind-node deep-split stop.
 - Bitcoin Cash: whole weak shares are pruned one payout depth below the
   confirmed tip, their leaf root and summary kept with the body ("Weak
   Shares").
@@ -159,13 +162,21 @@ surface.
 
 ### Checkpoint-based sync (future)
 
-For faster initial sync, hard-coded checkpoints in the source (like
-genesis) can serve as sync start points. A new node uses the
-checkpoint hash as a getheaders locator. The peer responds normally
-and the first header's parent matches the checkpoint -- same trust as
-genesis. Once checkpoints are in place, headers and template merkle
-branches below the latest checkpoint can also be pruned, which bounds
-the growth above. Not in the MVP.
+Trusted share checkpoints are now implemented for chain enforcement (#378):
+`p2poolv2_config/src/lib.rs` defines the built-in constants (currently
+populated for chipnet only; mainnet has not started, and scalenet and regtest
+have `None`), alongside optional `[network] trusted_share = "HEIGHT:HASH"` on
+any network. Headers still sync from genesis with full ASERT checks and no
+validation is skipped; any branch that disagrees with a configured trusted
+share is refused (not marked invalid).
+
+Skipping header sync below a checkpoint is still future work. For faster
+initial sync, hard-coded checkpoints in the source (like genesis) can serve
+as sync start points. A new node uses the checkpoint hash as a getheaders
+locator. The peer responds normally and the first header's parent matches
+the checkpoint -- same trust as genesis. Once header-skipping checkpoints are
+in place, headers and template merkle branches below the latest checkpoint
+can also be pruned, which bounds the growth above. Not in the MVP.
 
 ## Block Body Fetch
 
@@ -614,9 +625,10 @@ Pruning makes the prune target an implicit checkpoint. A heavier branch
 forking below it needs the fork point's body, which every node has deleted,
 so following it would stall confirmation for as long as the attacker keeps
 the work lead. Share transactions tighten the limit to
-`MAX_REORG_DEPTH = PAYOUT_DEPTH` (127,008 shares, ~14.7 days) below the
-confirmed tip (`store/prune_blocks.rs`). A block on a branch forking at `f`
-may spend outputs rooted above `f - PAYOUT_DEPTH`; with `f` at least
+`MAX_REORG_DEPTH = PAYOUT_DEPTH` (`127,008` shares, about 14.7 days on
+Bitcoin; `BCH_PAYOUT_DEPTH = 121,063` shares, about 14 days on Bitcoin Cash)
+below the confirmed tip (`store/prune_blocks.rs`). A block on a branch forking
+at `f` may spend outputs rooted above `f - PAYOUT_DEPTH`; with `f` at least
 `tip - PAYOUT_DEPTH` each is above the tip's `prune_height`, so its body was
 fetched and its root is never `Unknown`. A deeper fork onto a heavier but
 lower branch (a majority slowing its timestamps so ASERT raises its
@@ -646,30 +658,72 @@ What different attacks achieve:
 |---|---|
 | A lower tip by itself (a lighter fork, a withheld chain) | Harmless: lighter branches are never followed, and the 360-height gap absorbs honest tip drops |
 | A heavier branch forking at most `MAX_REORG_DEPTH` below the confirmed tip | Followed normally; every body it needs is still held, and every root it reads is known |
-| A heavier branch forking deeper | Refused. Building one means out-working about 14.7 days of the whole pool. Honest nodes keep confirming and mining their own chain |
+| A heavier branch forking deeper | Refused. Building one means out-working about 14 days of the whole pool on Bitcoin Cash (about 14.7 days on Bitcoin). Honest nodes keep confirming and mining their own chain |
 | Spending an output this node never fetched | A block that does so is stored with `Unknown` outputs (see "Missing Input at Write Time"); the limit keeps every fully validated spender above such outputs |
 | A fake tall tip to move the floor or the prune target up | Blocked: headers are PoW-bound, the floor follows the confirmed tip, and pruning only runs while `is_current()` |
 
-Fresh nodes syncing from genesis have no competing fork, so they are
-unaffected. Two nodes could only diverge over a majority fork more than 14.7
-days deep, depending on which branch each saw first. That is accepted, as is
+A running node whose confirmed tip is more than `max_reorg_depth`
+(`BCH_PAYOUT_DEPTH` = 121,063 shares, about 14 days on Bitcoin Cash;
+127,008 on Bitcoin) past a fork refuses a heavier fork below
+`reorg_floor_for_tip(confirmed tip)` and shows it in the urgent `Refused`
+banner (`GET /trusted_share`).
+
+The reorg depth limit alone does not protect a new node syncing from
+genesis, a node switched off longer than `max_reorg_depth`, or any node on
+a chain younger than `max_reorg_depth` (where `reorg_floor_for_tip` is 0).
+On proof of work alone, all three follow a heavier branch mined in secret.
+Three defenses now cover those cases:
+
+1. **Unknown pool block alarm** (`node/unknown_pool_blocks.rs`, #377):
+   monitors the local Bitcoin Cash node for pool blocks (merge-mining
+   commitment plus share commitment) whose share this node does not hold,
+   and alarms from two unknown blocks within 14 days.
+2. **Trusted share checkpoints** (`node/trusted_share.rs`, #378): a
+   built-in share hash on chipnet (mainnet will add one after launch;
+   scalenet and regtest have `None`; the release workflow refuses a built-in
+   hash older than 7 days) plus optional `[network] trusted_share = "HEIGHT:HASH"`
+   from a trusted operator on any network. It protects new nodes, old-tip
+   nodes, and young chains alike without skipping validation, and refuses
+   startup if the existing store's confirmed or candidate chain disagrees.
+3. **Deep-split stop** (`store/organise/candidate.rs`,
+   `node/trusted_share.rs`, #379): when a node is behind (`!is_current()`),
+   sees two valid branches splitting more than `max_reorg_depth` below the
+   better tip, and the weaker branch has at least half the work since the
+   split (with no configured `trusted_share` above the split resolving it),
+   the node stops instead of choosing. It pauses mining work (withdraws
+   Stratum work and returns HTTP 503 on `/jd_prepare`), switches off peers
+   serving refused branches, shows height, work, work since split, and time
+   of both tips in the banner and `GET /trusted_share`, and asks for
+   `trusted_share`. The deep-split stop requires at least one honest peer
+   and does not cover chains younger than `max_reorg_depth`, where
+   `trusted_share` is required.
+
+Two running nodes could still diverge over a majority fork deeper than
+`max_reorg_depth` (about 14 days on Bitcoin Cash, 14.7 days on Bitcoin),
+depending on which branch each saw first. That is accepted, as is
 the remaining corner: two successive heavier-but-lower majority reorgs, each
 within the limit, can still drop the tip far enough to reach an `Unknown`
-root. A node partitioned from the pool for more than 14.7 days cannot rejoin
-by itself and needs a fresh store.
+root. A node partitioned from the pool longer than `max_reorg_depth` cannot
+rejoin by itself and needs a fresh store or `trusted_share`.
 
 **The refusal is remembered.** Without memory the node redid the refusal,
 with a walk to the fork point, for every header of the refused branch on
 every announcement. The sim `deep-fork-refused` run logged about 10,000
 refusals in 90 seconds over 474 headers. At production depth that cost is
 quadratic in the fork depth, and free for a peer to trigger once a majority
-had built the branch. The store keeps each refused
-block with the height its branch forks from (`reorg_refused_before`): a
-repeat costs a lookup, and a child of a refused block is refused by its
-parent's entry. An entry is used only while its fork point is below the
-reorg floor, every candidate reorg clears them, and the memory holds at
-most 65,536 blocks and starts empty on restart, so it refuses only what the
-walk would. The node still answers the peer and stays connected.
+had built the branch. The store keeps each refused block with its fork hash
+and height (`(fork_hash, fork_height)` in `refused_reorgs`): a repeat costs
+a lookup, and a child of a refused block is refused by its parent's entry.
+An entry is used only while its fork point is below the reorg floor, every
+candidate reorg clears them (along with any `Refused` deep-split status,
+never `Stopped`), and the memory holds at most 65,536 blocks and starts
+empty on restart, so it refuses only what the walk would. Off-chain fork
+lookups for the deep-split stop are bounded separately by
+`OffchainForkCache` (`store/mod.rs`), which keeps a FIFO window of recent
+entries plus height-stride anchors. When a header batch hits a
+trusted-share or reorg-floor refusal, the node stops paging headers from
+that peer and excludes it from block fetching until disconnect, asking
+other peers while behind.
 
 ### Tests
 
@@ -684,6 +738,12 @@ walk would. The node still answers the peer and stays connected.
   refused, exactly that deep followed, the old prune-target margin now
   refused, the floor following the confirmed tip), and `prune_blocks.rs`
   tests of `reorg_floor_for_tip`.
+- Hidden private fork attack: `p2poolv2_tests/src/hidden_fork_attack_test.rs`
+  (always-on store-level before-and-after tests for new nodes, offline nodes,
+  running nodes, and young chains) and
+  `p2poolv2_tests/src/hidden_fork_attack_regtest_test.rs` (regtest test
+  against a real Bitcoin Cash node covering the unknown pool block alarm,
+  unprotected fork takeover, `trusted_share` refusal, and deep-split stop).
 - Weak shares (`p2poolv2_tests/src/weak_share_pruning_test.rs`): serving
   and checking the leaf root and summary, a tampered summary, the exact
   prune bound, a restart, and windows at the bottom of the zone and on the

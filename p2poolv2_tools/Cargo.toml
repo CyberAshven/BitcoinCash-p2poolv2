@@ -69,3 +69,6 @@ toml = "1"
 # Decodes the committed donation QR codes, independently of the encoder.
 rqrr = { version = "0.11.0", default-features = false }
 tempfile = { workspace = true }
+
+[lints]
+workspace = true

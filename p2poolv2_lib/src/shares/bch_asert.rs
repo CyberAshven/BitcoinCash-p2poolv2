@@ -561,18 +561,23 @@ impl BchAsert {
         }
     }
 
+    /// The anchor block's ticks: every anchor is a ten-minute block, and so
+    /// is every block below it.
+    pub fn anchor_ticks(&self) -> i64 {
+        i64::from(self.anchor_height) * BCH_BLOCK_SPACING
+    }
+
     /// The target ASERT requires of a block on a parent with tick info
     /// `parent`, dated `parent_time`, as `GetNextASERTWorkRequired` computes
     /// it (before a test network's minimum-difficulty rule). `None` below the
     /// anchor, where ASERT does not govern.
     ///
-    /// The tick difference is the parent's ticks less the anchor's, `600 *
-    /// anchor_height` (every anchor is a ten-minute block), and the new
-    /// block's interval is the parent's next interval: after a switch to
-    /// one-minute blocks the target is ten times easier, for a block ten
-    /// times as frequent.
+    /// The tick difference is the parent's ticks less the anchor's
+    /// ([`Self::anchor_ticks`]), and the new block's interval is the parent's
+    /// next interval: after a switch to one-minute blocks the target is ten
+    /// times easier, for a block ten times as frequent.
     pub fn next_target(&self, parent: TickInfo, parent_time: u32) -> Option<U256> {
-        let tick_delta = parent.ticks - i64::from(self.anchor_height) * BCH_BLOCK_SPACING;
+        let tick_delta = parent.ticks - self.anchor_ticks();
         if tick_delta < 0 {
             return None;
         }
@@ -723,8 +728,8 @@ impl BchAsert {
 /// `None` where BCHN asserts instead: a zero reference or one above the
 /// limit, a negative tick difference, a non-positive half-life, an
 /// interval that does not divide 600, or a time so far off schedule that
-/// the fixed-point exponent would overflow (`|time_diff - tick_delta| >=
-/// 2^47`).
+/// the fixed-point exponent would overflow (`time_diff - tick_delta` from
+/// 2^47 on, or below `anchor_interval - 2^47`).
 pub fn calculate_asert(
     reference: U256,
     time_diff: i64,
@@ -753,7 +758,7 @@ pub fn calculate_asert(
         return None;
     }
     // C++ and Rust both truncate toward zero in integer division.
-    let exponent = (span - anchor_interval) * 65_536 / half_life;
+    let exponent = (span - anchor_interval).checked_mul(65_536)? / half_life;
     // `>>` on a negative i64 is arithmetic in both: it floors, so the
     // fraction below is always in 0..65536.
     let mut shifts = exponent >> 16;

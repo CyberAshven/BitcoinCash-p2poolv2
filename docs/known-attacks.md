@@ -48,16 +48,47 @@ table are far from this optimum.
 
 **Rewriting the share chain from a private fork:** a fork mined in private
 that outgrows the public chain replaces it above the fork point, down to the
-deepest reorg a node makes (121,063 shares, about 14 days). **Mitigated on
+deepest reorg a node makes (121,063 shares, about 14 days). **Partial on
 Bitcoin Cash:** a share's chain work counts its own work only (#234), so the
-fork has to do the work itself and needs half the hashrate. Upstream, since
-commit 604fe3ce, a share's chain work also counts the work of the uncles it
-names, and a fork's share may name public shares one to three heights below
-it, whatever their difficulty. The share chain's ASERT gives a miner mining
-alone easier shares, one every 10 seconds, and each still adds a whole
-public share's work by naming one, so the fork gains at every height
-whatever its own hashrate: 0.39% of the hashrate is enough within the reorg
-limit at 10-second shares. Reported to upstream privately.
+fork has to do the work itself and needs more than half the pool's hashrate.
+While the pool is a small share of Bitcoin Cash's hashrate, that is cheap:
+with 1 PH/s in the pool, a miner with 1% of Bitcoin Cash's hashrate needs
+about 8 hours to redo 14 days of pool work. What is at risk is unpaid work
+worth about three blocks, 0.94 BCH at one-minute blocks; coins already paid
+are safe. Upstream, since commit 604fe3ce, a share's chain work also counts
+the work of the uncles it names, and a fork's share may name public shares
+one to three heights below it, whatever its difficulty. The share chain's
+ASERT gives a miner mining alone easier shares, one every 10 seconds, and
+each still adds a whole public share's work by naming one, so the fork gains
+at every height whatever its own hashrate: 0.39% of the hashrate is enough
+within the reorg limit at 10-second shares. Reported to upstream privately.
+
+A running node refuses a heavier branch that forks more than 121,063 shares
+below its confirmed tip and raises the `Refused` banner. That limit alone
+does not protect a new node syncing from genesis, a node switched off for
+more than 14 days, or any node while the share chain is younger than 14 days
+(where `reorg_floor_for_tip` is 0); on proof of work alone, all three follow
+the hidden branch. Three defenses address this (#374):
+
+- **Unknown pool block alarm (#377):** watches the local Bitcoin Cash node
+  for pool blocks whose share this node does not hold, and alarms from two
+  unknown blocks within 14 days.
+- **Trusted share checkpoints (#378):** chipnet releases carry a built-in
+  share hash (mainnet will add one after launch; scalenet and regtest have
+  `None`; the release workflow refuses a built-in hash older than 7 days),
+  and operators on any network can set `[network] trusted_share = "HEIGHT:HASH"`
+  from a node they trust. It protects new nodes, old-tip nodes, and young
+  chains without skipping validation.
+- **Deep-split stop (#379):** a node that is behind (`!is_current()`), sees
+  two valid branches splitting more than `max_reorg_depth` below the better
+  tip where the weaker branch has at least half the work since the split,
+  and has no configured `trusted_share` above the split resolving it stops
+  instead of choosing. It withdraws mining work, returns HTTP 503 on
+  `/jd_prepare`, stops paging headers and fetching blocks from refused peers
+  until disconnect, shows height, work, work since split, and time of both
+  tips, and asks for `trusted_share`. The stop needs at least one honest
+  peer and does not cover chains younger than 14 days; eclipsed nodes and
+  young chains rely on `trusted_share`.
 
 **Share withholding and timestamp games** (Chang, SecureComm 2020): timing
 submissions, or skewing timestamps to lower the share difficulty.
@@ -87,6 +118,20 @@ count in red at zero.
 **Partial.**
 
 - Message rates are capped per peer (`max_*_per_second`).
+- The web port (API and dashboard) takes its connections from the same number
+  of open files as the miners, the peers and the share store. It takes at most
+  one for every twenty files the node may open, and never more than 3,276, the
+  number for the 65,536 files that the node asks the system for when it
+  starts. Further clients wait in the system's queue until a connection
+  closes. A connection closes when the head of a request is not complete 35
+  seconds after the connection opened or the last answer left, or when a
+  request's body stands still that long. A WebSocket and a request being
+  answered keep their place, and so does a client that does not read its
+  answer. All visitors share the limit, so one of them can still keep the
+  others off the web port, though not the miners and peers off the node. The
+  container's health check asks the same port and fails then as well. Docker
+  only shows that, but a supervisor that restarts unhealthy containers would
+  cut off the miners.
 - Shares whose parent is unknown wait in memory, at most 1,024 blocks and
   32 MiB, each for at most 10 minutes, oldest out first. At the low share
   target ceiling they are cheap, so a flood can push out honest shares
@@ -116,7 +161,8 @@ own LAN, such as Pickaxe, so their plaintext stays on that LAN.
 **Coinbase size and stock firmware.** Upstream reports that stock Antminer
 firmware accepts only about a dozen outputs, and many tiny addresses could
 push small miners out of a capped coinbase (the "rich list" attack).
-**Open** for firmware, not yet measured on Bitcoin Cash hardware; Stratum
+**Open** for firmware: of Bitcoin Cash hardware only an Avalon Nano 3 is
+measured, which mined on a coinbase of 143 outputs (4,719 bytes); Stratum
 V2 standard channels hash headers only and avoid any firmware limit. The
 rich list attack finds no capped set: the coinbase pays every miner directly
 up to 1,000,000 bytes (3,072 on a share that merge-mines tokens; plan
@@ -151,17 +197,25 @@ coinbase root instead of stalling a syncing node
 - List several `dial_peers`, and watch the peer count and the share chain
   tip in Grafana.
 - Keep the clock in sync.
+- Ensure the active trusted share is younger than 14 days when starting a
+  new node or bringing back a node that was offline longer than 14 days:
+  check `GET /trusted_share`, use a release younger than 7 days on networks
+  that carry a built-in hash (a release may ship a hash up to 7 days old),
+  or set `[network] trusted_share` from a node you trust. Watch the
+  unknown-pool-block and deep-split banners on the dashboard.
 - Put a rate-limiting reverse proxy in front of a public API
   (`public_dashboard = true`); the Ansible nginx role does this. It also holds a
   slow upload until it is complete, so nobody can keep the 16 places for
-  visitors who send a transaction busy that way.
+  visitors who send a transaction busy that way. Only the proxy can tell the
+  visitors apart and limit the connections of each (`limit_conn` in nginx,
+  which the role does not set).
 - Set the API login (`p2poolv2_cli gen-auth`) also on a node whose API listens on
   localhost only. A web page open in a browser on the same machine can point a
   name of its own at that address (DNS rebinding), and without a login the
   node cannot tell the page from its operator.
 - Never let a proxy add the API login to requests. It makes everyone who reaches
-  it the operator, who can block the node's peers (`/blocked_ips`) and send with
-  its mining key (`/out_of_band`). `public_dashboard = true` opens the dashboard
+  it the operator, who can block the node's peers (`/blocked_ips`) and use the
+  node's out-of-band service (`/out_of_band`). `public_dashboard = true` opens the dashboard
   to visitors without a login.
 - On a public node with no login the routes of its operator answer nobody, so
   strangers cannot use them and neither can you. Set a login to use them.

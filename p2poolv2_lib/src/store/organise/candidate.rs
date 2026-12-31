@@ -3,18 +3,24 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::{
+    node::trusted_share::{
+        DeepSplitStage, DeepSplitStatus, SplitBranchTip, build_deep_split_status,
+        format_work_decimal, format_work_since_split, has_at_least_half_work_since_split,
+        work_to_u256,
+    },
+    shares::bch_asert::U256,
     shares::share_block::ShareHeader,
     store::{
-        ColumnFamily, Store,
+        ColumnFamily, OffchainForkTip, Store,
         block_tx_metadata::{BlockMetadata, ChainMembership, Status},
         writer::StoreError,
     },
 };
 use bitcoin::{
-    BlockHash,
+    BlockHash, Work,
     consensus::{self, encode},
 };
-use tracing::debug;
+use tracing::{debug, error, warn};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -257,7 +263,7 @@ impl Store {
     /// The complement of [`Store::get_candidate_blocks_missing_data`]: that
     /// returns candidate blocks whose body is *missing*; this returns those
     /// whose body is *present* but still unvalidated. The organise worker's
-    /// startup seed uses it to resume promotion after a restart.
+    /// seed uses it to resume promotion after a restart.
     ///
     /// Restricted to `ChainMembership::Candidate` so off-chain siblings -- a
     /// dense height's flood of HeaderValid-with-body blocks -- are never
@@ -514,20 +520,40 @@ impl Store {
         }
     }
 
-    /// Returns true if the share being organised has more cumulative
-    /// work than the top candidate. This identifies the case where
-    /// share is not building on the current top_candidate, but is a
-    /// different branch that needs to be reorged in.
+    /// Returns true if the share being organised should trigger a candidate
+    /// reorg onto its branch.
+    ///
+    /// Branches are compared by `(matched_trusted_share_count, chain_work)` so
+    /// a branch that reaches more configured trusted shares beats a heavier,
+    /// shorter fork that does not reach them.
     pub(super) fn should_reorg_candidate(
         &self,
         share_blockhash: &BlockHash,
         metadata: &BlockMetadata,
         top_candidate: Option<&TopResult>,
     ) -> bool {
-        match top_candidate {
-            Some(top) => metadata.chain_work > top.work && top.hash != *share_blockhash,
-            None => false,
+        let Some(top) = top_candidate else {
+            return false;
+        };
+        if top.hash == *share_blockhash {
+            return false;
         }
+        let incoming_matched = metadata
+            .expected_height
+            .map_or(0, |height| self.matched_trusted_share_count(height));
+        let top_matched = self.matched_trusted_share_count(top.height);
+        if incoming_matched != top_matched {
+            return incoming_matched > top_matched;
+        }
+        metadata.chain_work > top.work
+    }
+
+    /// Count how many configured trusted shares lie at or below `height`.
+    pub(crate) fn matched_trusted_share_count(&self, height: Height) -> usize {
+        self.trusted_shares
+            .iter()
+            .filter(|trusted| trusted.height <= height)
+            .count()
     }
 
     /// Whether the reorg branch ending at `blockhash` passes through an
@@ -575,21 +601,32 @@ impl Store {
     /// Returns false when the confirmed tip is within `MAX_REORG_DEPTH` of
     /// genesis (or absent), or when the branch does not reach either chain.
     /// A refusal is remembered for `reorg_refused_before`.
+    #[cfg(test)]
     pub(super) fn reorg_branch_forks_below_reorg_floor(
         &self,
         blockhash: &BlockHash,
     ) -> Result<bool, StoreError> {
+        Ok(self.reorg_branch_below_reorg_floor(blockhash)?.is_some())
+    }
+
+    /// Return `(split_hash, split_height)` when the reorg branch ending at
+    /// `blockhash` forks below `Store::reorg_floor`, remembering the refusal
+    /// for `reorg_refused_before_details`.
+    pub(super) fn reorg_branch_below_reorg_floor(
+        &self,
+        blockhash: &BlockHash,
+    ) -> Result<Option<(BlockHash, Height)>, StoreError> {
         let reorg_floor = self.reorg_floor()?;
         if reorg_floor == 0 {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(branch) =
             self.get_branch_to_chain(blockhash, |h| self.is_candidate(h) || self.is_confirmed(h))?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(branch_point) = branch.front() else {
-            return Ok(false);
+            return Ok(None);
         };
         let branch_point_height = self
             .get_block_metadata(branch_point)?
@@ -600,10 +637,10 @@ impl Store {
                 ))
             })?;
         if branch_point_height >= reorg_floor {
-            return Ok(false);
+            return Ok(None);
         }
-        self.remember_refused_reorg(*blockhash, branch_point_height);
-        Ok(true)
+        self.remember_refused_reorg(*blockhash, *branch_point, branch_point_height);
+        Ok(Some((*branch_point, branch_point_height)))
     }
 
     /// Whether a candidate reorg to `blockhash`, or to its parent
@@ -616,43 +653,735 @@ impl Store {
     /// candidate tip, a cost growing with the square of the fork's depth. A
     /// remembered fork point is used only while it is below the reorg floor;
     /// once the floor falls to it, every refusal is forgotten.
+    #[cfg(test)]
     pub(super) fn reorg_refused_before(
         &self,
         blockhash: &BlockHash,
         prev_blockhash: &BlockHash,
     ) -> Result<bool, StoreError> {
-        let branch_point_height = {
-            let refused_reorgs = self.refused_reorgs.lock().unwrap();
+        Ok(self
+            .reorg_refused_before_details(blockhash, prev_blockhash)?
+            .is_some())
+    }
+
+    /// Companion to `reorg_refused_before` returning `(split_hash, split_height)`.
+    pub(super) fn reorg_refused_before_details(
+        &self,
+        blockhash: &BlockHash,
+        prev_blockhash: &BlockHash,
+    ) -> Result<Option<(BlockHash, Height)>, StoreError> {
+        let entry = {
+            let refused_reorgs = self
+                .refused_reorgs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             refused_reorgs
                 .get(blockhash)
                 .or_else(|| refused_reorgs.get(prev_blockhash))
                 .copied()
         };
-        let Some(branch_point_height) = branch_point_height else {
-            return Ok(false);
+        let Some((split_hash, branch_point_height)) = entry else {
+            return Ok(None);
         };
         if branch_point_height >= self.reorg_floor()? {
             self.forget_refused_reorgs();
-            return Ok(false);
+            return Ok(None);
         }
-        self.remember_refused_reorg(*blockhash, branch_point_height);
-        Ok(true)
+        self.remember_refused_reorg(*blockhash, split_hash, branch_point_height);
+        Ok(Some((split_hash, branch_point_height)))
     }
 
     /// Remember that a candidate reorg to `blockhash` was refused because its
-    /// branch forks at `branch_point_height`, below the reorg floor.
-    fn remember_refused_reorg(&self, blockhash: BlockHash, branch_point_height: Height) {
-        let mut refused_reorgs = self.refused_reorgs.lock().unwrap();
+    /// branch forks at `(split_hash, branch_point_height)`, below the reorg floor.
+    fn remember_refused_reorg(
+        &self,
+        blockhash: BlockHash,
+        split_hash: BlockHash,
+        branch_point_height: Height,
+    ) {
+        let mut refused_reorgs = self
+            .refused_reorgs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if refused_reorgs.len() >= MAX_REFUSED_REORGS && !refused_reorgs.contains_key(&blockhash) {
             refused_reorgs.clear();
         }
-        refused_reorgs.insert(blockhash, branch_point_height);
+        refused_reorgs.insert(blockhash, (split_hash, branch_point_height));
     }
 
-    /// Forget every refused reorg. A remembered fork point holds only while
+    /// Forget every refused reorg, cached off-chain fork state, and any
+    /// `Refused` deep-split status. A remembered fork point holds only while
     /// the chain below it is unchanged, so every candidate reorg forgets them.
     fn forget_refused_reorgs(&self) {
-        self.refused_reorgs.lock().unwrap().clear();
+        self.refused_reorgs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        self.offchain_fork_points
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        *self
+            .best_offchain_fork
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        self.clear_refused_deep_split();
+    }
+
+    pub(super) fn remember_invalid_ancestor_block(&self, blockhash: BlockHash) {
+        let mut invalid = self
+            .invalid_ancestor_blocks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if invalid.len() >= MAX_REFUSED_REORGS && !invalid.contains(&blockhash) {
+            invalid.clear();
+        }
+        invalid.insert(blockhash);
+    }
+
+    fn is_invalid_ancestor_block(&self, blockhash: &BlockHash, prev_blockhash: &BlockHash) -> bool {
+        let mut invalid = self
+            .invalid_ancestor_blocks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if invalid.contains(blockhash) {
+            return true;
+        }
+        if invalid.contains(prev_blockhash) {
+            if invalid.len() >= MAX_REFUSED_REORGS {
+                invalid.clear();
+            }
+            invalid.insert(*blockhash);
+            return true;
+        }
+        false
+    }
+
+    fn offchain_fork_point(
+        &self,
+        blockhash: &BlockHash,
+        prev_blockhash: &BlockHash,
+    ) -> Result<Option<(BlockHash, Height)>, StoreError> {
+        if self.is_candidate(prev_blockhash) || self.is_confirmed(prev_blockhash) {
+            let Some(prev_height) = self
+                .get_block_metadata(prev_blockhash)
+                .ok()
+                .and_then(|meta| meta.expected_height)
+            else {
+                return Ok(None);
+            };
+            return Ok(Some((*prev_blockhash, prev_height)));
+        }
+        let mut walked: Vec<(BlockHash, Height)> = Vec::with_capacity(64);
+        let mut resolved: Option<(BlockHash, Height)> = None;
+        let mut next_hash = Some(*blockhash);
+        while let Some(current) = next_hash {
+            let cached = {
+                self.offchain_fork_points
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .get(&current)
+            };
+            if let Some(pair) = cached {
+                resolved = Some(pair);
+                next_hash = None;
+            } else if current != *blockhash
+                && (self.is_candidate(&current) || self.is_confirmed(&current))
+            {
+                resolved = self
+                    .get_block_metadata(&current)
+                    .ok()
+                    .and_then(|meta| meta.expected_height)
+                    .map(|height| (current, height));
+                next_hash = None;
+            } else if let Some(header) = self.get_share_header(&current)? {
+                if let Some(height) = self
+                    .get_block_metadata(&current)
+                    .ok()
+                    .and_then(|meta| meta.expected_height)
+                {
+                    walked.push((current, height));
+                    next_hash = Some(header.prev_share_blockhash);
+                } else {
+                    next_hash = None;
+                }
+            } else {
+                next_hash = None;
+            }
+        }
+        let Some(pair) = resolved else {
+            return Ok(None);
+        };
+        if !walked.is_empty() {
+            let mut points = self
+                .offchain_fork_points
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (hash, height) in walked.into_iter().rev() {
+                points.insert(hash, height, pair);
+            }
+        }
+        Ok(Some(pair))
+    }
+
+    fn record_deep_split(&self, status: DeepSplitStatus, competing_work: Work) -> bool {
+        let should_store = match self.deep_split() {
+            None => true,
+            Some(existing) if existing.stage == DeepSplitStage::Stopped => false,
+            Some(_) if status.stage == DeepSplitStage::Stopped => true,
+            Some(existing) => {
+                existing.split_height != status.split_height
+                    || existing.split_hash != status.split_hash
+                    || existing.branches[0].hash != status.branches[0].hash
+                    || existing
+                        .branches
+                        .get(1)
+                        .and_then(|tip| U256::from_dec_str(&tip.work).ok())
+                        .is_none_or(|prev_work| work_to_u256(competing_work) > prev_work)
+            }
+        };
+        if should_store {
+            self.store_deep_split(status);
+        }
+        should_store
+    }
+
+    /// Refresh the local tip shown in an active `Refused` deep-split status
+    /// when the running node extends its candidate chain.
+    pub(super) fn refresh_refused_deep_split_local_tip(
+        &self,
+        new_hash: &BlockHash,
+        new_height: Height,
+        new_work: Work,
+        new_time: Option<u64>,
+    ) {
+        let existing = {
+            let slot = self
+                .deep_split
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match slot.as_ref() {
+                Some(status) if status.stage == DeepSplitStage::Refused => status.clone(),
+                _ => return,
+            }
+        };
+        if existing.branches[0].hash == new_hash.to_string() {
+            return;
+        }
+        let Ok(split_hash) = existing.split_hash.parse::<BlockHash>() else {
+            return;
+        };
+        let Ok(split_meta) = self.get_block_metadata(&split_hash) else {
+            return;
+        };
+        let local_tip = SplitBranchTip {
+            hash: new_hash.to_string(),
+            height: new_height,
+            work: format_work_decimal(new_work),
+            work_since_split: format_work_since_split(new_work, split_meta.chain_work),
+            time: new_time,
+            on_this_node: true,
+        };
+        let competing_tip = existing.branches[1].clone();
+        let updated = build_deep_split_status(
+            DeepSplitStage::Refused,
+            existing.split_height,
+            split_hash,
+            local_tip,
+            competing_tip,
+        );
+        self.store_deep_split(updated);
+    }
+
+    pub(super) fn tip_time(&self, hash: &BlockHash) -> Option<u64> {
+        self.get_share_header(hash)
+            .ok()
+            .flatten()
+            .map(|header| u64::from(header.time))
+    }
+
+    /// Record a deep fork refused by a running node on the reorg floor so the
+    /// dashboard banner and `GET /trusted_share` expose both tips without
+    /// pausing mining.
+    pub(super) fn record_refused_reorg_split(
+        &self,
+        blockhash: &BlockHash,
+        metadata: &BlockMetadata,
+        top_candidate: Option<&TopResult>,
+        top_confirmed: &TopResult,
+        split_hash: BlockHash,
+        split_height: Height,
+    ) {
+        let Some(competing_height) = metadata.expected_height else {
+            return;
+        };
+        let Ok(split_meta) = self.get_block_metadata(&split_hash) else {
+            return;
+        };
+        let local = match top_candidate {
+            Some(top) if top.height >= top_confirmed.height => top,
+            _ => top_confirmed,
+        };
+        let local_tip = SplitBranchTip {
+            hash: local.hash.to_string(),
+            height: local.height,
+            work: format_work_decimal(local.work),
+            work_since_split: format_work_since_split(local.work, split_meta.chain_work),
+            time: self.tip_time(&local.hash),
+            on_this_node: true,
+        };
+        let competing_tip = SplitBranchTip {
+            hash: blockhash.to_string(),
+            height: competing_height,
+            work: format_work_decimal(metadata.chain_work),
+            work_since_split: format_work_since_split(metadata.chain_work, split_meta.chain_work),
+            time: self.tip_time(blockhash),
+            on_this_node: false,
+        };
+        let status = build_deep_split_status(
+            DeepSplitStage::Refused,
+            split_height,
+            split_hash,
+            local_tip,
+            competing_tip,
+        );
+        let message = status.message.clone();
+        if self.record_deep_split(status, metadata.chain_work) {
+            warn!("{message}");
+        }
+    }
+
+    fn remember_best_offchain_fork(&self, hash: BlockHash, prev_hash: BlockHash, work: Work) {
+        let work_u256 = work_to_u256(work);
+        let mut best = self
+            .best_offchain_fork
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let replace = best
+            .as_ref()
+            .is_none_or(|existing| work_u256 > work_to_u256(existing.work));
+        if replace {
+            *best = Some(OffchainForkTip {
+                hash,
+                prev_hash,
+                work,
+            });
+        }
+    }
+
+    fn clear_best_offchain_fork_if(&self, hash: &BlockHash) {
+        let mut best = self
+            .best_offchain_fork
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if best.as_ref().is_some_and(|existing| existing.hash == *hash) {
+            *best = None;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_deep_split_stop(
+        &self,
+        local_hash: &BlockHash,
+        local_height: Height,
+        local_work: Work,
+        local_time: Option<u64>,
+        local_is_committed: bool,
+        offchain_hash: &BlockHash,
+        offchain_prev: &BlockHash,
+        offchain_meta: &BlockMetadata,
+        top_candidate: Option<&TopResult>,
+        top_confirmed: &TopResult,
+        save_shallow: bool,
+    ) -> Result<bool, StoreError> {
+        let Some(offchain_height) = offchain_meta.expected_height else {
+            return Ok(false);
+        };
+        let max_reorg_depth = self.depths().max_reorg_depth() as u32;
+        let offchain_u256 = work_to_u256(offchain_meta.chain_work);
+        let local_u256 = work_to_u256(local_work);
+        let (better_height, better_work, weaker_work) =
+            if (offchain_u256, offchain_height) >= (local_u256, local_height) {
+                (offchain_height, offchain_meta.chain_work, local_work)
+            } else {
+                (local_height, local_work, offchain_meta.chain_work)
+            };
+        if !has_at_least_half_work_since_split(
+            better_work,
+            weaker_work,
+            Work::from_be_bytes([0u8; 32]),
+        ) {
+            return Ok(false);
+        }
+        if self.is_invalid_ancestor_block(offchain_hash, offchain_prev) {
+            return Ok(false);
+        }
+        if better_height <= max_reorg_depth {
+            if save_shallow {
+                self.remember_best_offchain_fork(
+                    *offchain_hash,
+                    *offchain_prev,
+                    offchain_meta.chain_work,
+                );
+            }
+            return Ok(false);
+        }
+        let Some((split_hash, split_height)) =
+            self.offchain_fork_point(offchain_hash, offchain_prev)?
+        else {
+            return Ok(false);
+        };
+        if better_height.saturating_sub(split_height) <= max_reorg_depth {
+            if save_shallow {
+                self.remember_best_offchain_fork(
+                    *offchain_hash,
+                    *offchain_prev,
+                    offchain_meta.chain_work,
+                );
+            }
+            return Ok(false);
+        }
+        if self
+            .trusted_shares
+            .iter()
+            .any(|trusted| trusted.height > split_height)
+        {
+            return Ok(false);
+        }
+        let split_work = self.get_block_metadata(&split_hash)?.chain_work;
+        if !has_at_least_half_work_since_split(better_work, weaker_work, split_work) {
+            return Ok(false);
+        }
+        if self.branch_conflicts_with_trusted_shares(
+            offchain_hash,
+            offchain_prev,
+            offchain_meta,
+            top_candidate,
+            top_confirmed,
+        )? {
+            self.clear_best_offchain_fork_if(offchain_hash);
+            return Ok(false);
+        }
+        if self.reorg_branch_has_invalid(offchain_hash)? {
+            self.remember_invalid_ancestor_block(*offchain_hash);
+            self.clear_best_offchain_fork_if(offchain_hash);
+            return Ok(false);
+        }
+        let local_tip = SplitBranchTip {
+            hash: local_hash.to_string(),
+            height: local_height,
+            work: format_work_decimal(local_work),
+            work_since_split: format_work_since_split(local_work, split_work),
+            time: local_time,
+            on_this_node: local_is_committed,
+        };
+        let competing_tip = SplitBranchTip {
+            hash: offchain_hash.to_string(),
+            height: offchain_height,
+            work: format_work_decimal(offchain_meta.chain_work),
+            work_since_split: format_work_since_split(offchain_meta.chain_work, split_work),
+            time: self.tip_time(offchain_hash),
+            on_this_node: false,
+        };
+        let status = build_deep_split_status(
+            DeepSplitStage::Stopped,
+            split_height,
+            split_hash,
+            local_tip,
+            competing_tip,
+        );
+        let message = status.message.clone();
+        self.record_deep_split(status, offchain_meta.chain_work);
+        error!("{message}");
+        Ok(true)
+    }
+
+    /// Detect a deep share-chain split on a behind node when an off-chain
+    /// header arrives (handling both heavier-second and weaker-second orders).
+    pub(super) fn detect_and_stop_deep_split(
+        &self,
+        blockhash: &BlockHash,
+        prev_blockhash: &BlockHash,
+        metadata: &BlockMetadata,
+        top_candidate: Option<&TopResult>,
+        top_confirmed: &TopResult,
+    ) -> Result<bool, StoreError> {
+        if self.is_confirmed_tip_current() {
+            return Ok(false);
+        }
+        let local = match top_candidate {
+            Some(top) if top.height >= top_confirmed.height => top,
+            _ => top_confirmed,
+        };
+        self.evaluate_deep_split_stop(
+            &local.hash,
+            local.height,
+            local.work,
+            self.tip_time(&local.hash),
+            true,
+            blockhash,
+            prev_blockhash,
+            metadata,
+            top_candidate,
+            top_confirmed,
+            true,
+        )
+    }
+
+    /// Before extending the candidate chain while behind, check whether the
+    /// extended tip crosses `max_reorg_depth + 1` against a previously seen
+    /// off-chain fork with at least half the work since their split.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn detect_deep_split_before_candidate_extension(
+        &self,
+        new_tip_hash: &BlockHash,
+        new_tip_height: Height,
+        new_tip_work: Work,
+        new_tip_time: u64,
+        top_candidate: Option<&TopResult>,
+        top_confirmed: &TopResult,
+    ) -> Result<bool, StoreError> {
+        if self.is_confirmed_tip_current() {
+            return Ok(false);
+        }
+        let saved = *self
+            .best_offchain_fork
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(saved) = saved else {
+            return Ok(false);
+        };
+        let Ok(saved_meta) = self.get_block_metadata(&saved.hash) else {
+            *self
+                .best_offchain_fork
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            return Ok(false);
+        };
+        if saved_meta.chain != ChainMembership::None
+            || saved_meta.status == Status::Invalid
+            || self.is_invalid_ancestor_block(&saved.hash, &saved.prev_hash)
+        {
+            *self
+                .best_offchain_fork
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            return Ok(false);
+        }
+        self.evaluate_deep_split_stop(
+            new_tip_hash,
+            new_tip_height,
+            new_tip_work,
+            Some(new_tip_time),
+            false,
+            &saved.hash,
+            &saved.prev_hash,
+            &saved_meta,
+            top_candidate,
+            top_confirmed,
+            false,
+        )
+    }
+
+    fn remember_refused_trusted_share_block(&self, blockhash: BlockHash) {
+        let mut refused = self
+            .refused_trusted_share_blocks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if refused.len() >= MAX_REFUSED_REORGS && !refused.contains(&blockhash) {
+            refused.clear();
+        }
+        refused.insert(blockhash);
+    }
+
+    fn remember_refused_trusted_share_branch(&self, branch: &VecDeque<BlockHash>) {
+        let mut refused = self
+            .refused_trusted_share_blocks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let to_insert = branch.len().saturating_sub(1);
+        if refused.len().saturating_add(to_insert) > MAX_REFUSED_REORGS {
+            refused.clear();
+        }
+        for hash in branch.iter().skip(1) {
+            if refused.len() >= MAX_REFUSED_REORGS && !refused.contains(hash) {
+                refused.clear();
+            }
+            refused.insert(*hash);
+        }
+    }
+
+    fn is_refused_trusted_share_block(
+        &self,
+        blockhash: &BlockHash,
+        prev_blockhash: &BlockHash,
+    ) -> bool {
+        let mut refused = self
+            .refused_trusted_share_blocks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if refused.contains(blockhash) {
+            return true;
+        }
+        if refused.contains(prev_blockhash) {
+            if refused.len() >= MAX_REFUSED_REORGS {
+                refused.clear();
+            }
+            refused.insert(*blockhash);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn conflicts_with_trusted_share_at_height(
+        &self,
+        height: Height,
+        blockhash: &BlockHash,
+    ) -> bool {
+        self.trusted_shares
+            .iter()
+            .any(|trusted| trusted.height == height && trusted.hash != *blockhash)
+    }
+
+    /// Constant-time trusted-share refusal check without walking ancestry.
+    ///
+    /// Returns `Ok(true)` when `blockhash` is already cached as refused, its
+    /// parent is cached as refused, or `blockhash` itself sits at a trusted
+    /// height with a mismatched hash. Already-candidate blocks return
+    /// `Ok(false)` so re-gossip cannot poison the refusal cache.
+    pub(super) fn block_conflicts_with_trusted_shares_fast(
+        &self,
+        blockhash: &BlockHash,
+        prev_blockhash: &BlockHash,
+        metadata: &BlockMetadata,
+    ) -> Result<bool, StoreError> {
+        if self.trusted_shares.is_empty() || metadata.chain == ChainMembership::Candidate {
+            return Ok(false);
+        }
+        let block_height = metadata.expected_height.ok_or_else(|| {
+            StoreError::NotFound(format!("Block {blockhash} missing expected_height"))
+        })?;
+        if self.is_refused_trusted_share_block(blockhash, prev_blockhash) {
+            return Ok(true);
+        }
+        if self.conflicts_with_trusted_share_at_height(block_height, blockhash) {
+            self.remember_refused_trusted_share_block(*blockhash);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn chain_hash_at_height(
+        &self,
+        height: Height,
+        prefer_confirmed_only: bool,
+    ) -> Result<Option<BlockHash>, StoreError> {
+        if prefer_confirmed_only {
+            return match self.get_confirmed_at_height(height) {
+                Ok(hash) => Ok(Some(hash)),
+                Err(StoreError::NotFound(_)) => Ok(None),
+                Err(error) => Err(error),
+            };
+        }
+        match self.get_candidate_at_height(height) {
+            Ok(hash) => Ok(Some(hash)),
+            Err(StoreError::NotFound(_)) => match self.get_confirmed_at_height(height) {
+                Ok(hash) => Ok(Some(hash)),
+                Err(StoreError::NotFound(_)) => Ok(None),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether adopting `blockhash` as a candidate extension or reorg would
+    /// conflict with any configured trusted share checkpoint.
+    ///
+    /// A conflicting block is refused without marking it `Invalid`, so it stays
+    /// `HeaderValid` and `ChainMembership::None`.
+    pub(super) fn branch_conflicts_with_trusted_shares(
+        &self,
+        blockhash: &BlockHash,
+        prev_blockhash: &BlockHash,
+        metadata: &BlockMetadata,
+        top_candidate: Option<&TopResult>,
+        top_confirmed: &TopResult,
+    ) -> Result<bool, StoreError> {
+        if self.trusted_shares.is_empty() {
+            return Ok(false);
+        }
+        if self.block_conflicts_with_trusted_shares_fast(blockhash, prev_blockhash, metadata)? {
+            return Ok(true);
+        }
+        let block_height = metadata.expected_height.ok_or_else(|| {
+            StoreError::NotFound(format!("Block {blockhash} missing expected_height"))
+        })?;
+        if top_candidate.is_some_and(|top| {
+            top.hash == *prev_blockhash
+                && block_height == top.height + 1
+                && top_confirmed.height <= top.height
+        }) {
+            return Ok(false);
+        }
+        let current_top_height = top_candidate.map_or(top_confirmed.height, |top| {
+            top.height.max(top_confirmed.height)
+        });
+        let needs_walk = self.trusted_shares.iter().any(|trusted| {
+            trusted.height < block_height
+                || (trusted.height > block_height && current_top_height >= trusted.height)
+        });
+        if !needs_walk {
+            return Ok(false);
+        }
+        let Some(branch) = self.get_branch_to_chain(blockhash, |hash| {
+            self.is_candidate(hash) || self.is_confirmed(hash)
+        })?
+        else {
+            self.remember_refused_trusted_share_block(*blockhash);
+            return Ok(true);
+        };
+        let Some(branch_point) = branch.front() else {
+            self.remember_refused_trusted_share_block(*blockhash);
+            return Ok(true);
+        };
+        if branch.len() <= 1 {
+            return Ok(false);
+        }
+        let branch_point_height = self
+            .get_block_metadata(branch_point)?
+            .expected_height
+            .ok_or_else(|| {
+                StoreError::NotFound(format!(
+                    "Branch point {branch_point} missing expected_height"
+                ))
+            })?;
+        let branch_point_is_confirmed = self.is_confirmed(branch_point);
+        for trusted in &self.trusted_shares {
+            if trusted.height < block_height {
+                let matches = if trusted.height > branch_point_height {
+                    let offset = (trusted.height - branch_point_height) as usize;
+                    branch.get(offset) == Some(&trusted.hash)
+                } else if trusted.height == branch_point_height {
+                    *branch_point == trusted.hash
+                } else {
+                    self.chain_hash_at_height(trusted.height, branch_point_is_confirmed)?
+                        == Some(trusted.hash)
+                };
+                if !matches {
+                    self.remember_refused_trusted_share_branch(&branch);
+                    return Ok(true);
+                }
+            } else if trusted.height > block_height
+                && current_top_height >= trusted.height
+                && branch_point_height < trusted.height
+                && self.chain_hash_at_height(trusted.height, top_candidate.is_none())?
+                    == Some(trusted.hash)
+            {
+                self.remember_refused_trusted_share_branch(&branch);
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Reorgs the candidate chain to the branch ending at `blockhash`.
@@ -981,6 +1710,9 @@ impl Store {
                 .get_block_metadata(child_hash)
                 .ok()
                 .filter(|_| excluded != Some(child_hash))
+                .filter(|_| {
+                    !self.conflicts_with_trusted_share_at_height(expected_height, child_hash)
+                })
                 .filter(|m| matches!(m.status, Status::HeaderValid | Status::BlockValid))
                 .filter(|m| m.expected_height == Some(expected_height))
                 .and_then(|m| {

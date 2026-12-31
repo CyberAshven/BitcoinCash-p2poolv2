@@ -37,13 +37,18 @@ use super::history::Sample;
 use super::pages::out_of_band::tests::{extra_fees, transaction_pages};
 use super::pages::{
     self, BlockView, BlocksView, FoundBlockRow, MinerRow, MinerView, MinersView, Overview, Paging,
-    ShareRow, ShareView, SharesView, Site, WorkerRow,
+    ShareAddressForm, ShareRow, ShareView, SharesView, Site, WorkerRow,
 };
 use crate::api::endpoints::miner::{MinerResponse, MinerShare, WindowSummary};
 use crate::api::endpoints::share::{BitcoinHeaderOutput, ShareLookupOutput, WeakShareOutput};
+use crate::api::endpoints::share_address::describe_share_address;
 use bitcoin::BlockHash;
 use bitcoin::hashes::Hash;
+use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
+use p2poolv2_lib::node::trusted_share::{
+    DeepSplitStage, DeepSplitStatus, ShareToCopy, SplitBranchTip,
+};
 use p2poolv2_lib::store::found_block::EffortSnapshot;
 use std::collections::BTreeSet;
 use std::fs;
@@ -377,6 +382,14 @@ fn site() -> Site {
     }
 }
 
+/// A wallet's receiving address on that network.
+const WALLET_ADDRESS: &str = "bchtest:qr3rryn6ugv8qpk82ccaqzk4ras92vpluvr2yclquu";
+
+/// The help page, with its share address form as it was sent.
+fn help_page(form: Option<&ShareAddressForm>) -> String {
+    pages::help(&site(), "pool.example.org", None, form).into_string()
+}
+
 fn found_block() -> FoundBlockRow {
     FoundBlockRow {
         height: 100,
@@ -485,6 +498,17 @@ fn overview(samples: Vec<Sample>, shares: Vec<ShareRow>, blocks: Vec<FoundBlockR
         miners_on: false,
         workers_on: false,
         share_series: Vec::new(),
+        share_to_copy: Some(ShareToCopy {
+            height: 73_044,
+            hash: "5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff".to_string(),
+            time: Some(1_798_284_596),
+            depth_below_tip: 8_640,
+            value: "73044:5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff"
+                .to_string(),
+            config_line:
+                "trusted_share = \"73044:5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff\""
+                    .to_string(),
+        }),
     })
     .into_string()
 }
@@ -500,6 +524,7 @@ fn miner_report(shares: Vec<MinerShare>) -> MinerResponse {
             oldest_height: Some(0),
             share_count: 30,
             weight: "300".to_string(),
+            weight_scale: 1,
         },
         share_count: shares.len(),
         uncle_count: 1,
@@ -739,7 +764,86 @@ fn every_page() -> String {
         })
         .into_string(),
         transaction_pages().concat(),
-        pages::help(&site(), "pool.example.org").into_string(),
+        help_page(None),
+        help_page(Some(&ShareAddressForm {
+            owner: WALLET_ADDRESS.to_string(),
+            payout: WALLET_ADDRESS.to_string(),
+            worker: "bitaxe".to_string(),
+            answer: Some(describe_share_address(
+                BchShareNetwork::Chipnet,
+                WALLET_ADDRESS,
+                Some(WALLET_ADDRESS),
+                Some("bitaxe"),
+            )),
+        })),
+        help_page(Some(&ShareAddressForm {
+            owner: "tp2pool:x".to_string(),
+            answer: Some(describe_share_address(
+                BchShareNetwork::Chipnet,
+                "tp2pool:x",
+                None,
+                None,
+            )),
+            ..ShareAddressForm::default()
+        })),
+        pages::trusted_share_banner(
+            None,
+            Some(&DeepSplitStatus {
+                stage: DeepSplitStage::Stopped,
+                split_height: 100,
+                split_hash: "aa".repeat(32),
+                branches: [
+                    SplitBranchTip {
+                        hash: "bb".repeat(32),
+                        height: 200,
+                        work: "1000".to_string(),
+                        work_since_split: "600".to_string(),
+                        time: Some(1_798_284_596),
+                        on_this_node: true,
+                    },
+                    SplitBranchTip {
+                        hash: "cc".repeat(32),
+                        height: 195,
+                        work: "900".to_string(),
+                        work_since_split: "500".to_string(),
+                        time: Some(1_798_284_500),
+                        on_this_node: false,
+                    },
+                ],
+                message: "Deep split stopped mining.".to_string(),
+            }),
+        )
+        .unwrap()
+        .into_string(),
+        pages::trusted_share_banner(
+            None,
+            Some(&DeepSplitStatus {
+                stage: DeepSplitStage::Refused,
+                split_height: 100,
+                split_hash: "aa".repeat(32),
+                branches: [
+                    SplitBranchTip {
+                        hash: "bb".repeat(32),
+                        height: 200,
+                        work: "1000".to_string(),
+                        work_since_split: "600".to_string(),
+                        time: Some(1_798_284_596),
+                        on_this_node: true,
+                    },
+                    SplitBranchTip {
+                        hash: "cc".repeat(32),
+                        height: 210,
+                        work: "1100".to_string(),
+                        work_since_split: "700".to_string(),
+                        time: Some(1_798_284_650),
+                        on_this_node: false,
+                    },
+                ],
+                message: "Deep fork refused.".to_string(),
+            }),
+        )
+        .unwrap()
+        .into_string(),
         pages::signin(&site()).into_string(),
         pages::error(&site(), "Not here", None).into_string(),
     ]
@@ -785,6 +889,65 @@ fn the_blocks_donut_centres_whether_or_not_the_nest_ring_draws() {
         ),
         "pages.css must centre the Blocks donut whenever no miniature sits beside it, \
          so a window with no find puts the plain donut where the nested one was"
+    );
+}
+
+#[test]
+fn the_chart_empty_note_holds_the_svg_figure_height() {
+    let css = without_comments(&read(&assets_dir().join("pages.css")));
+    assert!(
+        css.contains(
+            ".chart-wrap p.empty {\n  color: var(--pico-muted-color);\n  \
+             text-align: center;\n  display: grid;\n  place-items: center;\n  \
+             aspect-ratio: 3 / 1;\n  padding: 0 1rem;\n  font-size: 0.85rem;\n  \
+             margin: 0;\n}"
+        ),
+        "pages.css must give an empty chart note the SVG figure's 3:1 height, \
+         so collecting and hidden-series states keep the card size"
+    );
+}
+
+/// On a phone the chart's time range buttons go to a line of their own
+/// instead of running off the card.
+#[test]
+fn the_chart_heading_wraps_on_a_narrow_screen() {
+    let css = without_comments(&read(&assets_dir().join("pages.css")));
+    assert!(
+        css.contains(
+            ".panel h2.hashrate-head {\n  display: flex;\n  align-items: center;\n  \
+             flex-wrap: wrap;"
+        ),
+        "pages.css must let the chart heading wrap where its buttons do not fit"
+    );
+    assert!(
+        css.contains(".panel h2.hashrate-head .range-group {\n  margin-left: auto;\n}"),
+        "pages.css must not hold the range buttons at a width a phone does not have"
+    );
+}
+
+#[test]
+fn the_blocks_note_holds_its_height_before_data_arrives() {
+    let css = without_comments(&read(&assets_dir().join("pages.css")));
+    assert!(
+        css.contains(".donut-note:empty {\n  height: 40px;\n  padding-top: 0;\n}"),
+        "pages.css must reserve the Blocks method note's 40px while it is empty, \
+         so the collecting state matches the other tabs' card height"
+    );
+    assert!(
+        css.contains("  min-height: 40px;\n  box-sizing: border-box;\n  display: flex;\n  align-items: flex-end;"),
+        "pages.css must hold the Blocks method note at 40px for one or two lines, \
+         so the chart card keeps its height, and let it grow on a phone instead \
+         of cutting the text off"
+    );
+}
+
+#[test]
+fn the_empty_toggle_row_holds_the_series_chip_height() {
+    let css = without_comments(&read(&assets_dir().join("pages.css")));
+    assert!(
+        css.contains("box-sizing: border-box;\n  min-height: calc(1.348rem + 2px);"),
+        "pages.css must hold the empty Blocks toggle row to the chip row's height, \
+         so switching to the Blocks tab never shrinks the chart card"
     );
 }
 
@@ -918,7 +1081,7 @@ fn the_wasm_views_load_only_bundled_images() {
 
 #[test]
 fn the_node_links_the_same_stylesheets() {
-    let page = pages::help(&site(), "pool.example.org").into_string();
+    let page = help_page(None);
     assert!(page.contains(&assets::href("pico.min.css")));
     assert!(page.contains(&assets::href("dashboard.css")));
 }

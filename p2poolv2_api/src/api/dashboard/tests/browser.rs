@@ -16,12 +16,15 @@
 //! developer's machine and fails in CI.
 
 use super::*;
+use crate::api::connections::serve;
 use crate::api::endpoints::miner::MinerWindowSource;
 use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::PplnsWindow;
+use p2poolv2_lib::utils::tcp_listener::TcpListenerSet;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::RwLock;
+use tokio::sync::watch;
 
 /// Where a Chromium browser is usually installed.
 const BROWSER_PATHS: [&str; 8] = [
@@ -208,12 +211,16 @@ async fn serve_dashboard() -> (String, tempfile::TempDir, tempfile::TempDir) {
         Arc::new(HashrateHistory::default()),
         WebOptions::default(),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let listeners = TcpListenerSet::bind("127.0.0.1", 0, "Test server")
+        .await
+        .unwrap();
+    let origin = format!("http://{}", listeners.first_local_addr().unwrap());
     tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+        //* The sender lives as long as the server, which never stops.
+        let (_stop_sender, stop_receiver) = watch::channel(false);
+        serve(listeners, app, 100, stop_receiver).await;
     });
-    (format!("http://{address}"), store, metrics_directory)
+    (origin, store, metrics_directory)
 }
 
 /// A visitor opens the overview, sees the recent shares, and follows every

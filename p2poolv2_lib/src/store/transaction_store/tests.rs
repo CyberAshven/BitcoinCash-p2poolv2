@@ -120,6 +120,73 @@ fn test_get_tx_with_output_origins_reports_coinbase_root_at_block_height() {
     );
 }
 
+/// A coinbase output's spendable heights are the first and the last at which
+/// `check_prevouts` accepts a share that spends it.
+#[test]
+fn test_spendable_heights_are_the_ends_of_what_check_prevouts_accepts() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let block = TestShareBlockBuilder::new().build();
+    let mut batch = Store::get_write_batch();
+    let metadata = store
+        .add_sharechain_txs(&block.transactions, 7, &mut batch)
+        .unwrap();
+    store.commit_batch(batch).unwrap();
+    let outpoint = OutPoint::new(metadata[0].txid, 0);
+    let (output, output_origin) = store.get_output_with_origin(&outpoint).unwrap();
+    let depths = ChainDepths::BITCOIN_CASH;
+    let check_at = |spending_height: u32| {
+        store
+            .check_prevouts(
+                &[outpoint],
+                spending_height,
+                spending_height.saturating_sub(depths.payout_depth as u32),
+                depths.coinbase_maturity,
+            )
+            .unwrap()
+    };
+
+    let first = output_origin.first_spendable_height(depths).unwrap();
+    let last = output_origin.last_spendable_height(depths).unwrap();
+
+    assert_eq!(output, block.transactions[0].output[0]);
+    assert!(matches!(
+        check_at(first - 1),
+        PrevoutCheck::Rejected(PrevoutRejection::ImmatureCoinbase { .. })
+    ));
+    assert_eq!(check_at(first), PrevoutCheck::Accepted);
+    assert_eq!(check_at(last), PrevoutCheck::Accepted);
+    assert!(matches!(
+        check_at(last + 1),
+        PrevoutCheck::Rejected(PrevoutRejection::CoinbaseRootTooOld { .. })
+    ));
+}
+
+/// Only a coinbase output has to mature, and an output whose root is not
+/// known has no height at which it may be spent.
+#[test]
+fn test_spendable_heights_without_a_coinbase_or_a_root() {
+    let depths = ChainDepths::BITCOIN_CASH;
+    let traded = OutputOrigin {
+        is_coinbase: false,
+        coinbase_root: CoinbaseRoot::Height(7),
+    };
+    let rootless = OutputOrigin {
+        is_coinbase: true,
+        coinbase_root: CoinbaseRoot::Unknown,
+    };
+
+    assert_eq!(traded.coinbase_root_height(), Some(7));
+    assert_eq!(traded.first_spendable_height(depths), None);
+    assert_eq!(
+        traded.last_spendable_height(depths),
+        Some(7 + depths.payout_depth as u32)
+    );
+    assert_eq!(rootless.coinbase_root_height(), None);
+    assert_eq!(rootless.first_spendable_height(depths), None);
+    assert_eq!(rootless.last_spendable_height(depths), None);
+}
+
 /// A spending transaction's outputs are not coinbase and inherit the
 /// coinbase root of their inputs, not the spending block's height:
 /// trading a share does not reset its expiry.

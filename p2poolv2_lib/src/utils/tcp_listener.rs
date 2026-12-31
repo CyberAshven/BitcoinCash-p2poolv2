@@ -2,9 +2,20 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::{future::poll_fn, io, net::SocketAddr, task::Poll};
+use std::{future::poll_fn, io, net::SocketAddr, task::Poll, time::Duration};
+#[cfg(all(any(test, feature = "test-utils"), target_os = "linux"))]
+use std::{net, os::fd::AsFd};
+#[cfg(all(any(test, feature = "test-utils"), target_os = "linux"))]
+use tokio::net::TcpSocket;
 use tokio::net::{TcpListener, TcpStream, lookup_host};
+use tokio::time::{Instant, sleep_until};
 use tracing::{info, warn};
+
+/// How long [`TcpListenerSet::accept`] waits after a failed accept before it
+/// tries again. A process with no file descriptor left fails every accept at
+/// once while the connection stays in the backlog, so a server that only logs
+/// the error would otherwise repeat it as fast as the processor allows.
+pub const ACCEPT_ERROR_DELAY: Duration = Duration::from_millis(100);
 
 /// TCP listeners bound to every available address resolved from one
 /// hostname, all on one shared port.
@@ -13,6 +24,8 @@ pub struct TcpListenerSet {
     listeners: Vec<TcpListener>,
     port: u16,
     next_listener: usize,
+    /// When the pause after a failed accept ends.
+    retry_at: Option<Instant>,
 }
 
 impl TcpListenerSet {
@@ -23,6 +36,7 @@ impl TcpListenerSet {
             listeners,
             port,
             next_listener: 0,
+            retry_at: None,
         })
     }
 
@@ -36,13 +50,26 @@ impl TcpListenerSet {
         self.listeners[0].local_addr()
     }
 
+    /// Return the address of every bound listener.
+    pub fn local_addrs(&self) -> io::Result<Vec<SocketAddr>> {
+        self.listeners.iter().map(TcpListener::local_addr).collect()
+    }
+
     /// Accept a connection from any bound address.
     ///
     /// Polling starts after the listener that returned last, whether with a
     /// connection or an error, so a busy or failing address cannot starve
     /// the others.
+    ///
+    /// An error is returned at once, and the next call then waits until
+    /// [`ACCEPT_ERROR_DELAY`] has passed since. A call dropped while it waits,
+    /// as in a `select!`, leaves the end of that pause where it was.
     pub async fn accept(&mut self) -> io::Result<(TcpStream, SocketAddr)> {
-        poll_fn(|context| {
+        if let Some(retry_at) = self.retry_at {
+            sleep_until(retry_at).await;
+            self.retry_at = None;
+        }
+        let accepted = poll_fn(|context| {
             let listener_count = self.listeners.len();
             for offset in 0..listener_count {
                 let listener_index = (self.next_listener + offset) % listener_count;
@@ -54,7 +81,11 @@ impl TcpListenerSet {
             }
             Poll::Pending
         })
-        .await
+        .await;
+        if accepted.is_err() {
+            self.retry_at = Some(Instant::now() + ACCEPT_ERROR_DELAY);
+        }
+        accepted
     }
 }
 
@@ -148,11 +179,29 @@ async fn bind_addresses(
     Ok((listeners, bound_port))
 }
 
+#[cfg(all(any(test, feature = "test-utils"), target_os = "linux"))]
+impl TcpListenerSet {
+    /// A set whose every accept fails at once, as on a process with no file
+    /// descriptor left: its one socket is bound but does not listen.
+    pub fn refusing_accepts() -> Self {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let descriptor = socket.as_fd().try_clone_to_owned().unwrap();
+        let listener = TcpListener::from_std(net::TcpListener::from(descriptor)).unwrap();
+        Self {
+            port: listener.local_addr().unwrap().port(),
+            listeners: vec![listener],
+            next_listener: 0,
+            retry_at: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::{IpAddr, Ipv6Addr};
-    use tokio::time::{Duration, sleep, timeout};
+    use tokio::time::{sleep, timeout};
 
     #[tokio::test]
     async fn test_bind_tcp_listeners_accepts_ipv6_literal() {
@@ -264,6 +313,7 @@ mod tests {
             listeners,
             port,
             next_listener: 0,
+            retry_at: None,
         };
 
         assert_eq!(listeners.port(), port);
@@ -308,6 +358,7 @@ mod tests {
             listeners,
             port,
             next_listener: 0,
+            retry_at: None,
         };
 
         //* Queue two clients on the first address and one on the second before accepting.
@@ -342,5 +393,23 @@ mod tests {
         assert_eq!(server.local_addr().unwrap(), server_address);
         assert_eq!(client.peer_addr().unwrap(), server_address);
         assert_eq!(client_address, client.local_addr().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[cfg(target_os = "linux")]
+    async fn test_listener_set_waits_after_a_failed_accept() {
+        let mut listeners = TcpListenerSet::refusing_accepts();
+        let started = Instant::now();
+
+        //* The failure itself is reported without delay.
+        listeners.accept().await.unwrap_err();
+        assert_eq!(started.elapsed(), Duration::ZERO);
+
+        //* A waiting accept that a `select!` drops neither ends the pause nor starts it again.
+        let almost = ACCEPT_ERROR_DELAY - Duration::from_millis(1);
+        timeout(almost, listeners.accept()).await.unwrap_err();
+        assert_eq!(started.elapsed(), almost);
+        listeners.accept().await.unwrap_err();
+        assert_eq!(started.elapsed(), ACCEPT_ERROR_DELAY);
     }
 }

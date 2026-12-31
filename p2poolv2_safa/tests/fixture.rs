@@ -189,8 +189,9 @@ fn write_fixture(name: &str, value: &Value) {
 /// cargo test -p p2poolv2_safa --test fixture -- --ignored regenerate_recorded_fixtures
 /// ```
 ///
-/// The record of the deployment made on chipnet on 2026-10-29 and the live
-/// wins mined for it are history and are not touched.
+/// The records of the deployments made on chipnet on 2026-10-29 and
+/// 2026-12-31 and the live wins mined for them are history and are not
+/// touched.
 #[test]
 #[ignore = "rewrites test_data; run by hand after a covenant change"]
 fn regenerate_recorded_fixtures() {

@@ -21,7 +21,8 @@
 //! node with the CHIP, its `ticks`, `target_time` and `next_target_time`.
 //! Those only cross-check the values P2Pool works out: a disagreement is
 //! logged as an error, since P2Pool's rules are then out of date, and never
-//! followed.
+//! followed. Ticks no block at that height can have are logged too and count
+//! as not reported ([`bitcoindrpc::possible_block_ticks`]).
 //!
 //! A store with nothing to link to, such as a new one, has no parent to count
 //! from. Its walk counts ticks down from the first block's, takes each
@@ -30,10 +31,11 @@
 //! around the tip is known within seconds. It stops once the headers span
 //! [`INITIAL_HEADER_TICKS`]. The first block's ticks are the node's report,
 //! or else the network's pins', and must give the chain's own nBits: before
-//! the first chunk is stored, every walked header's nBits is checked against
-//! the ASERT target its counted parent requires, and a value that fails is
-//! never stored. Where the walk then reaches a known header after all, the
-//! values worked up from that header are the ones kept.
+//! the first chunk is stored, every walked header's ticks are checked against
+//! its height ([`BchHeaderRules::possible_ticks`]) and its nBits against the
+//! ASERT target its counted parent requires, and a value that fails is never
+//! stored. Where the walk then reaches a known header after all, the values
+//! worked up from that header are the ones kept.
 //!
 //! A walk can stop part way: an error from BCHN, a restart, or the
 //! [`BchHeaderFeeder::first_sync`] time limit. The next round finds the
@@ -52,11 +54,15 @@
 //! BCHN, which has validated them, so they are not run through
 //! `BchHeaderRules::check`; headers from peers are.
 //!
-//! The feeder also keeps an index of BCHN's best chain, height to hash. After
-//! each walk it points the tip's height and every height below it that
-//! disagrees at the best chain's blocks, and drops heights above a tip that
-//! moved down. A sender uses the index to tell which headers its peers
-//! surely have.
+//! The feeder also keeps an index of BCHN's best chain, height to hash. Each
+//! round points the tip's height and every height below it that disagrees at
+//! the best chain's blocks, and drops heights above a tip that moved down.
+//! Below a height that is right there can be headers no round has indexed: a
+//! walk that stopped part way leaves them, and the template relay's walk of a
+//! new store goes on while rounds come and go. So rounds look at the whole
+//! span until one finds all of it known and indexed, and only later ones stop
+//! at the first height that is right. A sender uses the index to tell which
+//! headers its peers surely have.
 //!
 //! Part of mining on the current chain (V16,
 //! `docs/sharechain/current-chain.md`).
@@ -80,11 +86,28 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, MutexGuard, mpsc};
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 use tracing::{debug, error, info, warn};
 
 /// How often the feeder asks BCHN for its best block.
 const FEED_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How many times the template relay tries to learn a new template's previous
+/// block before giving up. A single transient `getblockheader` failure would
+/// otherwise leave the parent unknown and make the notifier withdraw work from
+/// every miner.
+const TEMPLATE_PARENT_ATTEMPTS: u32 = 4;
+
+/// Initial wait before retrying a failed template-parent header lookup; doubles
+/// on each retry (`100 ms`, `200 ms`, `400 ms`) within
+/// [`TEMPLATE_PARENT_RETRY_LIMIT`].
+const TEMPLATE_PARENT_FIRST_BACKOFF: Duration = Duration::from_millis(100);
+
+/// Time budget for retrying a failed template-parent header lookup. Keeps a
+/// slow or silent node from stalling the relay across multiple RPC timeouts:
+/// if the first attempt already spent longer than this, no retry follows and
+/// the notifier withdraws work as usual.
+const TEMPLATE_PARENT_RETRY_LIMIT: Duration = Duration::from_secs(2);
 
 /// How far back a node first learns BCHN's headers, in ticks (seconds of
 /// target time): about 58 days, enough for the payout window (about 14.7
@@ -107,12 +130,13 @@ pub(crate) const FIRST_SYNC_LIMIT: Duration = Duration::from_secs(300);
 /// each fetch the same headers from BCHN.
 static WALK: Mutex<()> = Mutex::const_new(());
 
-/// Whether this node process has seen the known headers below BCHN's best
-/// block reach [`INITIAL_HEADER_TICKS`] back, or the chain's first block.
-/// False at start and after every walk that stores a chunk before it ends,
-/// which a stopped walk would leave short; the next round then looks for the
-/// lowest header and walks on below it ([`BchHeaderFeeder::resume_walk`]).
-static SPAN_COVERED: AtomicBool = AtomicBool::new(false);
+/// Whether the last round of this node process found the headers of BCHN's
+/// best chain known and indexed [`INITIAL_HEADER_TICKS`] back from its best
+/// block, or back to the chain's first block. Everything below a height the
+/// index has right is right then, and a round looks no further
+/// ([`BchHeaderFeeder::index_best_chain`]). False at start and while the
+/// known headers end short of that.
+static SPAN_INDEXED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 pub(crate) struct BchHeaderFeeder {
@@ -218,6 +242,14 @@ impl Walk {
         for counted in &mut self.settled {
             counted.ticks += shift;
         }
+    }
+
+    /// Whether every counted header has ticks a block at its height can have.
+    fn has_possible_ticks(&self, rules: &BchHeaderRules) -> bool {
+        self.settled
+            .iter()
+            .enumerate()
+            .all(|(index, counted)| rules.possible_ticks(self.height(index), counted.ticks))
     }
 
     /// Whether every counted header whose parent is counted too has the
@@ -383,10 +415,14 @@ impl BchHeaderFeeder {
         let best =
             BlockHash::from_str(&best).map_err(|error| format!("best block hash: {error}"))?;
         let mut added = self.learn_from(best).await?;
-        self.index_best_chain(best).await?;
-        match self.resume_walk(best).await {
-            Ok(more) => added += more,
-            Err(error) => warn!("Cannot go on with the walk of the node's headers: {error}"),
+        let tip = self
+            .known(&best)?
+            .ok_or_else(|| format!("best block {best} is not known"))?;
+        if let Some(lowest) = self.index_best_chain(&tip).await? {
+            match self.resume_walk(&tip, &lowest).await {
+                Ok(more) => added += more,
+                Err(error) => warn!("Cannot go on with the walk of the node's headers: {error}"),
+            }
         }
         Ok(added)
     }
@@ -404,8 +440,7 @@ impl BchHeaderFeeder {
             return Ok(0);
         }
         let report = self.summary(hash).await?;
-        let tip_height = u32::try_from(report.height)
-            .map_err(|_| format!("height {} is too high", report.height))?;
+        let tip_height = report.height;
         let ticks = report
             .ticks
             .unwrap_or_else(|| self.tick_schedule.ticks(tip_height));
@@ -413,21 +448,14 @@ impl BchHeaderFeeder {
         self.walk_down(walk, hash, &report, walking).await
     }
 
-    /// Go on with a walk that stopped short of the span below `best`, BCHN's
-    /// best block, and return how many headers were added. Looks only until
-    /// this process has seen the span covered, and again after a walk that
-    /// stored chunks.
-    async fn resume_walk(&self, best: BlockHash) -> Result<usize, String> {
-        if SPAN_COVERED.load(Ordering::Acquire) {
-            return Ok(0);
-        }
-        let Some(tip) = self.known(&best)? else {
-            return Ok(0);
-        };
-        let Some(lowest) = self.lowest_short_of_span(&tip)? else {
-            SPAN_COVERED.store(true, Ordering::Release);
-            return Ok(0);
-        };
+    /// Go on with a walk that stopped at `lowest`, short of the span below
+    /// `tip`, BCHN's best block. Indexes the best chain again and returns how
+    /// many headers were added.
+    async fn resume_walk(
+        &self,
+        tip: &KnownBchHeader,
+        lowest: &KnownBchHeader,
+    ) -> Result<usize, String> {
         let walking = WALK.lock().await;
         let below = lowest.header.prev_blockhash;
         if self.known(&below)?.is_some() {
@@ -435,7 +463,7 @@ impl BchHeaderFeeder {
             return Ok(0);
         }
         let report = self.summary(below).await?;
-        if u32::try_from(report.height).ok() != lowest.height.checked_sub(1) {
+        if Some(report.height) != lowest.height.checked_sub(1) {
             return Err(format!(
                 "the node puts block {below} at height {}, below known block {} at height {}",
                 report.height,
@@ -449,30 +477,8 @@ impl BchHeaderFeeder {
         );
         let walk = Walk::new(lowest.height - 1, Top::Below(lowest.ticks), tip.ticks);
         let added = self.walk_down(walk, below, &report, walking).await?;
-        if let Some(start) = self.known(&below)? {
-            self.index_from(&tip, start).await?;
-        }
+        self.index_best_chain(tip).await?;
         Ok(added)
-    }
-
-    /// The lowest header of the run of known headers below `tip`, when the
-    /// run reaches neither the chain's first block nor
-    /// [`INITIAL_HEADER_TICKS`] below `tip`. The parent of the lowest is at
-    /// most one ten-minute interval below it, so a run that ends within that
-    /// of the span, as a walk that stopped at the span leaves it, is covered.
-    fn lowest_short_of_span(&self, tip: &KnownBchHeader) -> Result<Option<KnownBchHeader>, String> {
-        let mut current = *tip;
-        loop {
-            if current.height == 0
-                || tip.ticks - current.ticks + BCH_BLOCK_SPACING >= self.initial_header_ticks
-            {
-                return Ok(None);
-            }
-            match self.known(&current.header.prev_blockhash)? {
-                Some(parent) => current = parent,
-                None => return Ok(Some(current)),
-            }
-        }
     }
 
     /// Walk `walk` down from `from`, its first header, storing as it goes,
@@ -517,7 +523,6 @@ impl BchHeaderFeeder {
             if counted - walk.stored >= self.store_chunk {
                 // A walk stopped after this leaves the store short of the
                 // span; the next round goes on with it.
-                SPAN_COVERED.store(false, Ordering::Release);
                 added += self.store_counted(&mut walk, counted, report).await?;
                 // A walk waiting for a block now known goes first.
                 drop(walking);
@@ -549,10 +554,10 @@ impl BchHeaderFeeder {
         self.store_headers(headers).await
     }
 
-    /// Check the ticks an anchored walk counts down from against the
-    /// chain's own nBits: the node's report first, else the network's pins,
-    /// and the other where the first fails. A walk whose counted headers fit
-    /// neither stores nothing.
+    /// Check the ticks an anchored walk counts down from against the walked
+    /// headers' heights and the chain's own nBits: the node's report first,
+    /// else the network's pins, and the other where the first fails. A walk
+    /// whose counted headers fit neither stores nothing.
     fn check_starting_ticks(
         &self,
         walk: &mut Walk,
@@ -570,7 +575,7 @@ impl BchHeaderFeeder {
         }
         for ticks in candidates {
             walk.reanchor(ticks);
-            if walk.meets_bits(&rules) {
+            if walk.has_possible_ticks(&rules) && walk.meets_bits(&rules) {
                 if ticks != first {
                     warn!(
                         "Block {} at height {}: the chain's nBits follow ticks {ticks}, not {first}; P2Pool counts from {ticks}",
@@ -728,53 +733,59 @@ impl BchHeaderFeeder {
         Ok(times)
     }
 
-    /// Point the best-chain index at the chain ending at `tip`: every height
-    /// from the tip down to the first one already indexed with the right
-    /// block, and no height above the tip.
-    async fn index_best_chain(&self, tip: BlockHash) -> Result<(), String> {
-        let tip = self
-            .known(&tip)?
-            .ok_or_else(|| format!("best block {tip} is not known"))?;
-        self.index_from(&tip, tip).await
-    }
-
-    /// Index the best chain ending at `tip` from `start`, a known header on
-    /// it, down to the first height already indexed with the right block,
-    /// and drop heights above the tip.
-    async fn index_from(&self, tip: &KnownBchHeader, start: KnownBchHeader) -> Result<(), String> {
+    /// Point the best-chain index at the chain ending at `tip`, and drop the
+    /// heights above it. Looks at every known header of the span, or, once a
+    /// round has found all of it indexed ([`SPAN_INDEXED`]), down to the
+    /// first height already indexed with the right block.
+    ///
+    /// Returns the lowest of the known headers when they reach neither the
+    /// chain's first block nor [`INITIAL_HEADER_TICKS`] below `tip`. The
+    /// parent of the lowest is at most one ten-minute interval below it, so
+    /// headers that end within that of the span, as a walk that stopped at
+    /// the span leaves them, cover it.
+    async fn index_best_chain(
+        &self,
+        tip: &KnownBchHeader,
+    ) -> Result<Option<KnownBchHeader>, String> {
+        let span_indexed = SPAN_INDEXED.load(Ordering::Acquire);
         let mut updates = Vec::new();
-        let mut current = start;
-        loop {
+        let mut current = *tip;
+        let short_at = loop {
             let indexed = self
                 .store
                 .get_bch_best_hash(current.height)
                 .map_err(|error| format!("reading the best-chain index: {error}"))?;
-            if indexed == Some(current.block_hash()) {
-                break;
+            if indexed != Some(current.block_hash()) {
+                updates.push((current.height, current.block_hash()));
+            } else if span_indexed {
+                break None;
             }
-            updates.push((current.height, current.block_hash()));
             // A first index over the whole store spans at most the initial
             // ticks, far past any reorg BCHN allows.
-            if tip.ticks - current.ticks > self.initial_header_ticks {
-                break;
+            let ticks_back = tip.ticks - current.ticks;
+            if current.height == 0 || ticks_back > self.initial_header_ticks {
+                break None;
             }
-            let parent = current.header.prev_blockhash;
-            match self.known(&parent)? {
-                Some(parent) if current.height > 0 => current = parent,
-                _ => break,
+            match self.known(&current.header.prev_blockhash)? {
+                Some(parent) => current = parent,
+                None if ticks_back + BCH_BLOCK_SPACING >= self.initial_header_ticks => break None,
+                None => break Some(current),
             }
-        }
-        let above_tip = self
+        };
+        let indexed_tip = self
             .store
-            .get_bch_best_hash(tip.height.saturating_add(1))
+            .get_bch_best_tip()
             .map_err(|error| format!("reading the best-chain index: {error}"))?;
-        if updates.is_empty() && above_tip.is_none() {
-            return Ok(());
+        if !updates.is_empty() || indexed_tip != Some(tip.height) {
+            // Dropped or failed here, the write may still have been made.
+            SPAN_INDEXED.store(false, Ordering::Release);
+            self.store
+                .set_bch_best_chain(updates, tip.height)
+                .await
+                .map_err(|error| format!("writing the best-chain index: {error}"))?;
         }
-        self.store
-            .set_bch_best_chain(updates, tip.height)
-            .await
-            .map_err(|error| format!("writing the best-chain index: {error}"))
+        SPAN_INDEXED.store(short_at.is_none(), Ordering::Release);
+        Ok(short_at)
     }
 
     fn known(&self, hash: &BlockHash) -> Result<Option<KnownBchHeader>, String> {
@@ -783,8 +794,35 @@ impl BchHeaderFeeder {
             .map_err(|error| format!("reading header {hash}: {error}"))
     }
 
+    /// Learn a new template's previous block `prev` from the node, retrying up
+    /// to [`TEMPLATE_PARENT_ATTEMPTS`] times with doubling waits from
+    /// [`TEMPLATE_PARENT_FIRST_BACKOFF`] within [`TEMPLATE_PARENT_RETRY_LIMIT`].
+    async fn learn_template_parent(&self, prev: BlockHash) -> Result<usize, String> {
+        let started = Instant::now();
+        let mut backoff = TEMPLATE_PARENT_FIRST_BACKOFF;
+        let mut attempt = 1;
+        let mut result = self.learn_from(prev).await;
+        while let Err(ref error) = result {
+            if attempt >= TEMPLATE_PARENT_ATTEMPTS
+                || started.elapsed() + backoff > TEMPLATE_PARENT_RETRY_LIMIT
+            {
+                return result;
+            }
+            debug!(
+                "Learning template parent {prev} failed on attempt {attempt}/{TEMPLATE_PARENT_ATTEMPTS} ({error}); retrying in {} ms",
+                backoff.as_millis()
+            );
+            sleep(backoff).await;
+            backoff *= 2;
+            attempt += 1;
+            result = self.learn_from(prev).await;
+        }
+        result
+    }
+
     /// Get `template` ready for the notifier: learn its previous block when
-    /// it is not `learned`, which then remembers it, and bound it by its
+    /// it is not `learned`, retrying transient header errors within
+    /// [`TEMPLATE_PARENT_RETRY_LIMIT`], and bound it by its
     /// minimum-difficulty mark ([`Self::bound_by_min_difficulty`]). Returns
     /// when and to which nBits that bound's ASERT nBits end.
     async fn prepare_template(
@@ -794,7 +832,7 @@ impl BchHeaderFeeder {
     ) -> Option<AsertBitsEnd> {
         let prev = BlockHash::from_str(&template.previousblockhash).ok()?;
         if *learned != Some(prev) {
-            match self.learn_from(prev).await {
+            match self.learn_template_parent(prev).await {
                 Ok(_) => *learned = Some(prev),
                 Err(error) => warn!("Cannot learn template parent {prev} from the node: {error}"),
             }
@@ -933,8 +971,10 @@ async fn switch_past_min_difficulty_mark(
 /// round, would build on a block this node does not know: it could not
 /// check the share, nor send peers the header to place it.
 ///
-/// A template whose previous block cannot be learned is still relayed: the
-/// feeder's next round retries, and holding work back would idle miners.
+/// A template whose previous block cannot be learned after
+/// [`TEMPLATE_PARENT_ATTEMPTS`] tries within [`TEMPLATE_PARENT_RETRY_LIMIT`]
+/// is still relayed so the notifier withdraws work rather than mining on an
+/// unknown parent.
 ///
 /// On a test network the minimum-difficulty rule ties a block's nBits to its
 /// time: ASERT's up to twice the parent's next interval after the parent,

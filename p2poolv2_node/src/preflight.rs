@@ -2,22 +2,42 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::signal::ShutdownReason;
 use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError};
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use std::time::Duration;
-use tokio::sync::watch;
 use tracing::{info, warn};
 
 /// `RPC_INVALID_PARAMETER`, BCHN's answer to `getblockhash` for a height
 /// past its chain's tip.
 const RPC_INVALID_PARAMETER: i32 = -8;
 
+/// Wait before a node that says it is syncing is asked again. Doubles after
+/// each such answer up to `maximum`.
+#[derive(Debug, Clone, Copy)]
+pub struct SyncPoll {
+    pub initial: Duration,
+    pub maximum: Duration,
+}
+
+/// A synced node can say "syncing" for a moment (seen from Knuth on chipnet),
+/// and the pool stands still until it is asked again, so the first questions
+/// follow quickly. A first sync takes hours and is asked about once a minute.
+pub const SYNC_POLL: SyncPoll = SyncPoll {
+    initial: Duration::from_secs(1),
+    maximum: Duration::from_secs(60),
+};
+
+impl SyncPoll {
+    /// The wait that follows `wait` when the node still says it is syncing.
+    fn after(self, wait: Duration) -> Duration {
+        (wait * 2).min(self.maximum)
+    }
+}
+
 #[derive(Debug)]
 pub enum PreflightError {
     NotSynced,
-    Rpc(Box<dyn std::error::Error + Send + Sync>),
-    ShutdownRequested,
+    Rpc(BitcoindRpcError),
     /// The node in `[bitcoinrpc]` is not BCHN on the configured Bitcoin Cash
     /// network. The text says what was found and what to do.
     NotBitcoinCash(String),
@@ -28,10 +48,6 @@ impl std::fmt::Display for PreflightError {
         match self {
             PreflightError::NotSynced => write!(f, "Bitcoin node still in initial block download"),
             PreflightError::Rpc(e) => write!(f, "{e}"),
-            PreflightError::ShutdownRequested => write!(
-                f,
-                "shutdown requested while waiting for Bitcoin node to sync"
-            ),
             PreflightError::NotBitcoinCash(reason) => write!(f, "{reason}"),
         }
     }
@@ -40,9 +56,8 @@ impl std::fmt::Display for PreflightError {
 impl std::error::Error for PreflightError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            PreflightError::Rpc(e) => Some(e.as_ref()),
+            PreflightError::Rpc(e) => Some(e),
             PreflightError::NotSynced => None,
-            PreflightError::ShutdownRequested => None,
             PreflightError::NotBitcoinCash(_) => None,
         }
     }
@@ -52,7 +67,7 @@ async fn check_synced(bitcoind: &BitcoindRpcClient) -> Result<(), PreflightError
     let is_in_ibd = bitcoind
         .in_initial_block_download()
         .await
-        .map_err(|e| PreflightError::Rpc(e.into()))?;
+        .map_err(PreflightError::Rpc)?;
 
     if is_in_ibd {
         return Err(PreflightError::NotSynced);
@@ -77,7 +92,7 @@ fn rpc_client(bitcoinrpc_config: &BitcoinRpcConfig) -> Result<BitcoindRpcClient,
         &bitcoinrpc_config.username,
         &bitcoinrpc_config.password,
     )
-    .map_err(|e| PreflightError::Rpc(e.into()))
+    .map_err(PreflightError::Rpc)
 }
 
 /// Refuse a node whose `getblockchaininfo` chain is none of the names
@@ -96,7 +111,7 @@ async fn check_bitcoin_cash_chain_name(
     let info = bitcoind
         .getblockchaininfo()
         .await
-        .map_err(|e| PreflightError::Rpc(e.into()))?;
+        .map_err(PreflightError::Rpc)?;
     let names = network.node_chain_names();
     let name = config_name(network);
     match info.chain.as_deref() {
@@ -147,7 +162,7 @@ async fn check_bitcoin_cash_block(
              Bitcoin Cash {name} has {expected}, although it reports that it has synced. It is \
              not on Bitcoin Cash {name}: point [bitcoinrpc] at a BCHN node on that network."
         ))),
-        Err(error) => Err(PreflightError::Rpc(error.into())),
+        Err(error) => Err(PreflightError::Rpc(error)),
     }
 }
 
@@ -169,43 +184,42 @@ pub async fn verify_bitcoin_cash_block(
     check_bitcoin_cash_block(&rpc_client(bitcoinrpc_config)?, network).await
 }
 
-/// Waits for the Bitcoin node to finish initial block download, checking
-/// periodically and logging progress, instead of failing immediately.
+/// Waits for the Bitcoin node to finish initial block download, asking
+/// again after the waits of `poll` and logging progress, instead of failing
+/// immediately.
 ///
-/// The RPC client is built once and reused across polls. Any error other
-/// than "still syncing" is returned right away. If a shutdown is signalled
-/// via `shutdown_rx` while waiting, this returns early with
-/// `PreflightError::ShutdownRequested` instead of sleeping out the full
-/// interval.
+/// Once the node has said that it is syncing, its address and login are known
+/// to be right, so an error that may pass
+/// ([`BitcoindRpcError::is_transient`]), as while the node restarts, is waited
+/// out in the same way. Any other error is returned right away, and so is
+/// every error of the first question.
 pub async fn wait_for_bitcoin_node_synced(
     bitcoinrpc_config: &BitcoinRpcConfig,
-    poll_interval: Duration,
-    mut shutdown_rx: watch::Receiver<ShutdownReason>,
+    poll: SyncPoll,
 ) -> Result<(), PreflightError> {
-    let bitcoind = BitcoindRpcClient::new(
-        &bitcoinrpc_config.url,
-        &bitcoinrpc_config.username,
-        &bitcoinrpc_config.password,
-    )
-    .map_err(|e| PreflightError::Rpc(e.into()))?;
-
+    let bitcoind = rpc_client(bitcoinrpc_config)?;
+    let mut wait = poll.initial;
+    let mut has_answered = false;
     loop {
         match check_synced(&bitcoind).await {
             Ok(()) => return Ok(()),
             Err(PreflightError::NotSynced) => {
+                has_answered = true;
                 warn!(
                     "Bitcoin node still syncing, checking again in {}s...",
-                    poll_interval.as_secs()
+                    wait.as_secs()
                 );
-                tokio::select! {
-                    _ = tokio::time::sleep(poll_interval) => {},
-                    _ = shutdown_rx.changed() => {
-                        return Err(PreflightError::ShutdownRequested);
-                    }
-                }
+            }
+            Err(PreflightError::Rpc(error)) if has_answered && error.is_transient() => {
+                warn!(
+                    "Bitcoin node is away or starting ({error}), checking again in {}s...",
+                    wait.as_secs()
+                );
             }
             Err(e) => return Err(e),
         }
+        tokio::time::sleep(wait).await;
+        wait = poll.after(wait);
     }
 }
 
@@ -213,6 +227,7 @@ pub async fn wait_for_bitcoin_node_synced(
 mod tests {
     use super::*;
     use base64::Engine;
+    use std::time::Instant;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{body_partial_json, header, method, path},
@@ -344,17 +359,217 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let (_shutdown_tx, shutdown_rx) = watch::channel(ShutdownReason::None);
-        let result = wait_for_bitcoin_node_synced(
-            &bitcoinrpc_config,
-            Duration::from_millis(10),
-            shutdown_rx,
-        )
-        .await;
+        let fast_poll = SyncPoll {
+            initial: Duration::from_millis(10),
+            maximum: Duration::from_millis(20),
+        };
+        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, fast_poll).await;
         assert!(
             result.is_ok(),
             "wait_for_bitcoin_node_synced should eventually succeed once the node is synced"
         );
+    }
+
+    /// Knuth, synced, says "syncing" for a moment at times. A pool that
+    /// starts in that moment asks again after a second, not after minutes.
+    #[tokio::test]
+    async fn a_node_that_says_syncing_once_is_asked_again_within_seconds() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(
+                serde_json::json!({"method": "getblockchaininfo"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {"initialblockdownload": true},
+                "error": null,
+                "id": 0
+            })))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(
+                serde_json::json!({"method": "getblockchaininfo"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {"initialblockdownload": false},
+                "error": null,
+                "id": 0
+            })))
+            .with_priority(2)
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(30),
+            wait_for_bitcoin_node_synced(&bitcoinrpc_config, SYNC_POLL),
+        )
+        .await;
+
+        assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_node_that_restarts_while_it_syncs_is_asked_again() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {"initialblockdownload": true},
+                "error": null,
+                "id": 0
+            })))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        //* BCHN's answer while it starts.
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+                "result": null,
+                "error": {"code": -28, "message": "Loading block index..."},
+                "id": 0
+            })))
+            .up_to_n_times(1)
+            .with_priority(2)
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {"initialblockdownload": false},
+                "error": null,
+                "id": 0
+            })))
+            .with_priority(3)
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let fast_poll = SyncPoll {
+            initial: Duration::from_millis(10),
+            maximum: Duration::from_millis(20),
+        };
+        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, fast_poll).await;
+
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn an_error_of_the_first_question_ends_the_wait() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+                "result": null,
+                "error": {"code": -28, "message": "Loading block index..."},
+                "id": 0
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, SYNC_POLL).await;
+
+        assert!(
+            matches!(
+                result,
+                Err(PreflightError::Rpc(BitcoindRpcError::RpcError {
+                    code: -28,
+                    ..
+                }))
+            ),
+            "{result:?}"
+        );
+    }
+
+    /// Asking again does not change a refused login: the node came back with
+    /// another password.
+    #[tokio::test]
+    async fn a_refused_login_ends_the_wait_for_a_syncing_node() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {"initialblockdownload": true},
+                "error": null,
+                "id": 0
+            })))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(401))
+            .with_priority(2)
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let fast_poll = SyncPoll {
+            initial: Duration::from_millis(10),
+            maximum: Duration::from_millis(20),
+        };
+        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, fast_poll).await;
+
+        assert!(
+            matches!(
+                result,
+                Err(PreflightError::Rpc(BitcoindRpcError::HttpError {
+                    status_code: 401,
+                    ..
+                }))
+            ),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_wait_for_a_syncing_node_grows_with_each_answer() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {"initialblockdownload": true},
+                "error": null,
+                "id": 0
+            })))
+            .up_to_n_times(3)
+            .with_priority(1)
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {"initialblockdownload": false},
+                "error": null,
+                "id": 0
+            })))
+            .with_priority(2)
+            .mount(&mock_server)
+            .await;
+
+        let poll = SyncPoll {
+            initial: Duration::from_millis(100),
+            maximum: Duration::from_millis(400),
+        };
+        let started = Instant::now();
+        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, poll).await;
+
+        assert!(result.is_ok(), "{result:?}");
+        //* 100, 200 and 400 ms. Three waits of 100 ms would end after 300.
+        assert!(started.elapsed() >= Duration::from_millis(700));
+    }
+
+    #[test]
+    fn the_wait_for_a_syncing_node_doubles_up_to_a_minute() {
+        let below = SYNC_POLL.after(Duration::from_secs(29));
+        let at = SYNC_POLL.after(Duration::from_secs(30));
+        let above = SYNC_POLL.after(Duration::from_secs(31));
+
+        assert_eq!(below, Duration::from_secs(58));
+        assert_eq!(at, Duration::from_secs(60));
+        assert_eq!(above, Duration::from_secs(60));
     }
 
     /// A made-up hash that is not Bitcoin Cash's block 661,648. It stands

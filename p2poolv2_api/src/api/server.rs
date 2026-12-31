@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::api::auth::{auth_middleware, is_operator, operator_middleware};
+use crate::api::connections::{connection_limit, serve};
 use crate::api::dashboard;
 use crate::api::dashboard::share_series_cache::ShareSeriesCache;
 use crate::api::endpoints;
@@ -27,25 +28,26 @@ use p2poolv2_lib::accounting::stats::prom::escape_label_value;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::monitoring_events::MonitoringEventSender;
 use p2poolv2_lib::node::actor::NodeHandle;
+use p2poolv2_lib::node::unknown_pool_blocks;
 use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::shares::band::BAND_CAP_UNIT;
 use p2poolv2_lib::shares::share_block::ShareHeader;
 use p2poolv2_lib::shares::weak::WEAK_RATIO_UNIT;
 use p2poolv2_lib::stratum::work::tracker::{JobTracker, parse_coinbase};
-use p2poolv2_lib::utils::tcp_listener::bind_tcp_listeners;
+use p2poolv2_lib::utils::open_files::{OPEN_FILES, open_file_limit};
+use p2poolv2_lib::utils::tcp_listener::TcpListenerSet;
 use p2poolv2_lib::{
     accounting::stats::metrics::MetricsHandle, config::ApiConfig,
     shares::chain::chain_store_handle::ChainStoreHandle, store::found_block::FoundBlock,
 };
 use serde::Deserialize;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
@@ -80,9 +82,9 @@ pub(crate) struct AppState {
     /// show both cuts the pool actually makes.
     pub(crate) donation_bp: u16,
     /// The node's share chain PPLNS window, shared with the payout and
-    /// validation code, with the snapshot `/miner` answers from. `None` when
-    /// the node does not pay from it (Hydrapool mode), which turns `/miner`
-    /// off.
+    /// validation code, with the snapshots `/miner` and `/share_utxos` answer
+    /// from. `None` when the node does not pay from it (Hydrapool mode),
+    /// which turns both off.
     pub(crate) pplns_window: Option<Arc<MinerWindowSource>>,
     /// The out-of-band service behind `/out_of_band`, or `None` when it is
     /// off.
@@ -217,14 +219,29 @@ pub(crate) fn build_router_with_history(
         .route("/shares", get(endpoints::shares::shares))
         .route("/candidates", get(endpoints::candidates::candidates))
         .route("/share", get(endpoints::share::share))
+        .route(
+            "/share_address",
+            get(endpoints::share_address::share_address),
+        )
+        .route("/share_utxos", get(endpoints::share_utxos::share_utxos))
         .route("/dag", get(endpoints::dag::dag))
         .route("/miner", get(endpoints::miner::miner))
+        .route("/payouts", get(endpoints::miner::payouts))
         .route("/transaction", get(endpoints::transaction::transaction))
         .route(
             "/share_headers",
             get(endpoints::share_headers::share_headers),
         )
         .route("/found_blocks", get(endpoints::found_blocks::found_blocks))
+        .route(
+            "/found_blocks/summary",
+            get(endpoints::found_blocks::found_blocks_summary),
+        )
+        .route("/found_block", get(endpoints::found_blocks::found_block))
+        .route(
+            "/found_block_shares",
+            get(endpoints::found_blocks::found_block_shares),
+        )
         .route(
             "/orphaned_blocks",
             get(endpoints::found_blocks::orphaned_blocks),
@@ -238,11 +255,20 @@ pub(crate) fn build_router_with_history(
             "/share_version",
             get(endpoints::share_version::share_version),
         )
+        .route(
+            "/trusted_share",
+            get(endpoints::trusted_share::trusted_share),
+        )
+        .route(
+            "/unknown_pool_blocks",
+            get(endpoints::unknown_pool_blocks::unknown_pool_blocks),
+        )
         .route("/peers", get(peers))
         .merge(endpoints::hashrate::router(
             app_state.clone(),
             history.clone(),
         ))
+        .merge(endpoints::kpi::router(app_state.clone(), history.clone()))
         .merge(endpoints::sharechain::router(
             app_state.clone(),
             history.clone(),
@@ -336,7 +362,9 @@ pub(crate) fn build_router_with_history(
 /// resolved and the server listens on every address it resolves to,
 /// all on the same port. Addresses that fail to bind are logged as
 /// warnings; startup fails only if no address could be bound. Sending
-/// on (or dropping) the returned channel stops every listener.
+/// on (or dropping) the returned channel stops every listener. The
+/// connections it serves at once and the time a request may take to arrive
+/// are limited (see `connections::serve`).
 ///
 /// `pplns_window` is the node's share chain PPLNS window, or `None` when the
 /// node does not pay from it; `/miner` reads it. `sv2_port` is the port the
@@ -438,11 +466,11 @@ pub async fn start_api_server(
     }
     let app = build_router_with_history(app_state, app_config, history, web);
 
-    let (listeners, actual_port) =
-        bind_tcp_listeners(&config.hostname, config.port, "API server").await?;
+    let listeners = TcpListenerSet::bind(&config.hostname, config.port, "API server").await?;
+    let actual_port = listeners.port();
     let has_login = config.auth_user.is_some() && config.auth_token.is_some();
     if !config.public_dashboard {
-        warn_listeners_without_login(&listeners, has_login, network)?;
+        warn_listeners_without_login(&listeners.local_addrs()?, has_login, network);
     } else if !has_login {
         info!(
             "This public node has no login, so its own routes, such as /metrics and /blocked_ips, \
@@ -451,7 +479,11 @@ pub async fn start_api_server(
         );
     }
 
-    //* Fan the single shutdown signal out to every listener.
+    // Where the system sets no limit, as many as a node asks for elsewhere.
+    let connection_limit = connection_limit(open_file_limit().unwrap_or(OPEN_FILES));
+    info!("API server serves up to {connection_limit} connections at once");
+
+    //* Fan the single shutdown signal out to the listeners and every connection.
     let (stop_sender, stop_receiver) = watch::channel(false);
     tokio::spawn(async move {
         let _ = shutdown_rx.await;
@@ -460,9 +492,7 @@ pub async fn start_api_server(
         let _ = stop_sender.send(true);
     });
 
-    for listener in listeners {
-        tokio::spawn(serve_listener(listener, app.clone(), stop_receiver.clone()));
-    }
+    tokio::spawn(serve(listeners, app, connection_limit, stop_receiver));
     Ok((shutdown_tx, actual_port))
 }
 
@@ -480,18 +510,17 @@ fn serves_other_hosts_without_login(
     !address.is_loopback() && !has_login && network != bitcoin::Network::Regtest
 }
 
-/// Log a warning for each listener that answers other computers with no
-/// login (see [`serves_other_hosts_without_login`]). `has_login` is
-/// whether both `auth_user` and `auth_token` are set, which is what
-/// [`auth_middleware`] needs before it checks a request. The node still
+/// Log a warning for each of the server's `local_addresses` that answers
+/// other computers with no login (see [`serves_other_hosts_without_login`]).
+/// `has_login` is whether both `auth_user` and `auth_token` are set, which is
+/// what [`auth_middleware`] needs before it checks a request. The node still
 /// starts: a firewall or a proxy with its own login may stand in front.
 fn warn_listeners_without_login(
-    listeners: &[TcpListener],
+    local_addresses: &[SocketAddr],
     has_login: bool,
     network: bitcoin::Network,
-) -> Result<(), io::Error> {
-    for listener in listeners {
-        let local_address = listener.local_addr()?;
+) {
+    for local_address in local_addresses {
         if serves_other_hosts_without_login(local_address.ip(), has_login, network) {
             warn!(
                 "API server on {local_address} has no login: anyone who reaches it can use every \
@@ -501,27 +530,6 @@ fn warn_listeners_without_login(
             );
         }
     }
-    Ok(())
-}
-
-/// Serve the router on one listener until the stop signal is set.
-async fn serve_listener(
-    listener: TcpListener,
-    app: Router,
-    mut stop_receiver: watch::Receiver<bool>,
-) -> Result<(), ApiError> {
-    let local_address = listener
-        .local_addr()
-        .map_err(|error| ApiError::ServerError(error.to_string()))?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let _ = stop_receiver.wait_for(|stopped| *stopped).await;
-        })
-        .await
-        .map_err(|error| ApiError::ServerError(error.to_string()))?;
-
-    info!("API server stopped listening on {local_address}");
-    Ok(())
 }
 
 async fn health_check() -> String {
@@ -648,6 +656,12 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
 
     if let Some(weak_pool_stats) = state.node_handle.weak_pool_stats() {
         exposition.push_str(&weak_pool_stats.exposition());
+    }
+
+    if state.app_config.cash_network.is_some() {
+        exposition.push_str(&unknown_pool_blocks::format_exposition(
+            &unknown_pool_blocks::current(),
+        ));
     }
 
     exposition
@@ -877,6 +891,15 @@ async fn unblock_ip(
     Ok(Json(serde_json::json!({"unblocked": body.ip})))
 }
 
+/// The Unix seconds of the RFC 3339 `time` given for the query parameter
+/// `name`. A time before 1970 is refused: it has no unsigned seconds.
+fn query_seconds(name: &str, time: &str) -> Result<u64, ApiError> {
+    let time = OffsetDateTime::parse(time, &Rfc3339)
+        .map_err(|_| ApiError::BadRequest(format!("Invalid {name} format, expected RFC 3339")))?;
+    u64::try_from(time.unix_timestamp())
+        .map_err(|_| ApiError::BadRequest(format!("{name} must not be before 1970")))
+}
+
 /// Returns PPLNS shares with optional time filtering and limit.
 ///
 /// Reads the store on a blocking thread and answers 503 when the API
@@ -896,26 +919,12 @@ async fn pplns_shares(
 
     // Convert ISO 8601 strings to Unix timestamps
     let start_time = match query.start_time.as_ref() {
-        Some(s) => match OffsetDateTime::parse(s, &Rfc3339) {
-            Ok(dt) => dt.unix_timestamp() as u64,
-            Err(_) => {
-                return Err(ApiError::BadRequest(
-                    "Invalid start_time format, expected RFC 3339".into(),
-                ));
-            }
-        },
+        Some(time) => query_seconds("start_time", time)?,
         None => 0,
     };
 
     let end_time = match query.end_time.as_ref() {
-        Some(s) => match OffsetDateTime::parse(s, &Rfc3339) {
-            Ok(dt) => dt.unix_timestamp() as u64,
-            Err(_) => {
-                return Err(ApiError::BadRequest(
-                    "Invalid end_time format, expected RFC 3339".into(),
-                ));
-            }
-        },
+        Some(time) => query_seconds("end_time", time)?,
         None => {
             // Default to current time
             let now = OffsetDateTime::now_utc();

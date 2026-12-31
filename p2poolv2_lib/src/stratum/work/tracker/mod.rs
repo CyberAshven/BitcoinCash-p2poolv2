@@ -191,6 +191,15 @@ impl CoinbaseSize {
     }
 }
 
+/// A template's `bits` and the chain difficulty in force for its parent,
+/// recorded together so a template whose chain difficulty cannot be resolved
+/// never keeps the previous template's corrected value.
+#[derive(Clone, Copy, Debug)]
+struct NetworkDifficultySnapshot {
+    template_bits: CompactTarget,
+    chain_difficulty: Option<f64>,
+}
+
 /// Lock-free job tracker using DashMap for concurrent access.
 #[derive(Debug)]
 pub struct JobTracker {
@@ -204,16 +213,17 @@ pub struct JobTracker {
     /// The latest job, once its holder released it
     /// ([`Self::release_job`]).
     released_latest: Mutex<Option<JobId>>,
-    /// `bits` of the newest block template seen. Kept beside the jobs rather
-    /// than read off the newest job id: jobs are inserted per miner notify
-    /// and expire after [`MAX_JOB_AGE_SECS`], so a tracker without recent
-    /// miners would otherwise lose the network difficulty even while
-    /// templates keep arriving. Read on every `/hashrate` and `/metrics`
-    /// request, hence a lock the readers share.
-    latest_network_bits: RwLock<Option<CompactTarget>>,
+    /// The newest block template's `bits` and, when resolvable, the chain
+    /// difficulty in force for its parent. Kept beside the jobs rather than
+    /// read off the newest job id: jobs are inserted per miner notify and
+    /// expire after [`MAX_JOB_AGE_SECS`], so a tracker without recent miners
+    /// would otherwise lose the network difficulty even while templates keep
+    /// arriving. Read on every `/hashrate` and `/metrics` request, hence a
+    /// lock the readers share.
+    latest_network_difficulty: RwLock<Option<NetworkDifficultySnapshot>>,
     /// The share target the newest prepared notify asks miners to meet
     /// (`PoolDifficulty::calculate_target_clamped`, refreshed on every
-    /// notify build). Kept like `latest_network_bits` rather than derived
+    /// notify build). Kept like `latest_network_difficulty` rather than derived
     /// from jobs so the current pool difficulty survives job expiry and
     /// reads the same live feed. `None` until the first notify is built.
     pool_target: RwLock<Option<CompactTarget>>,
@@ -240,7 +250,7 @@ impl JobTracker {
             job_shares: DashMap::new(),
             latest_job_id: AtomicU64::new(timestamp),
             released_latest: Mutex::new(None),
-            latest_network_bits: RwLock::new(None),
+            latest_network_difficulty: RwLock::new(None),
             pool_target: RwLock::new(None),
             share_chain_id: RwLock::new(None),
             declared_job_id: AtomicU64::new(DECLARED_JOB_ID_BASE),
@@ -319,7 +329,8 @@ impl JobTracker {
         &self.coinbase_size
     }
 
-    /// Record the newest block template's `bits`.
+    /// Record the newest block template's `bits` and, when known, the chain
+    /// difficulty in force for its parent.
     ///
     /// Called for every template this node prepares, so the network
     /// difficulty tracks the template feed even when no miner is connected
@@ -327,12 +338,15 @@ impl JobTracker {
     /// job does not call it: a job a miner declares over SV2 carries the
     /// miner's `bits`, which can be a block behind the node's newest
     /// template, and must not replace them.
-    pub fn set_network_bits(&self, bits: CompactTarget) {
+    pub fn set_network_difficulty(&self, bits: CompactTarget, chain_difficulty: Option<f64>) {
         let mut slot = self
-            .latest_network_bits
+            .latest_network_difficulty
             .write()
-            .expect("network bits lock poisoned");
-        *slot = Some(bits);
+            .expect("network difficulty lock poisoned");
+        *slot = Some(NetworkDifficultySnapshot {
+            template_bits: bits,
+            chain_difficulty,
+        });
     }
 
     /// Record the share chain the coinbase tag of this node names.
@@ -378,22 +392,31 @@ impl JobTracker {
         Some(target.difficulty_float())
     }
 
-    /// Current bitcoin network difficulty derived from the newest block
-    /// template's `bits` ([`Self::set_network_bits`], refreshed on every
-    /// prepared template). Returns None until the first
-    /// template arrives. Uses the mainnet-relative difficulty
-    /// (`difficulty_float`) so it shares units with the pool's truediffone
-    /// share difficulties. This lets Grafana divide work by this value.
+    /// Current bitcoin network difficulty: the chain difficulty in force for
+    /// the newest prepared template's parent when known, else the difficulty
+    /// of its `bits` ([`Self::set_network_difficulty`], refreshed on every
+    /// prepared template). Returns None until the first template arrives.
+    /// Uses the mainnet-relative difficulty (`difficulty_float`) so it shares
+    /// units with the pool's truediffone share difficulties. This lets
+    /// Grafana divide work by this value.
+    ///
+    /// The chain difficulty leaves out the test networks'
+    /// minimum-difficulty allowance, so a minimum-difficulty template on
+    /// chipnet does not read as difficulty 1.
     ///
     /// Independent of the job map: jobs are per-miner and expire after
     /// [`MAX_JOB_AGE_SECS`], while the template feed is what sets the
     /// network difficulty.
     pub fn get_network_difficulty(&self) -> Option<f64> {
-        let bits = *self
-            .latest_network_bits
+        let snapshot = self
+            .latest_network_difficulty
             .read()
-            .expect("network bits lock poisoned");
-        let target = bitcoin::Target::from_compact(bits?);
+            .expect("network difficulty lock poisoned");
+        let snapshot = (*snapshot)?;
+        if let Some(chain_difficulty) = snapshot.chain_difficulty {
+            return Some(chain_difficulty);
+        }
+        let target = bitcoin::Target::from_compact(snapshot.template_bits);
         Some(target.difficulty_float())
     }
 
@@ -437,18 +460,20 @@ impl JobTracker {
             .unwrap_or_default()
             .as_secs();
 
-        let before_count = self.job_details.len();
-
+        // Counted here and not from the length of the map: other jobs arrive
+        // while the old ones go.
+        let mut removed = 0;
         self.job_details.retain(|job_id, details| {
             let keep = current_time.saturating_sub(details.generation_timestamp) < max_age_secs;
             if !keep {
                 // Also remove shares for this job
                 self.job_shares.remove(job_id);
+                removed += 1;
             }
             keep
         });
 
-        before_count - self.job_details.len()
+        removed
     }
 
     /// Forget every job whose template holds one of `txids`, and return how
@@ -466,7 +491,8 @@ impl JobTracker {
         // Every miner's job on a template shares it, so each is read once.
         let mut templates: HashMap<*const BlockTemplate, (Arc<BlockTemplate>, bool)> =
             HashMap::new();
-        let before_count = self.job_details.len();
+        // Counted here and not from the length of the map, as above.
+        let mut forgotten = 0;
         self.job_details.retain(|job_id, details| {
             let template = &details.blocktemplate;
             let (_, holds_one) = templates.entry(Arc::as_ptr(template)).or_insert_with(|| {
@@ -476,10 +502,11 @@ impl JobTracker {
             });
             if *holds_one {
                 self.job_shares.remove(job_id);
+                forgotten += 1;
             }
             !*holds_one
         });
-        before_count - self.job_details.len()
+        forgotten
     }
 
     /// Add a share to shares tracker for duplicate detection.
@@ -594,7 +621,7 @@ mod tests {
         let bits = bitcoin::pow::CompactTarget::from_unprefixed_hex(&template.bits).unwrap();
         let expected = bitcoin::Target::from_compact(bits).difficulty_float();
 
-        tracker.set_network_bits(bits);
+        tracker.set_network_difficulty(bits, None);
 
         let difficulty = tracker.get_network_difficulty().unwrap();
         assert_eq!(difficulty, expected);
@@ -610,7 +637,7 @@ mod tests {
         );
         let template: BlockTemplate = serde_json::from_str(template_str).unwrap();
         let own_bits = bitcoin::pow::CompactTarget::from_unprefixed_hex(&template.bits).unwrap();
-        tracker.set_network_bits(own_bits);
+        tracker.set_network_difficulty(own_bits, None);
         let expected = bitcoin::Target::from_compact(own_bits).difficulty_float();
 
         // A miner declares a job on the block before, with other bits.
@@ -642,7 +669,7 @@ mod tests {
         let bits = bitcoin::pow::CompactTarget::from_unprefixed_hex(&template.bits).unwrap();
         let expected = bitcoin::Target::from_compact(bits).difficulty_float();
 
-        tracker.set_network_bits(bits);
+        tracker.set_network_difficulty(bits, None);
         let job_id = tracker.get_next_job_id();
         tracker.insert_job(
             Arc::new(template),
@@ -671,10 +698,53 @@ mod tests {
         let old_difficulty = bitcoin::Target::from_compact(old_bits).difficulty_float();
         let new_difficulty = bitcoin::Target::from_compact(new_bits).difficulty_float();
 
-        tracker.set_network_bits(old_bits);
+        tracker.set_network_difficulty(old_bits, None);
         assert_eq!(tracker.get_network_difficulty(), Some(old_difficulty));
 
-        tracker.set_network_bits(new_bits);
+        tracker.set_network_difficulty(new_bits, None);
+        assert_eq!(tracker.get_network_difficulty(), Some(new_difficulty));
+    }
+
+    #[tokio::test]
+    async fn chain_difficulty_overrides_minimum_difficulty_template_bits() {
+        let tracker = start_tracker_actor();
+        let minimum_difficulty_bits = CompactTarget::from_consensus(0x1d00_ffff);
+        assert!(
+            (bitcoin::Target::from_compact(minimum_difficulty_bits).difficulty_float() - 1.0).abs()
+                < 1e-12
+        );
+        let chain_difficulty = 776_294.1;
+
+        tracker.set_network_difficulty(minimum_difficulty_bits, Some(chain_difficulty));
+
+        assert_eq!(
+            tracker.get_network_difficulty(),
+            Some(chain_difficulty),
+            "a minimum-difficulty template must not read as difficulty 1"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_chain_difficulty_falls_back_to_template_bits() {
+        let tracker = start_tracker_actor();
+        let bits = CompactTarget::from_consensus(0x1b4188f5);
+        let expected = bitcoin::Target::from_compact(bits).difficulty_float();
+
+        tracker.set_network_difficulty(bits, None);
+
+        assert_eq!(tracker.get_network_difficulty(), Some(expected));
+    }
+
+    #[tokio::test]
+    async fn new_template_without_chain_difficulty_clears_previous_value() {
+        let tracker = start_tracker_actor();
+        let old_bits = CompactTarget::from_consensus(0x1b4188f5);
+        let new_bits = CompactTarget::from_consensus(0x1b4188f6);
+        let new_difficulty = bitcoin::Target::from_compact(new_bits).difficulty_float();
+
+        tracker.set_network_difficulty(old_bits, Some(776_294.1));
+        tracker.set_network_difficulty(new_bits, None);
+
         assert_eq!(tracker.get_network_difficulty(), Some(new_difficulty));
     }
 
@@ -822,6 +892,79 @@ mod tests {
         // Verify job was removed
         let result = tracker.get_job(job_id);
         assert!(result.is_none());
+    }
+
+    /// Jobs arrive on other connections while the old ones go. Each job that
+    /// goes counts once, whatever arrives meanwhile.
+    #[test]
+    fn jobs_that_arrive_during_a_cleanup_do_not_change_its_count() {
+        let template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../../p2poolv2_tests/test_data/gbt/signet/gbt-no-transactions.json"
+        ))
+        .unwrap();
+        let template = Arc::new(template);
+        let tracker = JobTracker::new();
+        let mut removed = 0;
+        std::thread::scope(|scope| {
+            let arrivals = scope.spawn(|| {
+                for job_id in 0..5_000 {
+                    tracker.insert_job(
+                        Arc::clone(&template),
+                        String::new(),
+                        String::new(),
+                        None,
+                        TEST_COINBASE_NSECS,
+                        vec![],
+                        JobId(job_id),
+                    );
+                }
+            });
+            while !arrivals.is_finished() {
+                removed += tracker.cleanup_old_jobs(0);
+            }
+        });
+        removed += tracker.cleanup_old_jobs(0);
+
+        assert_eq!(removed, 5_000);
+        assert_eq!(tracker.job_count(), 0);
+        assert_eq!(tracker.cleanup_old_jobs(0), 0);
+    }
+
+    #[test]
+    fn jobs_that_arrive_while_others_are_forgotten_do_not_change_the_count() {
+        let held = crate::test_utils::bch_template_transaction(1);
+        let mut template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../../p2poolv2_tests/test_data/gbt/signet/gbt-no-transactions.json"
+        ))
+        .unwrap();
+        template.transactions.push(held.clone());
+        let template = Arc::new(template);
+        let txids: [bitcoin::Txid; 1] = [held.txid.parse().unwrap()];
+        let tracker = JobTracker::new();
+        let mut forgotten = 0;
+        std::thread::scope(|scope| {
+            let arrivals = scope.spawn(|| {
+                for job_id in 0..5_000 {
+                    tracker.insert_job(
+                        Arc::clone(&template),
+                        String::new(),
+                        String::new(),
+                        None,
+                        TEST_COINBASE_NSECS,
+                        vec![],
+                        JobId(job_id),
+                    );
+                }
+            });
+            while !arrivals.is_finished() {
+                forgotten += tracker.forget_jobs_holding(&txids);
+            }
+        });
+        forgotten += tracker.forget_jobs_holding(&txids);
+
+        assert_eq!(forgotten, 5_000);
+        assert_eq!(tracker.job_count(), 0);
+        assert_eq!(tracker.forget_jobs_holding(&txids), 0);
     }
 
     #[test]

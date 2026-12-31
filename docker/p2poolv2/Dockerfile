@@ -89,9 +89,9 @@ EXPOSE 3336 \
     46884 \
     6884
 
-# Set sane container defaults
+# Set sane container defaults. RUST_LOG stays unset: it would win over `level`
+# under `[logging]` in the config.
 ENV RUST_BACKTRACE=full \
-    RUST_LOG=debug \
     P2POOL_LOGGING__CONSOLE=1 \
     P2POOL_CONFIG=/etc/p2poolv2/config.toml
 

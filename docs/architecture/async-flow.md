@@ -111,7 +111,7 @@ Every channel is bounded, and every edge has an explicit policy:
 | Stratum connection -> PplnsShareWorker | 1000 | awaited send (enqueue only) |
 | ValidationWorker -> OrganiseWorker | 512 | awaited send, holding the validation permit |
 | Validation task -> ValidationWorker loop (check finished) | unbounded, one message per task | send never blocks; bounded by the tasks, which the permits bound |
-| OrganiseWorker -> ValidationWorker (stranded re-drive, startup seed) | 8192 | `try_send`; skip (next arrival re-drives) |
+| OrganiseWorker -> ValidationWorker (stranded re-drive, re-validation windows) | 8192 | `try_send`; skip (next arrival re-drives); a window after the first waits for room for all of it |
 | ResponseWorker -> OrganiseWorker (candidate changed signal) | 1 stored permit (`Notify`) | `notify_one`, never blocks; repeats collapse into one permit, never lost |
 | Share transaction pool -> Actor (relay, Bitcoin Cash) | 256 | `try_send`; drop the relay (the transaction stays in the pool and is mined) |
 | OrganiseWorker (`Share`), actor (`Peer`) -> monitoring broadcast (API `/ws` clients, Electrum tip watcher) | 256 | `broadcast` send, never blocks; a receiver that falls behind gets `Lagged` and skips ahead |
@@ -134,6 +134,21 @@ before the broadcast would let tasks pile up without limit, so do not.
 
 When adding a channel, add it to this table with its capacity and policy, and
 check that it does not close a cycle of awaited sends.
+
+## A Stop During the Start
+
+`build_node` returns once every worker runs. Until then it can wait for hours:
+for the Bitcoin node to sync, for an answer that does not come, for the first
+walk of the headers. So `unless_stopped` (`p2poolv2_node/src/signal.rs`) races
+the whole start against the `ShutdownReason` channel and drops it where it
+waits. A signal ends it with exit code 0, a worker that has failed with 1.
+
+A step of the start therefore must not need a later one to leave the store
+whole. The genesis share is one command to the store writer, which writes what
+it was sent before it ends. The header walk stores chunks from which the next
+start goes on, and the first round of that start indexes the headers that were
+left out. Once the node has started, `NodeRunner::run` listens to the same
+channel and shuts the workers down in order.
 
 ## Electrum Server Supervision
 

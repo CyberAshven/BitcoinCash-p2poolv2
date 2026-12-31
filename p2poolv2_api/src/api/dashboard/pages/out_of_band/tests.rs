@@ -27,7 +27,7 @@ fn key() -> KeyStatus {
 fn notes_of(key: KeyStatus) -> NotesStatus {
     NotesStatus {
         work_counted: true,
-        own_key: Some(key),
+        relayer_key: Some(key),
         ..NotesStatus::default()
     }
 }
@@ -154,10 +154,12 @@ fn view(outcome: Option<Outcome>) -> TransactionView {
         pool_block_every: Some(11_400.0),
         extra_fees: Some(extra_fees()),
         max_inputs: 500,
+        network: Some(BitcoinCashNetwork::Chipnet),
+        genesis: Some(bitcoin::BlockHash::all_zeros()),
         reader: Reader::Operator { is_public: false },
         filled: Filled {
             transactions: "0200".to_string(),
-            voucher: None,
+            ..Filled::default()
         },
         outcome,
     }
@@ -234,13 +236,91 @@ fn the_answer_of_a_pool_that_mined_none_yet_names_no_number() {
     assert!(!page.contains("lately needed"));
 }
 
+/// Sending from a node uses the miner's wallet signature, never a key on the
+/// node: no relayer key is needed and both ways stay open.
 #[test]
-fn a_node_without_a_mining_key_offers_the_other_ways() {
-    let page = page_with(|notes| notes.own_key = None, checked(15_200));
-    assert!(page.contains(r#"value="private" disabled>"#));
+fn a_node_without_a_relayer_key_still_offers_wallet_sending() {
+    let page = page_with(|notes| notes.relayer_key = None, checked(15_200));
+    assert!(page.contains(r#"value="private">"#));
+    assert!(page.contains(r#"value="fast">"#));
+    assert!(!page.contains(r#"value="private" disabled>"#));
+    assert!(!page.contains("Your mining key"));
+    // The lines the wallet signs name the whole claim.
+    let claim = Claim {
+        id: Txid::all_zeros(),
+        fee: 15_200,
+        size: 12_345,
+        expiry: 960_995,
+    };
+    assert!(page.contains(&voucher::ticket_text(
+        BitcoinCashNetwork::Chipnet,
+        bitcoin::BlockHash::all_zeros(),
+        Purpose::Note,
+        &claim
+    )));
+    assert!(page.contains(&voucher::ticket_text(
+        BitcoinCashNetwork::Chipnet,
+        bitcoin::BlockHash::all_zeros(),
+        Purpose::Swap,
+        &claim
+    )));
+    assert!(page.contains("name=\"signature_fast\""));
+    assert!(page.contains("name=\"signature_private\""));
+    assert!(page.contains("name=\"wizard\" value=\"fast\""));
+    assert!(page.contains("name=\"wizard\" value=\"private\""));
+    assert!(page.contains("name=\"walletconnect\" value=\"fast\""));
+    assert!(page.contains("name=\"walletconnect\" value=\"private\""));
+    assert!(page.contains("name=\"cashconnect\" value=\"fast\""));
+    assert!(page.contains("name=\"cashconnect\" value=\"private\""));
+    assert!(page.contains("Sign with WizardConnect"));
+    assert!(page.contains("Sign with WalletConnect"));
+    assert!(page.contains("Sign with CashConnect"));
+    assert!(!page.contains("<details open><summary>Other ways"));
+}
+
+/// Without a template there is no expiry to sign, so neither signed way is
+/// open; the other ways still are.
+#[test]
+fn a_node_without_a_template_has_no_line_to_sign() {
+    let Outcome::Checked(checked) = checked(15_200) else {
+        unreachable!();
+    };
+    let page = page(&view(Some(Outcome::Checked(Checked {
+        commit: None,
+        ..checked
+    }))));
     assert!(page.contains(r#"value="fast" disabled>"#));
-    assert!(page.contains("This node has none"));
+    assert!(page.contains(r#"value="private" disabled>"#));
+    assert!(page.contains("This node has no template yet"));
     assert!(page.contains("<details open><summary>Other ways"));
+}
+
+/// The relayer key is separate: with one, the operator still sends with the
+/// wallet signature, and the relayer status names its key.
+#[test]
+fn a_relayer_key_is_only_for_relaying_for_others() {
+    let mut view = view(Some(checked(15_200)));
+    view.reader = Reader::Operator { is_public: true };
+    let notes = view.extra_fees.as_mut().unwrap().notes.as_mut().unwrap();
+    notes.relayer_key = Some(key());
+    notes.relaying = Some(RelayingStatus {
+        swaps: true,
+        price_sats: None,
+        address: None,
+        room: 9,
+        paid_room: 0,
+        under_way: 0,
+        lost: 0,
+        paid_mined: 0,
+        income_sats: 0,
+    });
+    let page = page(&view);
+    assert!(page.contains("Relayer key"));
+    assert!(page.contains("Your relayer key announces what they send"));
+    assert!(page.contains("relayer_key_path"));
+    // The operator's own ways still show the signing lines.
+    assert!(page.contains("name=\"signature_fast\""));
+    assert!(page.contains("name=\"signature_private\""));
 }
 
 #[test]
@@ -250,13 +330,13 @@ fn a_key_with_a_share_and_a_miss_left_may_announce() {
         allowance_left: 1,
         ..key()
     });
-    assert_eq!(key_trouble(&notes), None);
+    assert_eq!(relayer_key_trouble(&notes), None);
 }
 
 #[test]
 fn a_key_without_shares_may_not_announce() {
     let notes = notes_of(KeyStatus { worth: 0, ..key() });
-    let trouble = key_trouble(&notes).unwrap();
+    let trouble = relayer_key_trouble(&notes).unwrap();
     assert!(trouble.contains("Yours has no share that counts now."));
 }
 
@@ -267,7 +347,7 @@ fn a_key_waits_until_the_week_is_counted() {
         work_counted: false,
         ..notes_of(KeyStatus { worth: 0, ..key() })
     };
-    let trouble = key_trouble(&notes).unwrap();
+    let trouble = relayer_key_trouble(&notes).unwrap();
     assert!(trouble.contains("This node still counts the shares of the last week."));
 }
 
@@ -277,7 +357,7 @@ fn a_paused_key_says_for_how_long() {
         paused_seconds: Some(5_400),
         ..key()
     });
-    let trouble = key_trouble(&notes).unwrap();
+    let trouble = relayer_key_trouble(&notes).unwrap();
     assert!(trouble.contains("paused for 1h 30m"));
 }
 
@@ -287,7 +367,7 @@ fn a_key_without_a_miss_left_may_not_announce() {
         allowance_left: 0,
         ..key()
     });
-    let trouble = key_trouble(&notes).unwrap();
+    let trouble = relayer_key_trouble(&notes).unwrap();
     assert!(trouble.contains("no misses left this week"));
 }
 
@@ -611,7 +691,7 @@ fn what_was_pasted_stays_text() {
     let page = page(&TransactionView {
         filled: Filled {
             transactions: "</textarea><b>".to_string(),
-            voucher: None,
+            ..Filled::default()
         },
         ..view(None)
     });

@@ -75,3 +75,6 @@ path = "src/lib.rs"
 # Not in the release archives yet; build it from source (see README.md).
 [package.metadata.dist]
 dist = false
+
+[lints]
+workspace = true

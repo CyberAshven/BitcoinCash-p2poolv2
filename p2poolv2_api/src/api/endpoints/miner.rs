@@ -15,9 +15,11 @@
 //! per anchor, on a blocking thread: one walk records every miner's credits
 //! (`MinerWindowSource`), and every lookup until the anchor moves reads that
 //! snapshot alone. A stream of requests, for any addresses, therefore cannot
-//! hold up job creation.
+//! hold up job creation. `/share_utxos` reads a snapshot of its own, of who
+//! holds each share's payout right, made in one walk per tip the same way.
 
-use crate::api::endpoints::MAX_NUM_SHARES_IN_RESPONSE;
+use crate::api::dashboard::pages::{PAGE_SIZE, Paging};
+use crate::api::endpoints::{MAX_NUM_SHARES_IN_RESPONSE, given};
 use crate::api::error::ApiError;
 use crate::api::server::{AppConfig, AppState};
 use axum::{
@@ -29,7 +31,8 @@ use bitcoin::{BlockHash, Network};
 use p2poolv2_lib::accounting::payout::payout_levels::{PplnsWeights, level_amount};
 use p2poolv2_lib::accounting::payout::sharechain_pplns::PplnsWindow;
 use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::{
-    MinerCredits, PayingBlock, WindowCredit, WindowCredits, WindowError, bitcoin_block_difficulty,
+    MinerCredits, PayingBlock, ShareRightsSnapshot, WindowCredit, WindowCredits, WindowError,
+    bitcoin_block_difficulty,
 };
 use p2poolv2_lib::address::bch_share::{self, BchShareNetwork};
 use p2poolv2_lib::address::share_owner::{ShareOwner, to_address_string};
@@ -55,6 +58,69 @@ pub struct MinerQuery {
     pub limit: Option<u32>,
 }
 
+/// Query parameters for the /payouts endpoint.
+#[derive(Deserialize)]
+pub(crate) struct PayoutsQuery {
+    /// Page of the list, counted from 1. Defaults to the first.
+    pub page: Option<usize>,
+}
+
+/// JSON response for the /payouts endpoint.
+///
+/// Every payout address the current PPLNS window credits, whether or not it
+/// mines on this node, with what each would earn if a block were found now.
+/// On Bitcoin Cash each share's donation and fee are already taken off its
+/// weight, and those recipients are listed too.
+#[derive(Serialize)]
+pub(crate) struct PayoutsResponse {
+    /// The share this node mines on. The next share's coinbase pays the
+    /// window below it.
+    pub anchor: String,
+    /// Height of the anchor.
+    pub anchor_height: u32,
+    /// The window as a whole.
+    pub window: WindowSummary,
+    /// The current template's coinbase value in satoshis, or null without a
+    /// template.
+    pub coinbase_value: Option<u64>,
+    /// Payees the window credits, on every page.
+    pub total: usize,
+    /// The page returned, counted from 1.
+    pub page: usize,
+    /// Pages there are.
+    pub pages: usize,
+    /// Most payees on a page.
+    pub page_size: usize,
+    /// This page's payees by weight, most first.
+    pub payees: Vec<PayoutRow>,
+}
+
+/// One payout address the window credits, as the wire shows it.
+#[derive(Serialize)]
+pub(crate) struct PayoutRow {
+    /// The payout address, rendered for this node's chain.
+    pub address: String,
+    /// Sum of this address's weight in the window, after each share's own
+    /// donation and fee cuts on Bitcoin Cash.
+    pub weight: String,
+    /// `weight` over the window's weight: the fraction of the next block's
+    /// PPLNS payout it would earn.
+    pub payout_fraction: f64,
+    /// Bitcoin Cash: the payout level `k` of this address's newest credited
+    /// entry in the window. Null on Bitcoin and for a donation or fee
+    /// recipient, which is never drawn.
+    pub payout_level: Option<u8>,
+    /// The smallest payment at `payout_level`, `546 * 2^k` satoshis.
+    pub payout_level_satoshis: Option<u64>,
+    /// Expected payout in satoshis if a block were found now:
+    /// `payout_fraction` of the template's coinbase value. Null without a
+    /// template.
+    pub expected_payout_satoshis: Option<f64>,
+    /// Expected satoshis a month, from the pool's recent block rate. Null
+    /// without a template or a pool hashrate.
+    pub expected_income_a_month: Option<f64>,
+}
+
 /// JSON response for the /miner endpoint.
 ///
 /// Weights and difficulties are decimal strings: a window's total weight
@@ -78,18 +144,23 @@ pub struct MinerResponse {
     pub uncle_count: usize,
     /// Weak shares this address mined that window shares carry.
     pub weak_share_count: usize,
-    /// Sum of this address's weight in the window.
+    /// Sum of this address's weight in the window, after each share's own
+    /// donation and fee cuts on Bitcoin Cash.
     pub weight: String,
     /// `share_count` over the window's share count: its share of the window.
     pub share_fraction: f64,
     /// `weight` over the window's weight: the fraction of the next block's
-    /// PPLNS payout it would earn. The payout is what is left of the coinbase
-    /// after the donation and fee the finding share's header sets.
+    /// PPLNS payout it would earn. On Bitcoin the payout is what is left of
+    /// the coinbase after the finding share's donation and fee; on Bitcoin
+    /// Cash each share's own donation and fee are already taken off its
+    /// weight in the window.
     pub payout_fraction: f64,
     /// Bitcoin Cash: the payout level `k` of this address's newest credited
     /// entry in the window, the level its slice of the next block is drawn
-    /// at when the slice is smaller. Null on Bitcoin and with nothing in the
-    /// window.
+    /// at when the slice is smaller. A share chain address has the level of
+    /// the payout address its own newest credited entry pays. Null on
+    /// Bitcoin, with nothing in the window, and when that payout address
+    /// receives a donation or fee, which is never drawn.
     pub payout_level: Option<u8>,
     /// The smallest payment at `payout_level`, `546 * 2^k` satoshis.
     pub payout_level_satoshis: Option<u64>,
@@ -97,7 +168,10 @@ pub struct MinerResponse {
     /// `payout_level`: the pool's blocks a month, from its recent hashrate
     /// and the current template's target, times the share of a block's draw
     /// its slice of the template's coinbase value wins on average, at most
-    /// one a block. Null without a level, a template or a pool hashrate.
+    /// one a block. The coinbase draws the whole slice of a payout address,
+    /// so a share chain address has the payments of the payout address that
+    /// gives its level, also when others mine to it. Null without a level, a
+    /// template or a pool hashrate.
     pub expected_payments_a_month: Option<f64>,
     /// An estimate of the satoshis a month this address can expect: its
     /// slice of the template's coinbase value, `payout_fraction` of it, on
@@ -114,11 +188,11 @@ pub struct MinerResponse {
     pub recent_window: Option<(usize, u64)>,
     /// An estimate of how far a month's income strays from its mean, as a
     /// fraction of it: `sqrt(1 / credits a month + 1 / pool blocks a month)`,
-    /// with `1 / payments a month` added under the root when its slice of a
-    /// block is below its payout level and the draw pays it. Its credits a
-    /// month are its shares, uncles and weak shares in the window over the
-    /// window's time span. Null without credits, a window span, a template or
-    /// a pool hashrate.
+    /// with `1 / payments a month` added under the root when the slice of a
+    /// block that `expected_payments_a_month` goes by is below its payout
+    /// level and the draw pays it. Its credits a month are its shares, uncles
+    /// and weak shares in the window over the window's time span. Null without
+    /// credits, a window span, a template or a pool hashrate.
     pub monthly_swing: Option<f64>,
     /// This address's shares and uncles, newest first, at most `limit`.
     pub shares: Vec<MinerShare>,
@@ -144,6 +218,22 @@ pub struct WindowSummary {
     pub share_count: usize,
     /// Sum of every weight in the window.
     pub weight: String,
+    /// What to divide every weight in the response by to have it in the
+    /// payout's own units: `10^8` once a share in the window sets a donation
+    /// or fee, 1 otherwise. A share's `difficulty` is never scaled.
+    pub weight_scale: u64,
+}
+
+impl WindowSummary {
+    fn of(window_credits: &WindowCredits) -> Self {
+        Self {
+            newest_height: window_credits.newest_height,
+            oldest_height: window_credits.oldest_height,
+            share_count: window_credits.window_share_count,
+            weight: window_credits.window_weight.to_string(),
+            weight_scale: window_credits.weight_scale,
+        }
+    }
 }
 
 /// One share or uncle the miner earns weight from.
@@ -173,8 +263,8 @@ pub struct MinerShare {
     pub weak_shares: u32,
 }
 
-/// The node's share chain PPLNS window, and the snapshot of it `/miner`
-/// answers from.
+/// The node's share chain PPLNS window, and the snapshots of it that
+/// `/miner` and `/share_utxos` answer from.
 pub(crate) struct MinerWindowSource {
     /// The window the payout and validation code share.
     window: Arc<RwLock<PplnsWindow>>,
@@ -186,6 +276,9 @@ pub(crate) struct MinerWindowSource {
     snapshot: Arc<Mutex<Option<Arc<WindowSnapshot>>>>,
     /// The payout weights last asked for, built and stored the same way.
     preparation: Arc<Mutex<Option<PreparationSnapshot>>>,
+    /// The payout rights at the last tip asked about, built and stored the
+    /// same way.
+    rights: Arc<Mutex<Option<Arc<ShareRightsSnapshot>>>>,
 }
 
 /// All `/miner` reads from the store at one anchor, read together on a
@@ -194,10 +287,20 @@ struct WindowSnapshot {
     anchor: BlockHash,
     /// Every miner's credits in the window.
     credits: WindowCredits,
+    /// Every payee in the window, in the order `/payouts` lists them.
+    payees: Vec<Payee>,
     /// The pool's hashrate up to the confirmed tip ([`pool_hashrate`]).
     pool_hashrate: Option<f64>,
     /// The time the window spans ([`window_span_seconds`]).
     span_seconds: Option<u32>,
+}
+
+/// One payee of a snapshot, as `/payouts` lists it.
+struct Payee {
+    /// The payout address, rendered for this node's chain.
+    address: String,
+    weight: u128,
+    payout_level: Option<u8>,
 }
 
 struct PreparationSnapshot {
@@ -214,7 +317,40 @@ impl MinerWindowSource {
             window,
             snapshot: Arc::new(Mutex::new(None)),
             preparation: Arc::new(Mutex::new(None)),
+            rights: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Who holds the payout right of each share from `anchor` down to the
+    /// oldest one the window caches. Built once per anchor on a blocking
+    /// thread, as `snapshot_at` builds its own.
+    pub(crate) async fn share_rights_at(
+        &self,
+        anchor: BlockHash,
+        chain_store_handle: &ChainStoreHandle,
+    ) -> Result<Arc<ShareRightsSnapshot>, ApiError> {
+        let mut newest = Arc::clone(&self.rights).lock_owned().await;
+        if let Some(snapshot) = newest.as_ref()
+            && snapshot.anchor == anchor
+        {
+            return Ok(Arc::clone(snapshot));
+        }
+        let window = Arc::clone(&self.window);
+        let chain_store_handle = chain_store_handle.clone();
+        tokio::task::spawn_blocking(move || {
+            let snapshot = Arc::new(with_window_at(
+                &window,
+                anchor,
+                &chain_store_handle,
+                |window, paying_block| {
+                    window.share_rights_snapshot(anchor, paying_block, &chain_store_handle)
+                },
+            )?);
+            *newest = Some(Arc::clone(&snapshot));
+            Ok(snapshot)
+        })
+        .await
+        .map_err(|error| ApiError::ServerError(format!("Payout rights task failed: {error}")))?
     }
 
     /// Exact payout weights use the selected paying block's bits and
@@ -281,6 +417,7 @@ impl MinerWindowSource {
         &self,
         anchor: BlockHash,
         chain_store_handle: &ChainStoreHandle,
+        cash_network: Option<BchShareNetwork>,
     ) -> Result<Arc<WindowSnapshot>, ApiError> {
         let mut newest = Arc::clone(&self.snapshot).lock_owned().await;
         if let Some(snapshot) = newest.as_ref()
@@ -292,7 +429,12 @@ impl MinerWindowSource {
         let window = Arc::clone(&self.window);
         let chain_store_handle = chain_store_handle.clone();
         tokio::task::spawn_blocking(move || {
-            let snapshot = Arc::new(build_window_snapshot(&window, anchor, &chain_store_handle)?);
+            let snapshot = Arc::new(build_window_snapshot(
+                &window,
+                anchor,
+                &chain_store_handle,
+                cash_network,
+            )?);
             *newest = Some(Arc::clone(&snapshot));
             Ok(snapshot)
         })
@@ -301,8 +443,8 @@ impl MinerWindowSource {
     }
 }
 
-/// Read all of a snapshot at `anchor`. Blocks, so it runs on a blocking
-/// thread.
+/// Read all of a snapshot at `anchor`, with its payees spelled for
+/// `cash_network`. Blocks, so it runs on a blocking thread.
 ///
 /// The two estimates end at the confirmed tip. The anchor may be above it,
 /// and a snapshot is not read again once its anchor is confirmed.
@@ -310,6 +452,7 @@ fn build_window_snapshot(
     window: &RwLock<PplnsWindow>,
     anchor: BlockHash,
     chain_store_handle: &ChainStoreHandle,
+    cash_network: Option<BchShareNetwork>,
 ) -> Result<WindowSnapshot, ApiError> {
     let credits = build_window_credits(window, anchor, chain_store_handle)?;
     let confirmed_tip = chain_store_handle.get_tip_height().map_err(|error| {
@@ -321,8 +464,54 @@ fn build_window_snapshot(
             .and_then(|tip_height| pool_hashrate(chain_store_handle, tip_height)),
         span_seconds: confirmed_tip
             .and_then(|tip_height| window_span_seconds(chain_store_handle, &credits, tip_height)),
+        payees: payees_by_weight(&credits, cash_network),
         credits,
     })
+}
+
+/// Every payee `window_credits` lists, spelled for `cash_network`, most
+/// weight first and then by address.
+fn payees_by_weight(
+    window_credits: &WindowCredits,
+    cash_network: Option<BchShareNetwork>,
+) -> Vec<Payee> {
+    let mut payees: Vec<Payee> = window_credits
+        .by_payout_address
+        .iter()
+        .map(|(address, credits)| Payee {
+            address: payout_address_string(address, cash_network),
+            weight: credits.weight,
+            payout_level: credits.payout_level,
+        })
+        .collect();
+    payees.sort_by(|left, right| {
+        right
+            .weight
+            .cmp(&left.weight)
+            .then_with(|| left.address.cmp(&right.address))
+    });
+    payees
+}
+
+/// Every miner's credits in the window at `anchor`.
+fn build_window_credits(
+    window: &RwLock<PplnsWindow>,
+    anchor: BlockHash,
+    chain_store_handle: &ChainStoreHandle,
+) -> Result<WindowCredits, ApiError> {
+    with_window_at(
+        window,
+        anchor,
+        chain_store_handle,
+        |window, paying_block| {
+            window.get_window_credits_from_start_hash(
+                anchor,
+                paying_block,
+                chain_store_handle,
+                MAX_NUM_SHARES_IN_RESPONSE as usize,
+            )
+        },
+    )
 }
 
 /// Walk the window once for `anchor`, under its write lock. Blocks, so it
@@ -332,15 +521,16 @@ fn build_window_snapshot(
 /// pays the work on its BCH chain, and the next block has no header yet. The
 /// anchor share's own bitcoin header carries the bits and the previous block
 /// this node last mined on, which the next share carries too unless a new
-/// bitcoin block arrives first, so the view is resolved from them. The next
-/// share follows the anchor's share version too, except the one share that
-/// switches the chain to the next version. The fixed Bitcoin window does not
-/// read them.
-fn build_window_credits(
+/// bitcoin block arrives first, so `walk` is given the paying block they
+/// make. The next share follows the anchor's share version too, except the
+/// one share that switches the chain to the next version. The fixed Bitcoin
+/// window does not read them.
+fn with_window_at<T>(
     window: &RwLock<PplnsWindow>,
     anchor: BlockHash,
     chain_store_handle: &ChainStoreHandle,
-) -> Result<WindowCredits, ApiError> {
+    walk: impl FnOnce(&mut PplnsWindow, PayingBlock) -> Result<T, WindowError>,
+) -> Result<T, ApiError> {
     let anchor_share = chain_store_handle
         .get_share_header(&anchor)
         .map_err(|error| {
@@ -360,18 +550,11 @@ fn build_window_credits(
         anchor_header.prev_blockhash,
         anchor_share.share_version.version,
     );
-    window
-        .get_window_credits_from_start_hash(
-            anchor,
-            paying_block,
-            chain_store_handle,
-            MAX_NUM_SHARES_IN_RESPONSE as usize,
-        )
-        .map_err(window_error)
+    walk(&mut window, paying_block).map_err(window_error)
 }
 
 /// Which of a share header's two addresses a query names.
-enum MinerAddress {
+pub(super) enum MinerAddress {
     /// The payout address, `miner_bitcoin_address`.
     Payout(PayoutAddress),
     /// The share owner, `miner_address`: the share chain address.
@@ -388,11 +571,7 @@ pub(crate) async fn miner(
     State(state): State<Arc<AppState>>,
     Query(query): Query<MinerQuery>,
 ) -> Result<Json<MinerResponse>, ApiError> {
-    let address = query
-        .address
-        .as_deref()
-        .map(str::trim)
-        .filter(|address| !address.is_empty())
+    let address = given(query.address.as_deref())
         .ok_or_else(|| ApiError::BadRequest("address is required".to_string()))?;
     let limit = query.limit.unwrap_or(MAX_NUM_SHARES_IN_RESPONSE);
     if !(1..=MAX_NUM_SHARES_IN_RESPONSE).contains(&limit) {
@@ -426,7 +605,11 @@ pub(crate) async fn miner_report(
         })?
         .blockhash;
     let snapshot = window_source
-        .snapshot_at(anchor, &state.chain_store_handle)
+        .snapshot_at(
+            anchor,
+            &state.chain_store_handle,
+            state.app_config.cash_network,
+        )
         .await?;
 
     let mut response = build_response(
@@ -450,6 +633,78 @@ pub(crate) async fn miner_report(
     response.hashrate = rate.map(|stat| stat.hashrate);
     response.recent_window = rate.map(|stat| (stat.count, stat.span_secs));
     Ok(response)
+}
+
+/// Returns every payout address the current PPLNS window credits, with the
+/// share of the next block's payout each would earn, paged.
+///
+/// Unlike `/miners`, which lists only the miners on this node, this lists
+/// every payee in the window, including donation and fee recipients. The
+/// expected payout is the payee's fraction of the current template's
+/// coinbase value; without a template it is null and the rows still carry
+/// their weights, fractions and payout levels.
+pub(crate) async fn payouts(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<PayoutsQuery>,
+) -> Result<Json<PayoutsResponse>, ApiError> {
+    let window_source = state.pplns_window.as_ref().ok_or_else(|| {
+        ApiError::NotFound("This node does not pay from the share chain PPLNS window".to_string())
+    })?;
+    let anchor = state
+        .chain_store_handle
+        .get_mining_base()
+        .map_err(|error| match error {
+            StoreError::NotFound(_) => {
+                ApiError::NotFound("No share chain tip to anchor the window on".to_string())
+            }
+            error => ApiError::ServerError(format!("Failed to get the mining base: {error}")),
+        })?
+        .blockhash;
+    let snapshot = window_source
+        .snapshot_at(
+            anchor,
+            &state.chain_store_handle,
+            state.app_config.cash_network,
+        )
+        .await?;
+    let coinbase_value = template_coinbase_value(&state);
+    let pool_blocks = pool_blocks(&state, snapshot.pool_hashrate);
+
+    let paging = Paging::of(query.page, snapshot.payees.len());
+    let rows = paging
+        .slice(&snapshot.payees)
+        .iter()
+        .map(|payee| {
+            let payout_fraction = fraction(payee.weight, snapshot.credits.window_weight);
+            PayoutRow {
+                address: payee.address.clone(),
+                weight: payee.weight.to_string(),
+                payout_fraction,
+                payout_level: payee.payout_level,
+                payout_level_satoshis: payee.payout_level.map(level_amount),
+                expected_payout_satoshis: coinbase_value
+                    .map(|coinbase_value| payout_fraction * coinbase_value as f64),
+                expected_income_a_month: pool_blocks.map(|pool_blocks| {
+                    expected_income_a_month(
+                        payout_fraction * pool_blocks.coinbase_value as f64,
+                        pool_blocks.blocks_per_second,
+                    )
+                }),
+            }
+        })
+        .collect();
+
+    Ok(Json(PayoutsResponse {
+        anchor: anchor.to_string(),
+        anchor_height: snapshot.credits.anchor_height,
+        window: WindowSummary::of(&snapshot.credits),
+        coinbase_value,
+        total: snapshot.payees.len(),
+        page: paging.page,
+        pages: paging.pages,
+        page_size: PAGE_SIZE,
+        payees: rows,
+    }))
 }
 
 /// The seconds between the oldest and the newest share of the window up to
@@ -485,6 +740,15 @@ fn pool_hashrate(chain_store_handle: &ChainStoreHandle, tip_height: u32) -> Opti
     recent_pool_hashrate(&headers)
 }
 
+/// The coinbase value of the template this node mines, in satoshis. `None`
+/// without a template.
+fn template_coinbase_value(state: &AppState) -> Option<u64> {
+    let job = state
+        .tracker_handle
+        .get_job(state.tracker_handle.get_latest_job_id())?;
+    Some(job.blocktemplate.coinbasevalue)
+}
+
 /// The coinbase value of the template this node mines and the pool's blocks
 /// a second: `pool_hashrate` against the template's target. `None` without a
 /// template or a hashrate.
@@ -507,16 +771,17 @@ fn parse_miner(address: &str, app_config: &AppConfig) -> Result<MinerAddress, Ap
         Some(share_network) => parse_bitcoin_cash_miner(address, share_network),
         None => parse_bitcoin_miner(address, app_config.network),
     }
+    .map_err(ApiError::BadRequest)
 }
 
 /// A `p2pool:`, `tp2pool:` or `rp2pool:` share address, or a CashAddr
 /// payout. A payout's prefix (`bitcoincash:`, `bchtest:`, `bchreg:`) may be
 /// left out, as in a stratum username; the network's prefix is then assumed
-/// and the checksum still has to match it.
-fn parse_bitcoin_cash_miner(
+/// and the checksum still has to match it. The error says why it is neither.
+pub(super) fn parse_bitcoin_cash_miner(
     address: &str,
     share_network: BchShareNetwork,
-) -> Result<MinerAddress, ApiError> {
+) -> Result<MinerAddress, String> {
     let share_error = match bch_share::parse(address, share_network) {
         Ok(share_address) => {
             return Ok(MinerAddress::ShareOwner(ShareOwner::CashP2pkh(
@@ -539,15 +804,15 @@ fn parse_bitcoin_cash_miner(
     )
     .map(MinerAddress::Payout)
     .map_err(|payout_error| {
-        ApiError::BadRequest(format!(
+        format!(
             "Invalid address '{address}': not a share address ({share_error}) nor a payout address ({})",
             payout_error.message
-        ))
+        )
     })
 }
 
 /// A share chain address for `network`, or a Bitcoin payout address.
-fn parse_bitcoin_miner(address: &str, network: Network) -> Result<MinerAddress, ApiError> {
+fn parse_bitcoin_miner(address: &str, network: Network) -> Result<MinerAddress, String> {
     let share_error = match parse_share_address(address, network) {
         Ok(share_address) => {
             return Ok(MinerAddress::ShareOwner(ShareOwner::from(
@@ -559,10 +824,10 @@ fn parse_bitcoin_miner(address: &str, network: Network) -> Result<MinerAddress, 
     parse_payout_address(address, Chain::Bitcoin, network, None)
         .map(MinerAddress::Payout)
         .map_err(|payout_error| {
-            ApiError::BadRequest(format!(
+            format!(
                 "Invalid address '{address}': not a share address ({}) nor a payout address ({})",
                 share_error.message, payout_error.message
-            ))
+            )
         })
 }
 
@@ -602,7 +867,7 @@ fn build_response(
         MinerAddress::Payout(address) => (
             payout_address_string(address, app_config.cash_network),
             "payout",
-            window_credits.by_payout_address.get(address),
+            window_credits.of_payout_address(address),
         ),
         MinerAddress::ShareOwner(owner) => (
             to_address_string(owner, app_config.network, app_config.cash_network),
@@ -619,13 +884,14 @@ fn build_response(
         .map(|credit| miner_share(credit, app_config.cash_network))
         .collect();
     let payout_fraction = fraction(miner_credits.weight, window_credits.window_weight);
+    let drawn_fraction = fraction(miner_credits.drawn_weight, window_credits.window_weight);
     let expected_payments_a_month =
         miner_credits
             .payout_level
             .zip(pool_blocks)
             .map(|(level, pool_blocks)| {
                 expected_payments_a_month(
-                    payout_fraction * pool_blocks.coinbase_value as f64,
+                    drawn_fraction * pool_blocks.coinbase_value as f64,
                     level,
                     pool_blocks.blocks_per_second,
                 )
@@ -640,7 +906,7 @@ fn build_response(
         pool_blocks
             .zip(window_span_seconds)
             .and_then(|(pool_blocks, span_seconds)| {
-                miner_monthly_swing(miner_credits, payout_fraction, pool_blocks, span_seconds)
+                miner_monthly_swing(miner_credits, drawn_fraction, pool_blocks, span_seconds)
             });
 
     MinerResponse {
@@ -648,12 +914,7 @@ fn build_response(
         address_type,
         anchor: anchor.to_string(),
         anchor_height: window_credits.anchor_height,
-        window: WindowSummary {
-            newest_height: window_credits.newest_height,
-            oldest_height: window_credits.oldest_height,
-            share_count: window_credits.window_share_count,
-            weight: window_credits.window_weight.to_string(),
-        },
+        window: WindowSummary::of(window_credits),
         share_count: miner_credits.share_count,
         uncle_count: miner_credits.uncle_count,
         weak_share_count: miner_credits.weak_share_count,
@@ -674,19 +935,20 @@ fn build_response(
     }
 }
 
-/// The monthly swing of a miner with `miner_credits` and `payout_fraction`
-/// of a window spanning `span_seconds`, on the pool's `pool_blocks`
+/// The monthly swing of a miner with `miner_credits` of a window spanning
+/// `span_seconds`, on the pool's `pool_blocks`
 /// ([`MinerResponse::monthly_swing`]). The draw adds its own swing only when
-/// the miner's slice of a block is below its payout level.
+/// the slice of a block that is drawn, `drawn_fraction` of it, is below the
+/// miner's payout level.
 fn miner_monthly_swing(
     miner_credits: &MinerCredits,
-    payout_fraction: f64,
+    drawn_fraction: f64,
     pool_blocks: PoolBlocks,
     span_seconds: u32,
 ) -> Option<f64> {
     let credits =
         miner_credits.share_count + miner_credits.uncle_count + miner_credits.weak_share_count;
-    let amount_per_block = payout_fraction * pool_blocks.coinbase_value as f64;
+    let amount_per_block = drawn_fraction * pool_blocks.coinbase_value as f64;
     let draw_payments_a_month = miner_credits
         .payout_level
         .filter(|level| amount_per_block < level_amount(*level) as f64)
@@ -762,6 +1024,7 @@ mod tests {
     use crate::api::server::{AppConfig, AppState};
     use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
     use axum::extract::{Query, State};
+    use p2poolv2_lib::accounting::payout::payout_levels::MIN_PAYOUT_LEVEL;
     use p2poolv2_lib::accounting::stats::metrics;
     use p2poolv2_lib::address::bch_share::BchShareAddress;
     use p2poolv2_lib::config::example_donation_cashaddr;
@@ -874,6 +1137,9 @@ mod tests {
         )
         .unwrap();
         genesis.header.miner_address = ShareOwner::CashP2pkh(CASH_SHARE_HASH);
+        genesis.header.asert_bits = genesis.header.bits;
+        genesis.header.wanted_bits = genesis.header.bits;
+        genesis.header.band_cap = p2poolv2_lib::shares::band::BAND_CAP_UNIT;
         genesis.header.payout_level =
             p2poolv2_lib::accounting::payout::payout_levels::MIN_PAYOUT_LEVEL;
         genesis
@@ -1494,7 +1760,7 @@ mod tests {
         let asked = Arc::clone(&source);
         let store = state.chain_store_handle.clone();
         let request =
-            tokio::spawn(async move { asked.snapshot_at(anchor, &store).await.map(|_| ()) });
+            tokio::spawn(async move { asked.snapshot_at(anchor, &store, None).await.map(|_| ()) });
         while source.snapshot.try_lock().is_ok() {
             tokio::task::yield_now().await;
         }
@@ -1614,7 +1880,7 @@ mod tests {
             .pplns_window
             .as_ref()
             .unwrap()
-            .snapshot_at(anchor, &state.chain_store_handle)
+            .snapshot_at(anchor, &state.chain_store_handle, None)
             .await
             .unwrap();
 
@@ -1666,7 +1932,7 @@ mod tests {
             .pplns_window
             .as_ref()
             .unwrap()
-            .snapshot_at(unconfirmed.block_hash(), &state.chain_store_handle)
+            .snapshot_at(unconfirmed.block_hash(), &state.chain_store_handle, None)
             .await
             .unwrap();
 
@@ -1743,8 +2009,10 @@ mod tests {
                     weight: 1,
                     credits: Vec::new(),
                     payout_level: Some(5),
+                    drawn_weight: 1,
                 },
             )]),
+            weight_scale: 1,
             by_share_owner: HashMap::new(),
         };
         let app_config = AppConfig {
@@ -1799,8 +2067,10 @@ mod tests {
                     weight: 1,
                     credits: Vec::new(),
                     payout_level: Some(5),
+                    drawn_weight: 1,
                 },
             )]),
+            weight_scale: 1,
             by_share_owner: HashMap::new(),
         };
         let app_config = AppConfig {
@@ -1831,6 +2101,215 @@ mod tests {
         assert!((swing - expected_swing).abs() < 1e-12, "{swing}");
     }
 
+    /// 5,000 satoshis a block of its own on a payout address that is drawn
+    /// with 10,000: the income is the owner's, the draw's payments and swing
+    /// are those of the payout address.
+    #[test]
+    fn a_share_address_has_the_payments_of_the_payout_address_it_shares() {
+        let owner = ShareOwner::CashP2pkh([0x55; 20]);
+        let window_credits = WindowCredits {
+            anchor_height: 200,
+            newest_height: Some(100),
+            oldest_height: Some(0),
+            window_share_count: 101,
+            window_weight: 1_000_000,
+            weight_scale: 1,
+            by_payout_address: HashMap::new(),
+            by_share_owner: HashMap::from([(
+                owner,
+                MinerCredits {
+                    share_count: 2,
+                    uncle_count: 1,
+                    weak_share_count: 7,
+                    weight: 5_000,
+                    credits: Vec::new(),
+                    payout_level: Some(5),
+                    drawn_weight: 10_000,
+                },
+            )]),
+        };
+        let app_config = AppConfig {
+            network: Network::Regtest,
+            cash_network: Some(BchShareNetwork::Regtest),
+            cors_allowed: false,
+        };
+
+        let response = build_response(
+            &MinerAddress::ShareOwner(owner),
+            BlockHash::all_zeros(),
+            &window_credits,
+            10,
+            &app_config,
+            Some(PoolBlocks {
+                coinbase_value: 1_000_000,
+                blocks_per_second: ONE_BLOCK_A_DAY,
+            }),
+            Some(86_400),
+        );
+
+        assert_eq!(response.payout_fraction, 0.005);
+        let income = response.expected_income_a_month.unwrap();
+        assert!((income - 150_000.0).abs() < 1e-3, "{income}");
+        let payments = response.expected_payments_a_month.unwrap();
+        assert!((payments - 300_000.0 / 17_472.0).abs() < 1e-9, "{payments}");
+        let swing = response.monthly_swing.unwrap();
+        let expected_swing = (1.0 / 300.0 + 1.0 / 30.0 + 17_472.0 / 300_000.0_f64).sqrt();
+        assert!((swing - expected_swing).abs() < 1e-12, "{swing}");
+    }
+
+    #[test]
+    fn a_shared_slice_one_satoshi_below_the_level_is_drawn() {
+        let owner = ShareOwner::CashP2pkh([0x55; 20]);
+        let window_credits = WindowCredits {
+            anchor_height: 200,
+            newest_height: Some(100),
+            oldest_height: Some(0),
+            window_share_count: 101,
+            window_weight: 1_000_000,
+            weight_scale: 1,
+            by_payout_address: HashMap::new(),
+            by_share_owner: HashMap::from([(
+                owner,
+                MinerCredits {
+                    share_count: 2,
+                    uncle_count: 1,
+                    weak_share_count: 7,
+                    weight: 5_000,
+                    credits: Vec::new(),
+                    payout_level: Some(5),
+                    drawn_weight: 17_471,
+                },
+            )]),
+        };
+        let app_config = AppConfig {
+            network: Network::Regtest,
+            cash_network: Some(BchShareNetwork::Regtest),
+            cors_allowed: false,
+        };
+
+        let response = build_response(
+            &MinerAddress::ShareOwner(owner),
+            BlockHash::all_zeros(),
+            &window_credits,
+            10,
+            &app_config,
+            Some(PoolBlocks {
+                coinbase_value: 1_000_000,
+                blocks_per_second: ONE_BLOCK_A_DAY,
+            }),
+            Some(86_400),
+        );
+
+        let payments = response.expected_payments_a_month.unwrap();
+        assert!(
+            (payments - 30.0 * 17_471.0 / 17_472.0).abs() < 1e-9,
+            "{payments}"
+        );
+        let swing = response.monthly_swing.unwrap();
+        let expected_swing = (1.0 / 300.0 + 1.0 / 30.0 + 17_472.0 / (30.0 * 17_471.0_f64)).sqrt();
+        assert!((swing - expected_swing).abs() < 1e-12, "{swing}");
+    }
+
+    #[test]
+    fn a_shared_slice_at_the_level_is_paid_every_block() {
+        let owner = ShareOwner::CashP2pkh([0x55; 20]);
+        let window_credits = WindowCredits {
+            anchor_height: 200,
+            newest_height: Some(100),
+            oldest_height: Some(0),
+            window_share_count: 101,
+            window_weight: 1_000_000,
+            weight_scale: 1,
+            by_payout_address: HashMap::new(),
+            by_share_owner: HashMap::from([(
+                owner,
+                MinerCredits {
+                    share_count: 2,
+                    uncle_count: 1,
+                    weak_share_count: 7,
+                    weight: 5_000,
+                    credits: Vec::new(),
+                    payout_level: Some(5),
+                    drawn_weight: 17_472,
+                },
+            )]),
+        };
+        let app_config = AppConfig {
+            network: Network::Regtest,
+            cash_network: Some(BchShareNetwork::Regtest),
+            cors_allowed: false,
+        };
+
+        let response = build_response(
+            &MinerAddress::ShareOwner(owner),
+            BlockHash::all_zeros(),
+            &window_credits,
+            10,
+            &app_config,
+            Some(PoolBlocks {
+                coinbase_value: 1_000_000,
+                blocks_per_second: ONE_BLOCK_A_DAY,
+            }),
+            Some(86_400),
+        );
+
+        let payments = response.expected_payments_a_month.unwrap();
+        assert!((payments - 30.0).abs() < 1e-9, "{payments}");
+        let swing = response.monthly_swing.unwrap();
+        let expected_swing = (1.0 / 300.0 + 1.0 / 30.0_f64).sqrt();
+        assert!((swing - expected_swing).abs() < 1e-12, "{swing}");
+    }
+
+    #[test]
+    fn a_shared_slice_one_satoshi_above_the_level_is_paid_every_block() {
+        let owner = ShareOwner::CashP2pkh([0x55; 20]);
+        let window_credits = WindowCredits {
+            anchor_height: 200,
+            newest_height: Some(100),
+            oldest_height: Some(0),
+            window_share_count: 101,
+            window_weight: 1_000_000,
+            weight_scale: 1,
+            by_payout_address: HashMap::new(),
+            by_share_owner: HashMap::from([(
+                owner,
+                MinerCredits {
+                    share_count: 2,
+                    uncle_count: 1,
+                    weak_share_count: 7,
+                    weight: 5_000,
+                    credits: Vec::new(),
+                    payout_level: Some(5),
+                    drawn_weight: 17_473,
+                },
+            )]),
+        };
+        let app_config = AppConfig {
+            network: Network::Regtest,
+            cash_network: Some(BchShareNetwork::Regtest),
+            cors_allowed: false,
+        };
+
+        let response = build_response(
+            &MinerAddress::ShareOwner(owner),
+            BlockHash::all_zeros(),
+            &window_credits,
+            10,
+            &app_config,
+            Some(PoolBlocks {
+                coinbase_value: 1_000_000,
+                blocks_per_second: ONE_BLOCK_A_DAY,
+            }),
+            Some(86_400),
+        );
+
+        let payments = response.expected_payments_a_month.unwrap();
+        assert!((payments - 30.0).abs() < 1e-9, "{payments}");
+        let swing = response.monthly_swing.unwrap();
+        let expected_swing = (1.0 / 300.0 + 1.0 / 30.0_f64).sqrt();
+        assert!((swing - expected_swing).abs() < 1e-12, "{swing}");
+    }
+
     #[test]
     fn a_miner_without_a_window_span_has_income_but_no_swing() {
         let payout = PayoutAddress::from(Address::p2pkh(
@@ -1852,8 +2331,10 @@ mod tests {
                     weight: 1,
                     credits: Vec::new(),
                     payout_level: Some(5),
+                    drawn_weight: 1,
                 },
             )]),
+            weight_scale: 1,
             by_share_owner: HashMap::new(),
         };
         let app_config = AppConfig {
@@ -1890,5 +2371,540 @@ mod tests {
 
         assert!(matches!(missing, ApiError::ServiceUnavailable(_)));
         assert!(matches!(failed, ApiError::ServerError(_)));
+    }
+
+    #[tokio::test]
+    async fn payouts_lists_every_payee_in_the_window() {
+        let window = Arc::new(RwLock::new(PplnsWindow::new(Network::Signet)));
+        let (state, _temp_dir) = build_test_state(Network::Signet, None, Some(window)).await;
+        let genesis = genesis_for_tests();
+        let genesis_payout = genesis.header.miner_bitcoin_address.to_string();
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis.clone())
+            .await
+            .unwrap();
+        let share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(genesis.block_hash().to_string())
+            .miner_pubkey(PUBKEY_G)
+            .bits(CompactTarget::from_consensus(0x1b00ffff))
+            .build();
+        let share_payout = share.header.miner_bitcoin_address.to_string();
+        confirm_share(&state, &share).await;
+        update_window(&state);
+
+        let response = payouts(State(state), Query(PayoutsQuery { page: None }))
+            .await
+            .unwrap()
+            .0;
+
+        assert_eq!(response.anchor, share.block_hash().to_string());
+        assert_eq!(response.anchor_height, 1);
+        assert_eq!(response.window.share_count, 2);
+        assert_eq!(response.coinbase_value, None);
+        assert_eq!(response.total, 2);
+        assert_eq!(response.page, 1);
+        assert_eq!(response.pages, 1);
+        assert_eq!(response.page_size, PAGE_SIZE);
+        assert_eq!(response.payees.len(), 2);
+        assert_eq!(response.payees[0].address, share_payout);
+        assert_eq!(response.payees[1].address, genesis_payout);
+        assert_eq!(response.payees[0].payout_level, None);
+        assert_eq!(response.payees[0].payout_level_satoshis, None);
+        assert_eq!(response.payees[0].expected_payout_satoshis, None);
+        assert_eq!(response.payees[0].expected_income_a_month, None);
+        assert_ne!(response.payees[0].weight, "0");
+        assert_ne!(response.payees[1].weight, "0");
+        assert!(response.payees[0].payout_fraction > response.payees[1].payout_fraction);
+        assert!(
+            (response.payees[0].payout_fraction + response.payees[1].payout_fraction - 1.0).abs()
+                < 1e-12
+        );
+    }
+
+    #[tokio::test]
+    async fn payouts_reports_the_template_coinbase_and_expected_payout() {
+        let window = Arc::new(RwLock::new(PplnsWindow::new(Network::Signet)));
+        let (state, _temp_dir) = build_test_state(Network::Signet, None, Some(window)).await;
+        let genesis = genesis_for_tests();
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis.clone())
+            .await
+            .unwrap();
+        update_window(&state);
+        let (_token, template) = test_bch_job_token_and_template();
+        state.tracker_handle.insert_job(
+            Arc::clone(&template),
+            String::new(),
+            String::new(),
+            None,
+            0,
+            vec![],
+            state.tracker_handle.get_latest_job_id(),
+        );
+
+        let response = payouts(State(state), Query(PayoutsQuery { page: None }))
+            .await
+            .unwrap()
+            .0;
+
+        assert_eq!(response.coinbase_value, Some(template.coinbasevalue));
+        assert_eq!(response.total, 1);
+        assert_eq!(response.payees.len(), 1);
+        assert_eq!(response.payees[0].payout_fraction, 1.0);
+        let expected = response.payees[0].expected_payout_satoshis.unwrap();
+        assert!((expected - template.coinbasevalue as f64).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn payouts_reports_each_payees_payout_level() {
+        let genesis = bitcoin_cash_genesis();
+        let window = Arc::new(RwLock::new(
+            PplnsWindow::new(Network::Signet)
+                .for_chain(Chain::BitcoinCash)
+                .with_weak_ceiling(genesis.header.bits),
+        ));
+        let (state, _temp_dir) = build_test_state(
+            BitcoinCashNetwork::Chipnet.legacy_network(),
+            Some(BchShareNetwork::Chipnet),
+            Some(window),
+        )
+        .await;
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis.clone())
+            .await
+            .unwrap();
+        let second_payout = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x55; 20]),
+            Network::Bitcoin,
+        ));
+        let share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(genesis.block_hash().to_string())
+            .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+            .payout_address(second_payout.clone())
+            .payout_level(5)
+            .build();
+        confirm_share(&state, &share).await;
+        update_window(&state);
+
+        let response = payouts(State(state), Query(PayoutsQuery { page: None }))
+            .await
+            .unwrap()
+            .0;
+
+        assert_eq!(response.total, 2);
+        assert_eq!(response.payees.len(), 2);
+        assert_eq!(response.payees[0].payout_level, Some(5));
+        assert_eq!(
+            response.payees[0].payout_level_satoshis,
+            Some(level_amount(5))
+        );
+        assert_eq!(response.payees[1].payout_level, Some(MIN_PAYOUT_LEVEL));
+        assert_eq!(
+            response.payees[1].payout_level_satoshis,
+            Some(level_amount(MIN_PAYOUT_LEVEL))
+        );
+    }
+
+    #[tokio::test]
+    async fn payouts_lists_donation_and_fee_recipients_with_their_cut_weights() {
+        let genesis = bitcoin_cash_genesis();
+        let window = Arc::new(RwLock::new(
+            PplnsWindow::new(Network::Signet)
+                .for_chain(Chain::BitcoinCash)
+                .with_weak_ceiling(genesis.header.bits),
+        ));
+        let (state, _temp_dir) = build_test_state(
+            BitcoinCashNetwork::Chipnet.legacy_network(),
+            Some(BchShareNetwork::Chipnet),
+            Some(window),
+        )
+        .await;
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis.clone())
+            .await
+            .unwrap();
+        let share_payout = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x55; 20]),
+            Network::Bitcoin,
+        ));
+        let donation = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x66; 20]),
+            Network::Bitcoin,
+        ));
+        let fee = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x77; 20]),
+            Network::Bitcoin,
+        ));
+        let share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(genesis.block_hash().to_string())
+            .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+            .payout_address(share_payout.clone())
+            .donation(donation.clone(), 1_000)
+            .fee(fee.clone(), 500)
+            .build();
+        confirm_share(&state, &share).await;
+        update_window(&state);
+        let (_token, template) = test_bch_job_token_and_template();
+        state.tracker_handle.insert_job(
+            Arc::clone(&template),
+            String::new(),
+            String::new(),
+            None,
+            0,
+            vec![],
+            state.tracker_handle.get_latest_job_id(),
+        );
+
+        let response = payouts(State(state), Query(PayoutsQuery { page: None }))
+            .await
+            .unwrap()
+            .0;
+
+        let share_address = payout_address_string(&share_payout, Some(BchShareNetwork::Chipnet));
+        let donation_address = payout_address_string(&donation, Some(BchShareNetwork::Chipnet));
+        let fee_address = payout_address_string(&fee, Some(BchShareNetwork::Chipnet));
+        assert_eq!(response.total, 4);
+        assert_eq!(response.payees.len(), 4);
+        let share_row = response
+            .payees
+            .iter()
+            .find(|row| row.address == share_address)
+            .unwrap();
+        let donation_row = response
+            .payees
+            .iter()
+            .find(|row| row.address == donation_address)
+            .unwrap();
+        let fee_row = response
+            .payees
+            .iter()
+            .find(|row| row.address == fee_address)
+            .unwrap();
+        assert_eq!(share_row.payout_level, Some(MIN_PAYOUT_LEVEL));
+        assert_eq!(donation_row.payout_level, None);
+        assert_eq!(donation_row.payout_level_satoshis, None);
+        assert_eq!(fee_row.payout_level, None);
+        assert_eq!(fee_row.payout_level_satoshis, None);
+        assert!(donation_row.payout_fraction > 0.0);
+        assert!(fee_row.payout_fraction > 0.0);
+        assert!(share_row.payout_fraction > donation_row.payout_fraction);
+        let total_fraction: f64 = response.payees.iter().map(|row| row.payout_fraction).sum();
+        assert!((total_fraction - 1.0).abs() < 1e-12);
+        let share_expected = share_row.expected_payout_satoshis.unwrap();
+        assert!(
+            (share_expected - share_row.payout_fraction * template.coinbasevalue as f64).abs()
+                < 1e-6
+        );
+        let donation_expected = donation_row.expected_payout_satoshis.unwrap();
+        assert!(
+            (donation_expected - donation_row.payout_fraction * template.coinbasevalue as f64)
+                .abs()
+                < 1e-6
+        );
+        let fee_expected = fee_row.expected_payout_satoshis.unwrap();
+        assert!(
+            (fee_expected - fee_row.payout_fraction * template.coinbasevalue as f64).abs() < 1e-6
+        );
+    }
+
+    #[tokio::test]
+    async fn payouts_lists_a_script_named_under_two_network_classes_once() {
+        let genesis = bitcoin_cash_genesis();
+        let window = Arc::new(RwLock::new(
+            PplnsWindow::new(Network::Signet)
+                .for_chain(Chain::BitcoinCash)
+                .with_weak_ceiling(genesis.header.bits),
+        ));
+        let (state, _temp_dir) = build_test_state(
+            BitcoinCashNetwork::Chipnet.legacy_network(),
+            Some(BchShareNetwork::Chipnet),
+            Some(window),
+        )
+        .await;
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis.clone())
+            .await
+            .unwrap();
+        let genesis_payout = genesis.header.miner_bitcoin_address.clone();
+        let main_class =
+            PayoutAddress::from_script(genesis_payout.as_script(), Network::Bitcoin).unwrap();
+        assert_ne!(main_class, genesis_payout);
+        let share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(genesis.block_hash().to_string())
+            .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+            .payout_address(main_class)
+            .payout_level(5)
+            .build();
+        confirm_share(&state, &share).await;
+        update_window(&state);
+
+        let response = payouts(State(state), Query(PayoutsQuery { page: None }))
+            .await
+            .unwrap()
+            .0;
+
+        assert_eq!(response.window.share_count, 2);
+        assert_eq!(response.total, 1);
+        assert_eq!(response.payees.len(), 1);
+        assert_eq!(
+            response.payees[0].address,
+            example_donation_cashaddr(BitcoinCashNetwork::Chipnet)
+        );
+        assert_eq!(response.payees[0].weight, response.window.weight);
+        assert_eq!(response.payees[0].payout_fraction, 1.0);
+        assert_eq!(response.payees[0].payout_level, Some(5));
+    }
+
+    #[tokio::test]
+    async fn bitcoin_cash_payout_address_finds_shares_naming_another_network_class() {
+        let genesis = bitcoin_cash_genesis();
+        let window = Arc::new(RwLock::new(
+            PplnsWindow::new(Network::Signet)
+                .for_chain(Chain::BitcoinCash)
+                .with_weak_ceiling(genesis.header.bits),
+        ));
+        let (state, _temp_dir) = build_test_state(
+            BitcoinCashNetwork::Chipnet.legacy_network(),
+            Some(BchShareNetwork::Chipnet),
+            Some(window),
+        )
+        .await;
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis.clone())
+            .await
+            .unwrap();
+        let main_class = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x55; 20]),
+            Network::Bitcoin,
+        ));
+        let share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(genesis.block_hash().to_string())
+            .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+            .payout_address(main_class.clone())
+            .build();
+        confirm_share(&state, &share).await;
+        update_window(&state);
+        let chipnet_address = payout_address_string(&main_class, Some(BchShareNetwork::Chipnet));
+
+        let response = miner(State(state), query(&chipnet_address))
+            .await
+            .unwrap()
+            .0;
+
+        assert_eq!(response.address, chipnet_address);
+        assert_eq!(response.share_count, 1);
+        assert_eq!(response.shares.len(), 1);
+        assert_eq!(response.shares[0].payout_address, chipnet_address);
+        assert_ne!(response.weight, "0");
+    }
+
+    #[tokio::test]
+    async fn bitcoin_cash_share_address_of_a_donation_recipient_has_no_payout_level() {
+        let genesis = bitcoin_cash_genesis();
+        let window = Arc::new(RwLock::new(
+            PplnsWindow::new(Network::Signet)
+                .for_chain(Chain::BitcoinCash)
+                .with_weak_ceiling(genesis.header.bits),
+        ));
+        let (state, _temp_dir) = build_test_state(
+            BitcoinCashNetwork::Chipnet.legacy_network(),
+            Some(BchShareNetwork::Chipnet),
+            Some(window),
+        )
+        .await;
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis.clone())
+            .await
+            .unwrap();
+        let share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(genesis.block_hash().to_string())
+            .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+            .payout_address(PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x55; 20]),
+                Network::Bitcoin,
+            )))
+            .donation(genesis.header.miner_bitcoin_address.clone(), 1_000)
+            .build();
+        confirm_share(&state, &share).await;
+        update_window(&state);
+        let share_address =
+            BchShareAddress::new(BchShareNetwork::Chipnet, CASH_SHARE_HASH).encode();
+
+        let by_share_address = miner(State(state.clone()), query(&share_address))
+            .await
+            .unwrap()
+            .0;
+        let by_payout_address = miner(
+            State(state),
+            query(example_donation_cashaddr(BitcoinCashNetwork::Chipnet)),
+        )
+        .await
+        .unwrap()
+        .0;
+
+        assert_eq!(by_share_address.share_count, 1);
+        assert_eq!(by_share_address.payout_level, None);
+        assert_eq!(by_share_address.payout_level_satoshis, None);
+        assert_eq!(by_share_address.expected_payments_a_month, None);
+        assert_eq!(by_payout_address.payout_level, None);
+    }
+
+    #[tokio::test]
+    async fn the_window_names_the_scale_of_its_weights_with_a_donation() {
+        let genesis = bitcoin_cash_genesis();
+        let window = Arc::new(RwLock::new(
+            PplnsWindow::new(Network::Signet)
+                .for_chain(Chain::BitcoinCash)
+                .with_weak_ceiling(genesis.header.bits),
+        ));
+        let (state, _temp_dir) = build_test_state(
+            BitcoinCashNetwork::Chipnet.legacy_network(),
+            Some(BchShareNetwork::Chipnet),
+            Some(window),
+        )
+        .await;
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis.clone())
+            .await
+            .unwrap();
+        let share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(genesis.block_hash().to_string())
+            .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+            .donation(genesis.header.miner_bitcoin_address.clone(), 1)
+            .build();
+        confirm_share(&state, &share).await;
+        update_window(&state);
+
+        let of_payouts = payouts(State(state.clone()), Query(PayoutsQuery { page: None }))
+            .await
+            .unwrap()
+            .0;
+        let of_miner = miner(
+            State(state),
+            query(example_donation_cashaddr(BitcoinCashNetwork::Chipnet)),
+        )
+        .await
+        .unwrap()
+        .0;
+
+        assert_eq!(of_payouts.window.weight_scale, 100_000_000);
+        assert_eq!(of_miner.window.weight_scale, 100_000_000);
+    }
+
+    #[tokio::test]
+    async fn the_window_has_a_weight_scale_of_one_without_a_cut() {
+        let genesis = bitcoin_cash_genesis();
+        let window = Arc::new(RwLock::new(
+            PplnsWindow::new(Network::Signet)
+                .for_chain(Chain::BitcoinCash)
+                .with_weak_ceiling(genesis.header.bits),
+        ));
+        let (state, _temp_dir) = build_test_state(
+            BitcoinCashNetwork::Chipnet.legacy_network(),
+            Some(BchShareNetwork::Chipnet),
+            Some(window),
+        )
+        .await;
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis.clone())
+            .await
+            .unwrap();
+        update_window(&state);
+
+        let of_payouts = payouts(State(state.clone()), Query(PayoutsQuery { page: None }))
+            .await
+            .unwrap()
+            .0;
+        let of_miner = miner(
+            State(state),
+            query(example_donation_cashaddr(BitcoinCashNetwork::Chipnet)),
+        )
+        .await
+        .unwrap()
+        .0;
+
+        assert_eq!(of_payouts.window.weight_scale, 1);
+        assert_eq!(of_miner.window.weight_scale, 1);
+    }
+
+    #[test]
+    fn payees_of_one_weight_are_listed_by_address() {
+        let payee_of_hash = |hash: u8, weight: u128| {
+            (
+                PayoutAddress::from(Address::p2pkh(
+                    PubkeyHash::from_byte_array([hash; 20]),
+                    Network::Testnet,
+                )),
+                MinerCredits {
+                    weight,
+                    ..MinerCredits::default()
+                },
+            )
+        };
+        let window_credits = WindowCredits {
+            anchor_height: 1,
+            newest_height: Some(1),
+            oldest_height: Some(0),
+            window_share_count: 2,
+            window_weight: 25,
+            weight_scale: 1,
+            by_payout_address: HashMap::from([
+                payee_of_hash(0x33, 10),
+                payee_of_hash(0x11, 10),
+                payee_of_hash(0x22, 5),
+            ]),
+            by_share_owner: HashMap::new(),
+        };
+
+        let payees = payees_by_weight(&window_credits, None);
+
+        assert_eq!(payees.len(), 3);
+        assert_eq!((payees[0].weight, payees[1].weight), (10, 10));
+        assert!(payees[0].address < payees[1].address);
+        assert_eq!(payees[2].weight, 5);
+    }
+
+    #[tokio::test]
+    async fn payouts_clamps_a_page_past_the_end() {
+        let window = Arc::new(RwLock::new(PplnsWindow::new(Network::Signet)));
+        let (state, _temp_dir) = build_test_state(Network::Signet, None, Some(window)).await;
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis_for_tests())
+            .await
+            .unwrap();
+        update_window(&state);
+
+        let response = payouts(State(state), Query(PayoutsQuery { page: Some(9) }))
+            .await
+            .unwrap()
+            .0;
+
+        assert_eq!(response.page, 1);
+        assert_eq!(response.pages, 1);
+        assert_eq!(response.payees.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn payouts_without_a_share_chain_window_returns_not_found() {
+        let (state, _temp_dir) = build_test_state(Network::Signet, None, None).await;
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis_for_tests())
+            .await
+            .unwrap();
+
+        let result = payouts(State(state), Query(PayoutsQuery { page: None })).await;
+
+        assert!(matches!(result, Err(ApiError::NotFound(_))));
     }
 }

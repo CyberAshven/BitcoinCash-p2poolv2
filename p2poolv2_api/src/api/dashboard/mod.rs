@@ -26,9 +26,10 @@ pub(crate) mod share_series_cache;
 mod style_guard;
 
 use crate::api::auth::is_operator;
-use crate::api::endpoints::MAX_NUM_SHARES_IN_RESPONSE;
 use crate::api::endpoints::miner::miner_report;
 use crate::api::endpoints::share::build_share_output;
+use crate::api::endpoints::share_address::describe_share_address;
+use crate::api::endpoints::{MAX_NUM_SHARES_IN_RESPONSE, given};
 use crate::api::error::{ApiError, RETRY_AFTER_SECONDS};
 use crate::api::server::{AppState, WebOptions, hide_peer_addresses};
 use crate::api::store_read::run_store_read;
@@ -45,6 +46,7 @@ use p2poolv2_lib::accounting::stats::metrics::{PoolMetrics, SUBMISSION_WINDOW_SE
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::address_display::ShareInfoDisplay;
 use p2poolv2_lib::address_display::payout_address_string;
+use p2poolv2_lib::node::trusted_share::{set_current_warning, status_from_store};
 use pages::{
     BlockView, BlocksView, FoundBlockRow, MinerRow, MinerView, MinersView, Overview, PAGE_SIZE,
     Paging, PeersView, ShareRow, ShareView, SharesView, Site, WorkerRow, range_sample_count,
@@ -158,6 +160,16 @@ pub(crate) fn unix_now() -> u64 {
 
 fn html(markup: MaudHtml) -> Response {
     Html(markup.into_string()).into_response()
+}
+
+/// Send the browser to the status page of the WizardConnect session `token`.
+fn wizard_redirect(token: &str) -> Response {
+    Redirect::to(&format!("/dashboard/transaction/wizard/{token}")).into_response()
+}
+
+/// Send the browser to a connector status page path.
+fn connector_redirect(path: &str) -> Response {
+    Redirect::to(path).into_response()
 }
 
 /// Run a synchronous store read on a blocking thread, in one of the read
@@ -606,9 +618,18 @@ fn network_hashrate_or_sample(
         .or_else(|| samples.iter().rev().find_map(|sample| sample.network))
 }
 
+/// `current` when known, else the newest sample that has a value from `pick`.
+pub(crate) fn hashrate_or_sample(
+    current: Option<f64>,
+    samples: &[Sample],
+    pick: impl Fn(&Sample) -> Option<f64>,
+) -> Option<f64> {
+    current.or_else(|| samples.iter().rev().find_map(pick))
+}
+
 /// The pool's hashrate now, else the newest sample that has one.
-fn pool_hashrate_or_sample(now: Option<f64>, samples: &[Sample]) -> Option<f64> {
-    now.or_else(|| samples.iter().rev().find_map(|sample| sample.pool))
+pub(crate) fn pool_hashrate_or_sample(now: Option<f64>, samples: &[Sample]) -> Option<f64> {
+    hashrate_or_sample(now, samples, |sample| sample.pool)
 }
 
 async fn overview(
@@ -636,14 +657,21 @@ async fn overview(
     let is_operator = is_operator(state, &web, &headers);
     let extra_fees = out_of_band::extra_fees(state, is_operator).await;
     let chain = read_store(state, move |state| {
+        let trusted = status_from_store(
+            state.chain_store_handle.store_handle().store(),
+            state.chain_store_handle.is_current(),
+            now,
+        );
+        set_current_warning(trusted.warning_message);
         (
             share_page(state, None, OVERVIEW_SHARES, Some(OVERVIEW_ROWS)),
             pool_hashrate(state, now),
             found_blocks(state),
+            trusted.share_to_copy,
         )
     })
     .await;
-    let ((tip_height, _, shares), pool_hashrate, blocks) = match chain {
+    let ((tip_height, _, shares), pool_hashrate, blocks, share_to_copy) = match chain {
         Ok(chain) => chain,
         Err(error) => return reloading_error_page(state, error, auto.refresh_seconds()),
     };
@@ -768,6 +796,7 @@ async fn overview(
         miners_on,
         workers_on,
         share_series,
+        share_to_copy,
     }))
 }
 
@@ -962,8 +991,50 @@ async fn share(State(dashboard): State<Arc<DashboardState>>, Path(hash): Path<St
     }
 }
 
-async fn help(State(dashboard): State<Arc<DashboardState>>, headers: HeaderMap) -> Response {
-    html(pages::help(&site(&dashboard.app), &request_host(&headers)))
+/// The form on the help page that makes a share address.
+#[derive(Deserialize)]
+struct HelpQuery {
+    owner: Option<String>,
+    payout: Option<String>,
+    worker: Option<String>,
+}
+
+async fn help(
+    State(dashboard): State<Arc<DashboardState>>,
+    Query(query): Query<HelpQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let state = &dashboard.app;
+    let now = unix_now();
+    let share_to_copy = read_store(state, move |state| {
+        let trusted = status_from_store(
+            state.chain_store_handle.store_handle().store(),
+            state.chain_store_handle.is_current(),
+            now,
+        );
+        set_current_warning(trusted.warning_message);
+        trusted.share_to_copy
+    })
+    .await
+    .ok()
+    .flatten();
+    let share_address = state.app_config.cash_network.map(|share_network| {
+        let owner = given(query.owner.as_deref());
+        let payout = given(query.payout.as_deref());
+        let worker = given(query.worker.as_deref());
+        pages::ShareAddressForm {
+            answer: owner.map(|owner| describe_share_address(share_network, owner, payout, worker)),
+            owner: owner.unwrap_or_default().to_string(),
+            payout: payout.unwrap_or_default().to_string(),
+            worker: worker.unwrap_or_default().to_string(),
+        }
+    });
+    html(pages::help(
+        &site(state),
+        &request_host(&headers),
+        share_to_copy.as_ref(),
+        share_address.as_ref(),
+    ))
 }
 
 /// The hostname the request's `Host` header names, without its port: the

@@ -11,9 +11,10 @@
 //! reports only the last, to whoever may read the share chain. The
 //! dashboard's page for people is `crate::api::dashboard::out_of_band`.
 //!
-//! All but the last are the operator's alone: what they send goes out with the
-//! node's own mining key. A public node without a login cannot tell who its
-//! operator is, and answers them with a 403.
+//! All but the last are the operator's alone. Sending from a node signs the
+//! ticket in the miner's wallet, as on the dashboard: the node holds no miner
+//! key. A public node without a login cannot tell who its operator is, and
+//! answers them with a 403.
 //!
 //! The answer to a submission is the service's: taken, with the fee, the
 //! bar it cleared and where it went (`placed`: `held`, or `waiting` for
@@ -24,15 +25,17 @@
 //! A transaction stays on this node unless the request says how the pool
 //! hears of it, in one of these ways:
 //!
-//! - `"announce": "fast"`: this node signs a note for it with its share key
-//!   (`[out_of_band] share_key_path`).
-//! - `"announce": "private"`: another miner's node announces it with that
-//!   miner's key, asked with a request this node's share key signs. This node
-//!   does not hold it (`placed`: `with_relayer`); the status says how far it
-//!   has come, under `notes.sent_through_relayers`.
+//! - `"announce": "fast"`, with `"signature"` (base64, from the miner's
+//!   wallet) and `"expiry"` (the last height on the signed line): this node
+//!   announces it at once with that wallet-signed ticket. It needs no key on
+//!   the node.
+//! - `"announce": "private"`, with the same `"signature"` and `"expiry"`
+//!   signed for the request line: another miner's node announces it with that
+//!   miner's key. This node does not hold it (`placed`: `with_relayer`); the
+//!   status says how far it has come, under `notes.sent_through_relayers`.
 //! - `"announce": "paid"`: the same for a transaction that pays another
 //!   miner's price (`notes.relayers`) in one of its outputs. It needs no
-//!   share key.
+//!   signature.
 //! - `"note"`: a note, or a request for another miner, signed elsewhere, in
 //!   hex, as `p2poolv2_cli out-of-band sign-note` prints it.
 //! - `"envelope": true`: a commit in the newest block must name it and claim
@@ -51,10 +54,11 @@ use crate::api::server::AppState;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::out_of_band::bar::Route;
 use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
-use p2poolv2_lib::out_of_band::note::SignedClaim;
+use p2poolv2_lib::out_of_band::note::{Claim, Purpose, SignedClaim};
 use p2poolv2_lib::out_of_band::notes::{Announce, NotesHandle, NotesStatus, Submitted};
 use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::service::{OutOfBandHandle, OutOfBandStatus, Quote, Refused};
@@ -72,15 +76,31 @@ use tokio::time::Instant;
 pub(crate) const MAX_OUT_OF_BAND_REQUEST_BYTES: usize = 2 * DEFAULT_MAX_HELD_BYTES as usize + 4096;
 
 /// How this node announces a transaction.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum AnnounceAs {
-    /// With a note signed by its own share key.
+    /// With a note the miner's wallet signed for it.
     Fast,
-    /// With the note of another miner, who is asked with this node's key.
+    /// With the note of another miner, who is asked with a request the
+    /// miner's wallet signed.
     Private,
     /// With the note of another miner, whom the transactions pay.
     Paid,
+}
+
+/// How the request says the pool should hear of the transactions.
+#[derive(Debug, PartialEq)]
+enum How {
+    /// Not at all: they stay on this node.
+    Stay,
+    /// With this announcement.
+    Announce(Announce),
+    /// With a wallet-signed ticket for `purpose`, good until `expiry`.
+    Wallet {
+        purpose: Purpose,
+        signature: String,
+        expiry: u32,
+    },
 }
 
 #[derive(Deserialize)]
@@ -98,6 +118,13 @@ pub(crate) struct OutOfBandRequest {
     /// Whether they came in an envelope.
     #[serde(default)]
     envelope: bool,
+    /// The miner's wallet signature of the ticket line for `fast` or
+    /// `private`, in base64.
+    #[serde(default)]
+    signature: Option<String>,
+    /// The last height on that signed line.
+    #[serde(default)]
+    expiry: Option<u32>,
 }
 
 /// What `POST /out_of_band/quote` takes.
@@ -131,22 +158,45 @@ fn not_taken(refused: Refused) -> ApiError {
 }
 
 impl OutOfBandRequest {
-    /// How the pool hears of the transactions; `None` when they stay on
-    /// this node.
-    fn announce(&self) -> Result<Option<Announce>, ApiError> {
+    /// How the pool hears of the transactions.
+    fn how(&self) -> Result<How, ApiError> {
+        let signed = self.signature.is_some() || self.expiry.is_some();
         match (self.announce, self.note.as_deref(), self.envelope) {
-            (None, None, false) => Ok(None),
-            (Some(announce), None, false) => Ok(Some(match announce {
-                AnnounceAs::Fast => Announce::Fast,
-                AnnounceAs::Private => Announce::Private,
-                AnnounceAs::Paid => Announce::Paid,
-            })),
-            (None, Some(note), false) => SignedClaim::from_hex(note)
-                .map(|note| Some(Announce::With(note)))
+            (None, None, false) if !signed => Ok(How::Stay),
+            (Some(AnnounceAs::Fast), None, false)
+            | (Some(AnnounceAs::Private), None, false) => {
+                let purpose = if self.announce == Some(AnnounceAs::Fast) {
+                    Purpose::Note
+                } else {
+                    Purpose::Swap
+                };
+                let signature = self.signature.clone().ok_or_else(|| {
+                    ApiError::BadRequest(
+                        "fast and private need \"signature\", the wallet signature of the ticket line, and \"expiry\""
+                            .to_string(),
+                    )
+                })?;
+                let expiry = self.expiry.ok_or_else(|| {
+                    ApiError::BadRequest(
+                        "fast and private need \"signature\" and \"expiry\", the last height on the signed line"
+                            .to_string(),
+                    )
+                })?;
+                Ok(How::Wallet {
+                    purpose,
+                    signature,
+                    expiry,
+                })
+            }
+            (Some(AnnounceAs::Paid), None, false) if !signed => {
+                Ok(How::Announce(Announce::Paid))
+            }
+            (None, Some(note), false) if !signed => SignedClaim::from_hex(note)
+                .map(|note| How::Announce(Announce::With(note)))
                 .map_err(|error| ApiError::BadRequest(format!("The note is {error}"))),
-            (None, None, true) => Ok(Some(Announce::Envelope)),
+            (None, None, true) if !signed => Ok(How::Announce(Announce::Envelope)),
             _ => Err(ApiError::BadRequest(
-                "Give only one of \"announce\", \"note\" and \"envelope\"".to_string(),
+                "Give only one of \"announce\", \"note\" and \"envelope\", and \"signature\" and \"expiry\" only with fast or private".to_string(),
             )),
         }
     }
@@ -167,6 +217,9 @@ pub(crate) struct OutOfBand {
     pub(crate) service: OutOfBandHandle,
     pub(crate) notes: NotesHandle,
     pub(crate) income: Income,
+    pub(crate) wizard: crate::api::dashboard::out_of_band::wizard::Sessions,
+    pub(crate) walletconnect: crate::api::dashboard::out_of_band::walletconnect::Sessions,
+    pub(crate) cashconnect: crate::api::dashboard::out_of_band::cashconnect::Sessions,
 }
 
 impl From<OutOfBandHandles> for OutOfBand {
@@ -181,6 +234,9 @@ impl From<OutOfBandHandles> for OutOfBand {
             service,
             notes,
             income: Income::default(),
+            wizard: Default::default(),
+            walletconnect: Default::default(),
+            cashconnect: Default::default(),
         }
     }
 }
@@ -246,15 +302,39 @@ async fn submit(
 ) -> Result<Json<Submitted>, ApiError> {
     let OutOfBand { service, notes, .. } = service_of(&state)?;
     let raw = raw(&request.transactions)?;
-    let submitted = match request.announce()? {
-        Some(announce) => notes.submit(raw, announce).await,
-        None => service
+    let submitted = match request.how()? {
+        How::Announce(announce) => notes.submit(raw, announce).await,
+        How::Stay => service
             .submit(raw, Route::Local)
             .await
             .map(|accepted| Submitted {
                 accepted,
                 not_announced: None,
             }),
+        How::Wallet {
+            purpose,
+            signature,
+            expiry,
+        } => {
+            let network = state
+                .app_config
+                .cash_network
+                .map(BitcoinCashNetwork::from_share_network)
+                .ok_or_else(|| {
+                    ApiError::BadRequest("This node has no Bitcoin Cash network set.".to_string())
+                })?;
+            let payload = Payload::from_raw(&raw).map_err(|error| not_taken(error.into()))?;
+            let quote = service.quote(payload.clone()).await.map_err(not_taken)?;
+            let claim = Claim {
+                id: payload.id(),
+                fee: quote.fee,
+                size: u32::try_from(quote.size).unwrap_or(u32::MAX),
+                expiry,
+            };
+            let note = SignedClaim::wallet(claim, purpose, &signature, network, notes.genesis())
+                .map_err(|error| ApiError::BadRequest(format!("The signature is {error}")))?;
+            notes.submit(raw, Announce::With(note)).await
+        }
     };
     submitted.map(Json).map_err(not_taken)
 }
@@ -301,14 +381,12 @@ mod tests {
     use p2poolv2_lib::store::mined_payload::MinedPayload;
     use p2poolv2_lib::test_utils::setup_test_chain_store_handle;
 
-    /// `chipnet_note_compressed_key` of
-    /// `docs/porting/vectors/out_of_band.json`.
+    /// `chipnet_note` of `docs/porting/vectors/out_of_band.json`.
     const NOTE: &str = concat!(
-        "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2",
-        "37101d000000000040dd0e0038130500",
-        "035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483",
-        "9e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afd",
-        "c1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76",
+        "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237",
+        "101d000000000040dd0e0038130500201f88b22db2ec1fffd794db3592b00994a84929",
+        "12ae5fcae4f5a508fefc9ed39c21aa35ed800248830af8e469923a10899f6741f22a13",
+        "ed5393e12f6efbd55d4ed6b6a5667f48a2f0d24f49651542dc0719bb01c9",
     );
 
     fn request(json: &str) -> Result<OutOfBandRequest, serde_json::Error> {
@@ -317,47 +395,71 @@ mod tests {
 
     /// How a request with these fields beside its transactions announces
     /// them.
-    fn announce(fields: &str) -> Result<Option<Announce>, String> {
+    fn announce(fields: &str) -> Result<How, String> {
         request(&format!(r#"{{"transactions": ["00"]{fields}}}"#))
             .map_err(|error| error.to_string())?
-            .announce()
+            .how()
             .map_err(|error| error.to_string())
     }
 
     #[test]
     fn a_transaction_stays_here_unless_the_request_announces_it() {
-        assert_eq!(announce(""), Ok(None));
-        assert_eq!(announce(r#", "envelope": false"#), Ok(None));
-        for (way, expected) in [
-            ("fast", Announce::Fast),
-            ("private", Announce::Private),
-            ("paid", Announce::Paid),
-        ] {
+        assert_eq!(announce(""), Ok(How::Stay));
+        assert_eq!(announce(r#", "envelope": false"#), Ok(How::Stay));
+        assert_eq!(
+            announce(r#", "announce": "paid""#),
+            Ok(How::Announce(Announce::Paid))
+        );
+        let signature = r#", "signature": "sig", "expiry": 990"#;
+        for (way, purpose) in [("fast", Purpose::Note), ("private", Purpose::Swap)] {
+            let fields = format!(r#", "announce": "{way}"{signature}"#);
+            assert_eq!(
+                announce(&fields),
+                Ok(How::Wallet {
+                    purpose,
+                    signature: "sig".to_string(),
+                    expiry: 990,
+                })
+            );
+        }
+        // Fast and private need the miner's signature; no key on the node
+        // signs instead.
+        for way in ["fast", "private"] {
             let fields = format!(r#", "announce": "{way}""#);
-            assert_eq!(announce(&fields), Ok(Some(expected)));
+            let error = announce(&fields).unwrap_err();
+            assert!(error.contains("signature"), "{error}");
+            let fields = format!(r#", "announce": "{way}", "signature": "sig""#);
+            let error = announce(&fields).unwrap_err();
+            assert!(error.contains("expiry"), "{error}");
         }
         assert_eq!(
             announce(&format!(r#", "note": "{NOTE}""#)),
-            Ok(Some(Announce::With(SignedClaim::from_hex(NOTE).unwrap())))
+            Ok(How::Announce(Announce::With(
+                SignedClaim::from_hex(NOTE).unwrap()
+            )))
         );
         assert_eq!(
             announce(r#", "envelope": true"#),
-            Ok(Some(Announce::Envelope))
+            Ok(How::Announce(Announce::Envelope))
         );
     }
 
     #[test]
     fn a_request_announces_in_one_way_at_most() {
         let note = format!(r#", "note": "{NOTE}""#);
-        let fast = r#", "announce": "fast""#;
+        let fast = r#", "announce": "fast", "signature": "sig", "expiry": 990"#;
         let envelope = r#", "envelope": true"#;
         for fields in [
             format!("{note}{fast}"),
             format!("{note}{envelope}"),
             format!("{fast}{envelope}"),
             format!("{note}{fast}{envelope}"),
+            r#", "announce": "paid", "signature": "sig", "expiry": 990"#.to_string(),
         ] {
-            assert!(announce(&fields).unwrap_err().contains("only one of"));
+            assert!(
+                announce(&fields).unwrap_err().contains("only one of"),
+                "{fields}"
+            );
         }
     }
 
@@ -442,7 +544,7 @@ mod tests {
         .unwrap();
         assert_eq!(status["held"], 0);
         assert_eq!(status["notes"]["live"], 0);
-        assert!(status["notes"].get("own_key").is_none());
+        assert!(status["notes"].get("relayer_key").is_none());
         assert_eq!(status["pool"]["fees"], 0);
     }
 }

@@ -20,11 +20,14 @@ use super::chart::{ChartBlock, Series, line_chart, line_chart_with};
 use super::history::Sample;
 use crate::api::endpoints::miner::{MinerResponse, MinerShare};
 use crate::api::endpoints::share::ShareLookupOutput;
+use crate::api::endpoints::share_address::ShareAddressResponse;
 use bitcoin::{Amount, BlockHash, CompactTarget, Denomination, Target};
 use maud::{DOCTYPE, Html, html};
 use out_of_band::ExtraFees;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
+use p2poolv2_lib::node::trusted_share::{self, DeepSplitStage, DeepSplitStatus, ShareToCopy};
+use p2poolv2_lib::node::unknown_pool_blocks::{UnknownPoolBlockStage, UnknownPoolBlockStatus};
 use p2poolv2_lib::node::upgrade_watch::{UpgradeStage, UpgradeStatus};
 use p2poolv2_lib::shares::weak::WEAK_RATIO_UNIT;
 use p2poolv2_lib::store::found_block::EffortSnapshot;
@@ -399,6 +402,8 @@ pub(crate) struct Overview {
     /// Shares fetched for the sharechain tab: time, height, difficulty,
     /// uncle timestamps and weak count, oldest first.
     pub(crate) share_series: Vec<ShareSeriesItem>,
+    /// Confirmed share at least 8,640 shares below tip to copy for a new node.
+    pub(crate) share_to_copy: Option<ShareToCopy>,
 }
 
 /// The found blocks page.
@@ -1207,6 +1212,15 @@ pub(crate) fn layout(
                     @if let Some(banner) = upgrade_banner(&p2poolv2_lib::node::upgrade_watch::current()) {
                         (banner)
                     }
+                    @if let Some(banner) = unknown_pool_blocks_banner(&p2poolv2_lib::node::unknown_pool_blocks::current()) {
+                        (banner)
+                    }
+                    @if let Some(banner) = trusted_share_banner(
+                        trusted_share::current_warning().as_deref(),
+                        trusted_share::current_deep_split().as_ref(),
+                    ) {
+                        (banner)
+                    }
                     @if !trail.is_empty() {
                         nav aria-label="breadcrumb" {
                             ul {
@@ -1248,6 +1262,95 @@ pub(crate) fn upgrade_banner(status: &UpgradeStatus) -> Option<Html> {
             (message)
             " "
             a href="/share_version" { "Details" }
+        }
+    })
+}
+
+/// The unknown pool blocks notice at the top of every page when two or more
+/// pool blocks within 14 days lack a share on this node
+/// (`p2poolv2_lib::node::unknown_pool_blocks`); `None` for `none` and `listed`.
+pub(crate) fn unknown_pool_blocks_banner(status: &UnknownPoolBlockStatus) -> Option<Html> {
+    let message = status.message.as_deref()?;
+    let urgent = status.stage >= UnknownPoolBlockStage::UnseenShareChain;
+    let heading = if urgent {
+        "Unknown pool blocks detected. "
+    } else {
+        "Other pool rules detected. "
+    };
+    Some(html! {
+        div.upgrade-banner.urgent[urgent].notice[!urgent] role=(if urgent { "alert" } else { "status" }) {
+            strong { (heading) }
+            (message)
+            " "
+            a href="/unknown_pool_blocks" { "Details" }
+        }
+    })
+}
+
+/// The trusted share banner at the top of every page.
+///
+/// A deep share-chain split (paused while behind, or refused on a running
+/// node) takes precedence and renders as an urgent alert with height, work,
+/// work since the split, and time of both tips. Otherwise, a stale trusted
+/// share while behind renders as a quiet notice.
+pub(crate) fn trusted_share_banner(
+    warning: Option<&str>,
+    deep_split: Option<&DeepSplitStatus>,
+) -> Option<Html> {
+    if let Some(split) = deep_split {
+        let heading = match split.stage {
+            DeepSplitStage::Stopped => "Share-chain split: mining paused. ",
+            DeepSplitStage::Refused => "Deep share-chain fork refused. ",
+        };
+        let action = match split.stage {
+            DeepSplitStage::Stopped => {
+                "Mining work is paused until you set trusted_share = \"HEIGHT:HASH\" under \
+                 [network] using a share from a node run by somebody you trust, then restart."
+            }
+            DeepSplitStage::Refused => {
+                "This node kept its own chain. If you know the other branch is right, set \
+                 trusted_share = \"HEIGHT:HASH\" under [network] using a share from a node run \
+                 by somebody you trust, then restart."
+            }
+        };
+        return Some(html! {
+            div.upgrade-banner.urgent role="alert" {
+                strong { (heading) }
+                "Split at height " (fmt_count(u64::from(split.split_height))) " ("
+                code { (split.split_hash) } "). "
+                (action)
+                @for (index, branch) in split.branches.iter().enumerate() {
+                    br;
+                    strong {
+                        (if branch.on_this_node {
+                            "This node: "
+                        } else if index == 1 && split.branches[0].on_this_node {
+                            "Competing branch: "
+                        } else if index == 0 {
+                            "Branch 1: "
+                        } else {
+                            "Branch 2: "
+                        })
+                    }
+                    "height " (fmt_count(u64::from(branch.height)))
+                    ", work " (branch.work)
+                    " (" (branch.work_since_split) " since split), "
+                    (branch.time.map(fmt_utc).unwrap_or_else(|| "unknown time".to_string()))
+                    ", "
+                    code { (branch.hash) }
+                }
+                " "
+                a href="/trusted_share" { "Details" }
+            }
+        });
+    }
+    let message = warning?;
+    Some(html! {
+        div.upgrade-banner.notice role="status" {
+            strong { "Trusted share is older than 14 days. " }
+            (message)
+            " "
+            a href="/trusted_share" { "Details" }
         }
     })
 }
@@ -1558,6 +1661,24 @@ pub(crate) fn overview(view: &Overview) -> Html {
             }
         }
         @if let Some(extra_fees) = &view.extra_fees { (out_of_band::overview_panel(extra_fees)) }
+        @if let Some(share) = &view.share_to_copy {
+            div.panel {
+                h2 {
+                    "Trusted share"
+                    span.panel-note {
+                        "height " (share.height) ", " (share.depth_below_tip) " shares below tip"
+                    }
+                }
+                p {
+                    "For a new node, add "
+                    code { (share.config_line) }
+                    " under "
+                    code { "[network]" }
+                    ". Take this from a node run by somebody you trust, not from the node you sync from."
+                }
+                div.panel-more { a href="/trusted_share" { "Trusted share JSON" } }
+            }
+        }
         div.panel {
             h2 {
                 "Shares"
@@ -2155,7 +2276,81 @@ fn network_name(badge: &str) -> &str {
     badge_network(badge).map_or("<network>", |_| badge)
 }
 
-pub(crate) fn help(site: &Site, host: &str) -> Html {
+/// The form on `/dashboard/help` that makes a share address and a miner's
+/// login, as it was sent.
+#[derive(Default)]
+pub(crate) struct ShareAddressForm {
+    pub(crate) owner: String,
+    pub(crate) payout: String,
+    pub(crate) worker: String,
+    /// The answer, or what to change. `None` while no owner is given.
+    pub(crate) answer: Option<Result<ShareAddressResponse, String>>,
+}
+
+/// `form` with its answer below it. `payout_example` is the CashAddr prefix
+/// of this node's network.
+fn share_address_form(form: &ShareAddressForm, payout_example: &str) -> Html {
+    html! {
+        p {
+            "Or let this node make it, with the settings for your miner. The form sends the "
+            "addresses to this node."
+        }
+        form.transaction-form method="get" action="/dashboard/help" {
+            label for="help-owner" { "Address that will own your shares" }
+            input #help-owner type="text" name="owner" required autocomplete="off"
+                autocapitalize="off" spellcheck="false"
+                placeholder={ (payout_example) "qq..." } value=(form.owner);
+            label for="help-payout" { "Payout address (optional)" }
+            input #help-payout type="text" name="payout" autocomplete="off"
+                autocapitalize="off" spellcheck="false"
+                placeholder={ (payout_example) "qz..." } value=(form.payout);
+            label for="help-worker" { "Worker name (optional)" }
+            input #help-worker type="text" name="worker" autocomplete="off"
+                autocapitalize="off" spellcheck="false"
+                placeholder="bitaxe" value=(form.worker);
+            button.btn-primary type="submit" { "Show share chain address" }
+        }
+        @match &form.answer {
+            Some(Ok(answer)) => {
+                ul {
+                    li { "Share chain address: " code { (answer.share_address) } }
+                    li { "The same key in your wallet: " code { (answer.wallet_address) } }
+                    @if let Some(login) = &answer.login {
+                        li { "User: " code { (login.user) } }
+                        li {
+                            "Password: " code { (login.password) }
+                            @if let Some(short_password) = login.short_password {
+                                br;
+                                "Short form, for firmware that cuts a password: "
+                                code { (short_password) }
+                            }
+                        }
+                        li {
+                            "If miner config has no password field: "
+                            code { (login.user_identity) }
+                        }
+                    }
+                }
+                @for note in &answer.notes {
+                    p.form-note { (note) }
+                }
+            }
+            Some(Err(reason)) => {
+                div.banner-warn role="alert" { (reason) }
+            }
+            None => {}
+        }
+    }
+}
+
+/// The help page. `share_address` is the form that makes a share address,
+/// which only a Bitcoin Cash node has.
+pub(crate) fn help(
+    site: &Site,
+    host: &str,
+    share_to_copy: Option<&ShareToCopy>,
+    share_address: Option<&ShareAddressForm>,
+) -> Html {
     // The host the operator browsed the dashboard with: a miner on the
     // same network reaches this node at it. Absent (HTTP/1.0, or a client
     // that sent no Host header) falls back to the placeholder.
@@ -2217,6 +2412,9 @@ pub(crate) fn help(site: &Site, host: &str) -> Html {
                     a href="https://github.com/CyberAshven/BitcoinCash-p2poolv2" {
                         "https://github.com/CyberAshven/BitcoinCash-p2poolv2"
                     }
+                }
+                @if let Some(form) = share_address {
+                    (share_address_form(form, &payout_example))
                 }
             }
             div.help-section {
@@ -2284,11 +2482,35 @@ pub(crate) fn help(site: &Site, host: &str) -> Html {
                 }
             }
             div.help-section {
+                h3 { "Trusted share for a new node" }
+                @if let Some(share) = share_to_copy {
+                    p {
+                        "Copy this confirmed share ("
+                        (share.depth_below_tip)
+                        " shares below this node's tip) into "
+                        code { "[network]" }
+                        " before syncing a new node:"
+                    }
+                    p { code { (share.config_line) } }
+                } @else {
+                    p {
+                        "This node shows a confirmed share to copy once its confirmed chain has \
+                         at least 8,641 shares (one share with 8,640 confirmed shares on top of it)."
+                    }
+                }
+                p {
+                    "Take this from a node run by somebody you trust, not from the node you sync from. "
+                    a href="/trusted_share" { "JSON endpoint" }
+                }
+            }
+            div.help-section {
                 h3 { "API endpoints" }
                 p { "The same data as JSON, for explorers and your own frontend:" }
                 ul {
                     li { code { "/chain_info" } ", " code { "/shares" } ", " code { "/share?hash=" } ", " code { "/share_headers" } }
                     li { code { "/miner?address=" } ": a miner's shares and its part of the next payout" }
+                    li { code { "/share_utxos?address=" } ": the share outputs that carry an address's payout rights" }
+                    li { code { "/share_address?owner=" } ": the share chain address of a wallet's address" }
                     li { code { "/pplns_shares" } ", " code { "/candidates" } ", " code { "/dag" } ", " code { "/transaction" } }
                     li { code { "/hashrate" } ", " code { "/found_blocks" } ", " code { "/miners" } ", " code { "/network" }
                         ", " code { "/peers" } }
@@ -2517,6 +2739,7 @@ mod tests {
             miners_on: false,
             workers_on: false,
             share_series: Vec::new(),
+            share_to_copy: None,
         }
     }
 
@@ -2940,7 +3163,7 @@ mod tests {
 
     #[test]
     fn the_help_page_explains_signing_in_and_out() {
-        let page = help(&site(), "pool.example.org").into_string();
+        let page = help(&site(), "pool.example.org", None, None).into_string();
         assert!(!page.contains("<script"));
         assert!(page.contains("/signin"));
         assert!(page.contains("wrong password"));
@@ -3131,14 +3354,14 @@ mod tests {
 
     #[test]
     fn the_help_page_explains_the_share_address() {
-        let page = help(&site(), "").into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains("p2p=&lt;share chain address&gt;"));
         assert!(page.contains("renders these pages in Rust"));
     }
 
     #[test]
     fn the_help_page_points_a_miner_at_the_real_ports() {
-        let page = help(&site(), "pool.example.org").into_string();
+        let page = help(&site(), "pool.example.org", None, None).into_string();
         assert!(
             !page.contains("stratum+tcp://"),
             "the node takes no Stratum V1"
@@ -3157,7 +3380,7 @@ mod tests {
 
     #[test]
     fn the_help_page_writes_the_generic_share_address_command() {
-        let page = help(&site(), "").into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains(
             "Command: <code>p2poolv2_cli bch-share-address --network &lt;network&gt; &lt;P2PKH address&gt;</code>"
         ));
@@ -3171,7 +3394,7 @@ mod tests {
     /// command must not take one.
     #[test]
     fn the_share_address_command_never_takes_the_payout_address() {
-        let page = help(&site(), "").into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(
             !page.contains("bch-share-address --network &lt;network&gt; &lt;payout address&gt;")
         );
@@ -3179,7 +3402,7 @@ mod tests {
 
     #[test]
     fn the_password_bullet_lists_the_options_after_the_p2p_identity() {
-        let page = help(&site(), "").into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains(
             "Options: <code>min-payout=&lt;sats&gt;</code> and <code>fee-tolerance=&lt;%&gt;</code> after a comma in the password."
         ));
@@ -3188,7 +3411,7 @@ mod tests {
 
     #[test]
     fn the_no_password_bullet_joins_the_user_identity_and_the_p2p_identity() {
-        let page = help(&site(), "").into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains(
             "If miner config has no password field: <code>&lt;payout address&gt;.&lt;worker&gt;,p2p=&lt;share chain address&gt;</code>"
         ));
@@ -3197,7 +3420,7 @@ mod tests {
 
     #[test]
     fn the_pubkey_bullet_pins_the_configured_key() {
-        let page = help(&site(), "").into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains(
             "SV2 Authority Pubkey: <code>9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8</code>"
         ));
@@ -3210,7 +3433,7 @@ mod tests {
     fn the_pubkey_bullet_says_not_configured_without_noise_keys() {
         let mut site = site();
         site.sv2_pubkey = None;
-        let page = help(&site, "").into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains("SV2 Authority Pubkey: <code>Not configured</code>"));
     }
 
@@ -3218,7 +3441,7 @@ mod tests {
     fn the_pickaxe_command_carries_a_placeholder_without_noise_keys() {
         let mut site = site();
         site.sv2_pubkey = None;
-        let page = help(&site, "").into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains("--upstream-key &lt;SV2 authority pubkey&gt; \\"));
         // The status word never lands inside the runnable command.
         assert!(!page.contains("--upstream-key Not configured"));
@@ -3226,7 +3449,7 @@ mod tests {
 
     #[test]
     fn the_pickaxe_upstream_user_carries_the_share_address() {
-        let page = help(&site(), "").into_string();
+        let page = help(&site(), "", None, None).into_string();
         // Pickaxe sends --upstream-user as both SV1 username and password,
         // so p2p= must ride in it after a comma.
         assert!(page.contains(
@@ -3238,13 +3461,13 @@ mod tests {
 
     #[test]
     fn the_help_page_does_not_mention_donation() {
-        let page = help(&site(), "").into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(!page.contains("donation"));
     }
 
     #[test]
     fn the_pickaxe_launch_block_runs_the_release_binary_name() {
-        let page = help(&site(), "").into_string();
+        let page = help(&site(), "", None, None).into_string();
         // Releases ship the binary as `pickaxe`. A source build is
         // `pickaxe_miner` with the same flags, so the page names both and
         // the copy-paste command starts with the release name.
@@ -3255,7 +3478,7 @@ mod tests {
 
     #[test]
     fn the_pickaxe_launch_block_has_no_bullet() {
-        let page = help(&site(), "").into_string();
+        let page = help(&site(), "", None, None).into_string();
         // The command sits in a bare code element, not a list item.
         assert!(page.contains("<p>Launch Pickaxe:</p><code>"));
         assert!(!page.contains("Launch Pickaxe:</p><ul><li><code>"));
@@ -3263,14 +3486,14 @@ mod tests {
 
     #[test]
     fn the_password_line_ends_after_the_share_address() {
-        let page = help(&site(), "").into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains("Password: <code>p2p=&lt;share chain address&gt;</code>, e.g."));
         assert!(!page.contains("which names who owns your shares"));
     }
 
     #[test]
     fn the_chipnet_badge_uses_the_testnet_prefixes() {
-        let page = help(&site(), "").into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains("<code>p2p=tp2pool:qq...</code>"));
         assert!(page.contains("<code>bchtest:qz....bitaxe</code>"));
     }
@@ -3279,7 +3502,7 @@ mod tests {
     fn the_mainnet_badge_uses_the_mainnet_prefixes() {
         let mut site = site();
         site.badge = "mainnet".to_string();
-        let page = help(&site, "").into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains("<code>p2p=p2pool:qq...</code>"));
         assert!(page.contains("<code>bitcoincash:qz....bitaxe</code>"));
         assert!(page.contains("--network mainnet bitcoincash:qq...</code>"));
@@ -3289,7 +3512,7 @@ mod tests {
     fn the_regtest_badge_uses_the_regtest_prefixes() {
         let mut site = site();
         site.badge = "regtest".to_string();
-        let page = help(&site, "").into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains("<code>p2p=rp2pool:qq...</code>"));
         assert!(page.contains("<code>bchreg:qz....bitaxe</code>"));
         assert!(page.contains("--network regtest bchreg:qq...</code>"));
@@ -3299,7 +3522,7 @@ mod tests {
     fn the_scalenet_badge_uses_the_scalenet_prefixes() {
         let mut site = site();
         site.badge = "scalenet".to_string();
-        let page = help(&site, "").into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains("<code>p2p=sp2pool:qq...</code>"));
         assert!(page.contains("<code>bchtest:qz....bitaxe</code>"));
         assert!(page.contains("--network scalenet bchtest:qq...</code>"));
@@ -3309,7 +3532,7 @@ mod tests {
     fn an_unknown_badge_renders_bare_prefixes_and_the_network_placeholder() {
         let mut site = site();
         site.badge = "bitcoin".to_string();
-        let page = help(&site, "").into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains(", e.g. <code>p2p=qq...</code>"));
         assert!(page.contains("Example: <code>p2p=qq...,min-payout=10000</code>"));
         assert!(page.contains("Example: <code>qz....bitaxe,p2p=qq...</code>"));
@@ -3327,7 +3550,7 @@ mod tests {
     fn the_help_page_keeps_its_placeholders_without_a_host_or_an_sv2_port() {
         let mut site = site();
         site.sv2_port = None;
-        let page = help(&site, "").into_string();
+        let page = help(&site, "", None, None).into_string();
         assert!(page.contains("&lt;this node&gt;:&lt;sv2 port&gt;"));
     }
 
@@ -3335,7 +3558,7 @@ mod tests {
     /// V2 and, for a Stratum V1 device, the translator.
     #[test]
     fn the_help_page_offers_stratum_v2_and_the_translator_only() {
-        let page = help(&site(), "pool.example").into_string();
+        let page = help(&site(), "pool.example", None, None).into_string();
         assert!(!page.contains("stratum+tcp://"));
         assert!(!page.contains("this node's SV1 port"));
         assert!(page.contains("Host: <code>pool.example:3336</code>"));
@@ -3344,7 +3567,7 @@ mod tests {
 
     #[test]
     fn the_help_page_brackets_an_ipv6_host() {
-        let page = help(&site(), "[::1]").into_string();
+        let page = help(&site(), "[::1]", None, None).into_string();
         assert!(page.contains("Host: <code>[::1]:3336</code>"));
     }
 
@@ -3392,8 +3615,198 @@ mod tests {
     }
 
     #[test]
+    fn no_unknown_pool_blocks_banner_when_none_or_listed() {
+        assert!(unknown_pool_blocks_banner(&UnknownPoolBlockStatus::default()).is_none());
+        let listed = UnknownPoolBlockStatus {
+            stage: UnknownPoolBlockStage::Listed,
+            message: None,
+            ..UnknownPoolBlockStatus::default()
+        };
+        assert!(unknown_pool_blocks_banner(&listed).is_none());
+    }
+
+    #[test]
+    fn other_chain_line_alarm_renders_notice_banner() {
+        let status = UnknownPoolBlockStatus {
+            stage: UnknownPoolBlockStage::OtherChainLine,
+            message: Some(
+                "2 pool blocks in the last 14 days carry another chain line (a0w7dk) and have no \
+                 share on this node. Others are mining with other rules; check your node version."
+                    .to_string(),
+            ),
+            ..UnknownPoolBlockStatus::default()
+        };
+        let banner = unknown_pool_blocks_banner(&status).unwrap().into_string();
+        assert!(banner.contains("upgrade-banner notice"));
+        assert!(banner.contains(r#"role="status""#));
+        assert!(banner.contains("Other pool rules detected."));
+        assert!(banner.contains("a0w7dk"));
+        assert!(banner.contains(r#"href="/unknown_pool_blocks""#));
+    }
+
+    #[test]
+    fn unseen_share_chain_alarm_renders_urgent_banner() {
+        let status = UnknownPoolBlockStatus {
+            stage: UnknownPoolBlockStage::UnseenShareChain,
+            message: Some(
+                "2 pool blocks in the last 14 days have no share on this node (2 on this chain \
+                 line). Somebody may be mining a share chain this node does not see."
+                    .to_string(),
+            ),
+            ..UnknownPoolBlockStatus::default()
+        };
+        let banner = unknown_pool_blocks_banner(&status).unwrap().into_string();
+        assert!(banner.contains("upgrade-banner urgent"));
+        assert!(banner.contains(r#"role="alert""#));
+        assert!(banner.contains("Unknown pool blocks detected."));
+        assert!(banner.contains("share chain this node does not see"));
+        assert!(banner.contains(r#"href="/unknown_pool_blocks""#));
+    }
+
+    #[test]
+    fn trusted_share_banner_renders_notice_only_when_warning_present() {
+        assert!(trusted_share_banner(None, None).is_none());
+        let banner = trusted_share_banner(
+            Some("This node is behind and its newest trusted share (height 100) is 20 days old."),
+            None,
+        )
+        .unwrap()
+        .into_string();
+        assert!(banner.contains("upgrade-banner notice"));
+        assert!(banner.contains(r#"role="status""#));
+        assert!(banner.contains("Trusted share is older than 14 days."));
+        assert!(banner.contains("height 100"));
+        assert!(banner.contains(r#"href="/trusted_share""#));
+    }
+
+    #[test]
+    fn trusted_share_banner_renders_urgent_deep_split_variants() {
+        let stopped = DeepSplitStatus {
+            stage: DeepSplitStage::Stopped,
+            split_height: 100,
+            split_hash: "aa".repeat(32),
+            branches: [
+                p2poolv2_lib::node::trusted_share::SplitBranchTip {
+                    hash: "bb".repeat(32),
+                    height: 200,
+                    work: "1000".to_string(),
+                    work_since_split: "600".to_string(),
+                    time: Some(1_798_284_596),
+                    on_this_node: true,
+                },
+                p2poolv2_lib::node::trusted_share::SplitBranchTip {
+                    hash: "cc".repeat(32),
+                    height: 195,
+                    work: "900".to_string(),
+                    work_since_split: "500".to_string(),
+                    time: Some(1_798_284_500),
+                    on_this_node: false,
+                },
+            ],
+            message: "Deep split paused mining.".to_string(),
+        };
+        let stopped_html = trusted_share_banner(Some("stale"), Some(&stopped))
+            .unwrap()
+            .into_string();
+        assert!(stopped_html.contains("upgrade-banner urgent"));
+        assert!(stopped_html.contains(r#"role="alert""#));
+        assert!(stopped_html.contains("Share-chain split: mining paused."));
+        assert!(stopped_html.contains("This node:"));
+        assert!(stopped_html.contains("Competing branch:"));
+        assert!(stopped_html.contains("200"));
+        assert!(stopped_html.contains("1,000") || stopped_html.contains("1000"));
+        assert!(stopped_html.contains("600"));
+        assert!(stopped_html.contains("195"));
+        assert!(stopped_html.contains("900"));
+        assert!(stopped_html.contains("500"));
+        assert!(stopped_html.contains("trusted_share"));
+        assert!(stopped_html.contains(r#"href="/trusted_share""#));
+
+        let refused = DeepSplitStatus {
+            stage: DeepSplitStage::Refused,
+            ..stopped
+        };
+        let refused_html = trusted_share_banner(None, Some(&refused))
+            .unwrap()
+            .into_string();
+        assert!(refused_html.contains("upgrade-banner urgent"));
+        assert!(refused_html.contains(r#"role="alert""#));
+        assert!(refused_html.contains("Deep share-chain fork refused."));
+        assert!(refused_html.contains("trusted_share"));
+        assert!(refused_html.contains(r#"href="/trusted_share""#));
+
+        let uncommitted = DeepSplitStatus {
+            stage: DeepSplitStage::Stopped,
+            split_height: 100,
+            split_hash: "aa".repeat(32),
+            branches: [
+                p2poolv2_lib::node::trusted_share::SplitBranchTip {
+                    hash: "bb".repeat(32),
+                    height: 201,
+                    work: "1100".to_string(),
+                    work_since_split: "700".to_string(),
+                    time: Some(1_798_284_600),
+                    on_this_node: false,
+                },
+                p2poolv2_lib::node::trusted_share::SplitBranchTip {
+                    hash: "cc".repeat(32),
+                    height: 200,
+                    work: "1000".to_string(),
+                    work_since_split: "600".to_string(),
+                    time: Some(1_798_284_500),
+                    on_this_node: false,
+                },
+            ],
+            message: "Deep split paused mining.".to_string(),
+        };
+        let uncommitted_html = trusted_share_banner(None, Some(&uncommitted))
+            .unwrap()
+            .into_string();
+        assert!(uncommitted_html.contains("Branch 1:"));
+        assert!(uncommitted_html.contains("Branch 2:"));
+        assert!(!uncommitted_html.contains("This node:"));
+    }
+
+    #[test]
+    fn overview_and_help_render_trusted_share_to_copy_and_trust_warning() {
+        let share = ShareToCopy {
+            height: 73_044,
+            hash: "5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff".to_string(),
+            time: Some(1_798_284_596),
+            depth_below_tip: 8_640,
+            value: "73044:5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff"
+                .to_string(),
+            config_line:
+                "trusted_share = \"73044:5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff\""
+                    .to_string(),
+        };
+        let mut view = empty_overview();
+        view.share_to_copy = Some(share.clone());
+        let overview_html = overview(&view).into_string();
+        assert!(overview_html.contains("Trusted share"));
+        assert!(
+            overview_html
+                .contains("73044:5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff")
+        );
+        assert!(overview_html.contains("somebody you trust"));
+        assert!(overview_html.contains(r#"href="/trusted_share""#));
+
+        let help_html = help(&site(), "pool.example.org", Some(&share), None).into_string();
+        assert!(help_html.contains("Trusted share for a new node"));
+        assert!(
+            help_html
+                .contains("73044:5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff")
+        );
+        assert!(help_html.contains("somebody you trust"));
+
+        let help_empty = help(&site(), "pool.example.org", None, None).into_string();
+        assert!(help_empty.contains("8,641 shares"));
+        assert!(help_empty.contains("somebody you trust"));
+    }
+
+    #[test]
     fn the_help_page_carries_the_alpha_warning() {
-        let page = help(&site(), "").into_string();
+        let page = help(&site(), "", None, None).into_string();
         assert!(page.contains(r#"class="banner-warn""#));
         assert!(page.contains("mine at your own risk"));
         // The banner opens the panel, before the first section.
@@ -3890,6 +4303,7 @@ mod tests {
                     oldest_height: Some(0),
                     share_count: 30,
                     weight: "300".to_string(),
+                    weight_scale: 1,
                 },
                 share_count: 2,
                 uncle_count: 1,
@@ -3938,6 +4352,7 @@ mod tests {
                     oldest_height: Some(0),
                     share_count: 30,
                     weight: "300".to_string(),
+                    weight_scale: 1,
                 },
                 share_count: 0,
                 uncle_count: 0,
@@ -4027,6 +4442,7 @@ mod tests {
                     oldest_height: Some(0),
                     share_count: 30,
                     weight: "300".to_string(),
+                    weight_scale: 1,
                 },
                 share_count: 4,
                 uncle_count: 1,

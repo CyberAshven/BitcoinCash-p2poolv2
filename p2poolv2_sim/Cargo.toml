@@ -47,3 +47,6 @@ path = "src/main.rs"
 name = "pplns_compare"
 path = "src/pplns_compare.rs"
 required-features = ["pplns-compare"]
+
+[lints]
+workspace = true

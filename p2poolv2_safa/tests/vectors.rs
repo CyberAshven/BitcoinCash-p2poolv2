@@ -656,8 +656,49 @@ coinbase_height_case!(coinbase_height_17, "0111", Some(17));
 coinbase_height_case!(coinbase_height_128, "028000", Some(128));
 coinbase_height_case!(coinbase_height_nonminimal, "021100", None::<i64>);
 coinbase_height_case!(coinbase_height_negative, "0181", None::<i64>);
+coinbase_height_case!(coinbase_height_zero, "0100", None::<i64>);
+coinbase_height_case!(coinbase_height_negative_zero, "0180", None::<i64>);
 coinbase_height_case!(coinbase_height_opcode, "51", None::<i64>);
 coinbase_height_case!(coinbase_height_empty, "00", None::<i64>);
+#[test]
+fn coinbase_scriptsig_length_100_passes_101_fails() {
+    let caller = FunctionCaller::new("chipnet");
+    let make = |len: usize| {
+        // make_coinbase appends 8 bytes after the height push.
+        let mut push = vec![0x01, 0x11];
+        push.resize(len - 8, 0x42);
+        make_coinbase(
+            1,
+            &safa::commitment_output(&[0; 32], 0, 0),
+            &[(312_500_000, p2pkh(0x12))],
+            Some(&push),
+        )
+        .head
+    };
+    let head_100 = make(100);
+    assert_eq!(
+        stack_number(&ok(caller.call(2, std::slice::from_ref(&head_100)))[0]),
+        number(17)
+    );
+    assert_eq!(safa::coinbase_height(&head_100).unwrap(), 17);
+    let head_101 = make(101);
+    fails(caller.call(2, std::slice::from_ref(&head_101)));
+    assert!(safa::coinbase_height(&head_101).is_err());
+}
+#[test]
+fn coinbase_tail_requires_at_least_four_bytes() {
+    let caller = FunctionCaller::new("chipnet");
+    let head = make_coinbase(
+        1,
+        &safa::commitment_output(&[0; 32], 0, 0),
+        &[(312_500_000, p2pkh(0x12))],
+        Some(&hex::decode("0111").unwrap()),
+    )
+    .head;
+    let output0 = safa::commitment_output(&[0; 32], 0, 0);
+    ok(caller.call(12, &[head.clone(), output0.clone(), vec![0; 4], vec![]]));
+    fails(caller.call(12, &[head, output0, vec![0; 3], vec![]]));
+}
 #[test]
 fn malformed_coinbase_shapes() {
     check_coinbase_shapes();

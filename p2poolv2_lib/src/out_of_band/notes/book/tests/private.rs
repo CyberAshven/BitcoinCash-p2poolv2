@@ -195,7 +195,7 @@ fn a_payload_goes_to_one_other_miner() {
     };
     assert_eq!((request.claim, request.purpose), (expected, Purpose::Swap));
     assert_eq!(request.key_hash(), hash_of(9));
-    assert!(request.is_signed(settings().genesis));
+    assert!(request.is_signed(settings().network, settings().genesis));
     let submitted = answer.try_recv().unwrap().unwrap();
     assert_eq!(submitted.accepted.placed, Placed::WithRelayer);
     assert_eq!(
@@ -677,7 +677,12 @@ fn a_request_needs_a_key_with_something_left() {
 fn a_request_signed_elsewhere_is_sent_as_it_is() {
     let sign = |claim: Claim, signer: u8| {
         claim
-            .sign(Purpose::Swap, &key(signer), settings().genesis)
+            .sign(
+                Purpose::Swap,
+                &key(signer),
+                settings().network,
+                settings().genesis,
+            )
             .unwrap()
     };
     let payload = payload(1);
@@ -916,7 +921,7 @@ fn the_status_lists_the_miners_that_announce_for_others() {
 }
 
 #[test]
-fn the_status_does_not_list_this_nodes_own_key() {
+fn the_status_does_not_list_this_nodes_relayer_key() {
     let (mut pool, _) = sender(&[9]);
     assert_eq!(pool.book.status(pool.now).relayers, Vec::new());
 }
@@ -937,4 +942,32 @@ fn the_status_lists_a_miner_that_declined_again_after_an_hour() {
     assert_eq!(pool.book.status(pool.now).relayers, Vec::new());
     pool.now += MOMENT;
     assert_eq!(pool.book.status(pool.now).relayers.len(), 1);
+}
+
+/// A wallet-signed request sends a payload to another miner with no key on
+/// this node, just like the share-key request.
+#[test]
+fn a_wallet_signed_request_goes_to_another_miner() {
+    let (mut pool, relayers) = sender(&[1, 2]);
+    let payload = payload(1);
+    let expected = Claim {
+        id: payload.id(),
+        fee: FEE,
+        size: payload.size() as u32,
+        expiry: NEXT - 1 + REQUEST_BLOCKS,
+    };
+    let request = wallet_ticket(expected, Purpose::Swap, 7);
+    let (actions, mut answer) = pool.submit(&payload, Announce::With(request.clone()));
+    assert_eq!(actions, vec![Action::Quote(payload.clone())]);
+    let actions = pool.quoted(&payload, Ok(quote(&payload, FEE)));
+    let [Action::Send(relayer, OutOfBandMessage::Swap(sent))] = &actions[..] else {
+        panic!("{actions:?}");
+    };
+    assert_eq!(*relayer, relayers[0]);
+    assert_eq!(sent.purpose, Purpose::Swap);
+    assert_eq!(sent.key_hash(), hash_of(7));
+    assert!(sent.is_signed(settings().network, settings().genesis));
+    assert_eq!(sent.claim, expected);
+    let submitted = answer.try_recv().unwrap().unwrap();
+    assert_eq!(submitted.accepted.placed, Placed::WithRelayer);
 }

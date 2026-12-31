@@ -4,45 +4,46 @@
 
 //! Reusable, socket-free claimer fixtures and exact RPC transcripts.
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use bitcoindrpc::BitcoindRpcError;
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
 use super::Claimer;
-use super::chain::ChainRpc;
+use super::chain::{ChainRpc, ChainScanCache};
 use super::config::{Config, RpcConfig, VaultPoint};
 use super::files::{Journal, PendingClaim};
 use super::wins::{Win, build_win_claim, parse_win};
-use crate::{Covenant, Economics, Vault, covenant_from_redeem_script, hash256};
+use crate::{Covenant, Economics, Emission, Vault, covenant_from_redeem_script, hash256};
 
 pub(super) const CATEGORY: &str =
-    "1e642d4ed9a0a44b3153a3f1fda841906eb1c9a2ce9daa2f85641ddd3e8700fe";
+    "6945227c0ca9329cf173fb2424af37d0ac884f03262e071fa1e5791ce540a783";
 pub(super) const CATEGORY_WIRE: &str =
-    "fe00873edd1d64852faa9dcea2c9b16e9041a8fdf1a353314ba4a0d94e2d641e";
-pub(super) const GENESIS: &str = "8c5ecd6d4ce039490c233c9399cc1e591720218fd9712dc8c00edc172a06c471";
+    "83a740e51c79e5a11f072e26034f88acd037af2424fb73f19c32a90c7c224569";
+pub(super) const GENESIS: &str = "134a4d7f189d841f1104a9ff6838400e301c20638d7251eb75ca3bff98c9b7b9";
 pub(super) const CLAIM_TXID: &str =
-    "e30dc911a420cae10ba767c4eaf22ee720f56400d8099cfcd943050631d6a47f";
-pub(super) const NEXT_STATE: &str = "030000001f090500fd3f021dd2872d1a";
+    "a85e6e7ab92b834ec3a48ab377714410b134da94a21cdc6fdd1c43ca4d31e5a8";
+pub(super) const NEXT_STATE: &str = "000000004b130600a5fa001d";
+/// The first tip from which the live win's claim is final: its coinbase has
+/// height 398,155, and lock height 339,021 is final in block 398,161.
+pub(super) const TIP: u32 = 398_160;
 
-/// The covenant the chipnet tSAFA vaults were created with on 2026-10-29,
-/// read back from its recorded redeem script. The live wins were mined for
-/// its `lock_hash`, so the fixtures replay them against it.
+/// The covenant of the chipnet tSAFA vaults created on 2026-12-31, read back
+/// from its recorded redeem script. The live win was mined for its
+/// `lock_hash`, so the fixtures replay it against this covenant.
 pub(super) fn deployed_covenant() -> Covenant {
     let record: Value = serde_json::from_str(include_str!(
-        "../../test_data/tsafa-chipnet-deployed-2026-10-29.json"
+        "../../test_data/tsafa-chipnet-deployed-2026-12-31.json"
     ))
     .unwrap();
     covenant_from_redeem_script(
         "chipnet",
         4,
-        Economics::Market {
-            virtual_sats: 84_000_000_000,
-        },
+        Economics::Halving(Emission::BITCOIN_ON_FOUR_THREADS),
         hex::decode(record["params"]["redeem_script"].as_str().unwrap()).unwrap(),
     )
 }
@@ -56,19 +57,19 @@ pub(super) struct ExpectedCall {
 }
 
 pub(super) struct FakeRpc {
-    calls: RefCell<VecDeque<ExpectedCall>>,
+    calls: Mutex<VecDeque<ExpectedCall>>,
 }
 
 impl FakeRpc {
     pub fn new(calls: Vec<ExpectedCall>) -> Self {
         Self {
-            calls: RefCell::new(calls.into()),
+            calls: Mutex::new(calls.into()),
         }
     }
 
     pub fn assert_finished(&self) {
         assert!(
-            self.calls.borrow().is_empty(),
+            self.calls.lock().unwrap().is_empty(),
             "unconsumed RPC expectations"
         );
     }
@@ -78,7 +79,8 @@ impl ChainRpc for FakeRpc {
     async fn call(&self, method: &str, parameters: Vec<Value>) -> Result<Value, BitcoindRpcError> {
         let expected = self
             .calls
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .pop_front()
             .expect("unexpected RPC call");
         assert_eq!(method, expected.method);
@@ -104,15 +106,18 @@ pub(super) fn runtime_fixture(client: FakeRpc, dry_run: bool) -> RuntimeFixture 
     let directory = tempdir().unwrap();
     let origin = VaultPoint {
         txid: GENESIS.into(),
-        vout: 3,
+        vout: 0,
     };
     let config = Config {
         deployment: directory.path().join("deployment.json"),
         vault: origin.clone(),
         token_file: directory.path().join("tokens.json"),
         wins_log: directory.path().join("wins.jsonl"),
-        payout_scripts: vec!["76a914c40a24bf5b3cfe561cf36afea1b59fe61383e80688ac".into()],
-        split_scripts: vec!["76a914b25a2f0a68073fad864f684bf26e350b4526354b88ac".into()],
+        payout_scripts: vec!["76a9146cd7cc80aa9be16ec5e11c4d5e87a2aae8c5603a88ac".into()],
+        split_scripts: vec![
+            "76a914480a613c3e4791e526f068aae413f6393f82fde288ac".into(),
+            "76a914f3534dc3d8ddb774576045cb2e8d2568abb15ad788ac".into(),
+        ],
         p2pool_config: None,
         rpc: Some(RpcConfig {
             url: "http://127.0.0.1:1".into(),
@@ -131,10 +136,10 @@ pub(super) fn runtime_fixture(client: FakeRpc, dry_run: bool) -> RuntimeFixture 
         category: hex::decode(CATEGORY).unwrap(),
         value: 2_000_000,
         token_amount: 525_000_000_000_000,
-        commitment: hex::decode("0300000011090500ffff001dba7d451a").unwrap(),
+        commitment: hex::decode("000000002e130600ffff001d").unwrap(),
     };
     let win = parse_win(
-        include_bytes!("../../test_data/tsafa-live-win.jsonl"),
+        include_bytes!("../../test_data/tsafa-live-win-2026-12-31.jsonl"),
         CATEGORY_WIRE,
     )
     .unwrap()
@@ -159,7 +164,7 @@ pub(super) fn runtime_fixture(client: FakeRpc, dry_run: bool) -> RuntimeFixture 
     };
     let mut journal = Journal::load(&config.journal, &origin).unwrap();
     journal.commitment = Some(hex::encode(&vault.commitment));
-    journal.thread = Some(3);
+    journal.thread = Some(0);
     journal.wins.push(win.clone());
     journal.delays.insert(win.id(), 0);
     fs::write(
@@ -183,6 +188,7 @@ pub(super) fn runtime_fixture(client: FakeRpc, dry_run: bool) -> RuntimeFixture 
             category_wire: CATEGORY_WIRE.into(),
             client,
             journal,
+            scan_cache: ChainScanCache::default(),
             dry_run,
         },
         vault,

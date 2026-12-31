@@ -13,7 +13,9 @@ use crate::accounting::payout::simple_pplns::SimplePplnsShare;
 use crate::shares::bch_headers::KnownBchHeader;
 use crate::shares::share_block::{ShareBlock, ShareHeader};
 use crate::store::Store;
-use crate::store::found_block::{EffortSnapshot, FoundBlock, FoundBlockStatus, LatestFoundBlocks};
+use crate::store::found_block::{
+    EffortSnapshot, FoundBlock, FoundBlockStatus, FoundBlockSummary, LatestFoundBlocks,
+};
 use crate::store::hashrate_samples::HashrateSample;
 use crate::store::mined_payload::{MinedPayload, PoolIncome};
 use crate::store::payout_tree::StoredPayoutTree;
@@ -190,6 +192,34 @@ impl StoreHandle {
         self.store.get_latest_found_blocks(limit, scan_limit)
     }
 
+    /// Get the accepted found block with `bitcoin_blockhash`, if any.
+    pub fn get_accepted_found_block_by_blockhash(
+        &self,
+        bitcoin_blockhash: &BlockHash,
+    ) -> Result<Option<FoundBlock>, StoreError> {
+        self.store
+            .get_accepted_found_block_by_blockhash(bitcoin_blockhash)
+    }
+
+    /// Get the found-block summary data, newest first, with optional
+    /// window aggregates.
+    pub fn get_found_block_summary(
+        &self,
+        window_seconds: Option<u64>,
+        now: u64,
+    ) -> Result<FoundBlockSummary, StoreError> {
+        self.store.get_found_block_summary(window_seconds, now)
+    }
+
+    /// Get the input share hashes whose bitcoin blocks were accepted.
+    pub fn get_accepted_found_block_share_hashes(
+        &self,
+        share_hashes: &[BlockHash],
+    ) -> Result<Vec<BlockHash>, StoreError> {
+        self.store
+            .get_accepted_found_block_share_hashes(share_hashes)
+    }
+
     /// Get claimed block candidates still awaiting BCHN verification.
     pub fn get_candidate_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError> {
         self.store.get_candidate_found_blocks()
@@ -211,6 +241,17 @@ impl StoreHandle {
             .get_latest_accepted_and_orphaned_found_blocks(limit)
     }
 
+    /// Whether a block at `bitcoin_height` is known to this store as a
+    /// candidate, accepted, or orphaned pool block.
+    pub fn has_found_block(
+        &self,
+        bitcoin_height: u64,
+        bitcoin_blockhash: &BlockHash,
+    ) -> Result<bool, StoreError> {
+        self.store
+            .has_found_block(bitcoin_height, bitcoin_blockhash)
+    }
+
     /// The known Bitcoin Cash header with hash `block_hash`, if any.
     pub fn get_bch_header(
         &self,
@@ -222,6 +263,11 @@ impl StoreHandle {
     /// The hash at `height` on the node's BCHN best chain, as last indexed.
     pub fn get_bch_best_hash(&self, height: u32) -> Result<Option<BlockHash>, StoreError> {
         self.store.get_bch_best_hash(height)
+    }
+
+    /// Height of the tip of the BCH best-chain index, if any.
+    pub fn get_bch_best_tip(&self) -> Result<Option<u32>, StoreError> {
+        self.store.get_bch_best_tip()
     }
 
     /// Point heights of the BCH best-chain index at new blocks and set its tip.
@@ -708,12 +754,17 @@ mockall::mock! {
         pub fn get_total_work(&self) -> Result<Work, StoreError>;
         pub fn get_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_latest_found_blocks(&self, limit: usize, scan_limit: usize) -> Result<LatestFoundBlocks, StoreError>;
+        pub fn get_accepted_found_block_by_blockhash(&self, bitcoin_blockhash: &BlockHash) -> Result<Option<FoundBlock>, StoreError>;
+        pub fn get_found_block_summary(&self, window_seconds: Option<u64>, now: u64) -> Result<FoundBlockSummary, StoreError>;
+        pub fn get_accepted_found_block_share_hashes(&self, share_hashes: &[BlockHash]) -> Result<Vec<BlockHash>, StoreError>;
         pub fn get_candidate_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_orphaned_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_latest_accepted_and_orphaned_found_blocks(&self, limit: usize) -> Result<Vec<(FoundBlock, FoundBlockStatus)>, StoreError>;
+        pub fn has_found_block(&self, bitcoin_height: u64, bitcoin_blockhash: &BlockHash) -> Result<bool, StoreError>;
         pub fn get_bch_header(&self, block_hash: &BlockHash) -> Result<Option<KnownBchHeader>, StoreError>;
         pub async fn add_bch_headers(&self, headers: Vec<KnownBchHeader>) -> Result<(), StoreError>;
         pub fn get_bch_best_hash(&self, height: u32) -> Result<Option<BlockHash>, StoreError>;
+        pub fn get_bch_best_tip(&self) -> Result<Option<u32>, StoreError>;
         pub async fn set_bch_best_chain(&self, updates: Vec<(u32, BlockHash)>, tip_height: u32) -> Result<(), StoreError>;
         pub fn get_payout_trees(&self) -> Result<Vec<StoredPayoutTree>, StoreError>;
         pub fn get_payout_tree(&self, coinbase_txid: &Txid) -> Result<Option<StoredPayoutTree>, StoreError>;

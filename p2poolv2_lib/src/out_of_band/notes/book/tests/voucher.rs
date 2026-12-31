@@ -23,7 +23,13 @@ impl Pool {
         signer: u8,
         expiry: u32,
     ) -> (Vec<Action>, Answer) {
-        let signed = voucher(signer, self.book.settings.network, &payload.id(), expiry);
+        let signed = voucher(
+            signer,
+            self.book.settings.network,
+            self.book.settings.genesis,
+            &payload.id(),
+            expiry,
+        );
         self.submit(payload, Announce::Visitor(Some(signed)))
     }
 
@@ -127,7 +133,7 @@ fn a_key_without_work_vouches_for_nothing() {
 fn a_signature_for_another_payload_vouches_for_nothing() {
     let (mut pool, _) = relayer(100, 0);
     let network = settings().network;
-    let signed = voucher(1, network, &payload(2).id(), EXPIRY);
+    let signed = voucher(1, network, settings().genesis, &payload(2).id(), EXPIRY);
     let (actions, mut answer) = pool.submit(&payload(1), Announce::Visitor(Some(signed)));
     assert_eq!(actions, Vec::new());
     let reason = unpaid(&mut answer);
@@ -358,7 +364,7 @@ fn what_another_miner_announces_for_this_node_it_announces_for_no_visitor() {
     let (_, _private) = pool.submit(&payload, Announce::Private);
     let (actions, mut answer) = pool.vouched(&payload, 1);
     assert_eq!(actions, Vec::new());
-    let full = "this node announces as much for others as its mining key may";
+    let full = "this node announces as much for others as its relayer key may";
     assert_eq!(
         told_visitor(&mut answer),
         Some(Err(Refused::NotRelayed(full.to_string())))

@@ -1,5 +1,5 @@
 {
-  "description": "The tSAFA deployment made on chipnet on 2026-10-29 (README, Chipnet tSAFA deployment). Its four vaults are locked to this redeem script, compiled from safa.cash as it was then: its ASERT band counts every block as ten minutes, so it does not follow chipnet's one-minute blocks after block 332,450. params is what cargo safa params printed for the deployment at the time. The live wins in tsafa-live-win.jsonl and tsafa-live-win-second.jsonl were mined for this lock_hash, so the tests that replay them read the covenant from here.",
+  "description": "The tSAFA deployment made on chipnet on 2026-10-29 (README, Chipnet tSAFA deployment). Its four vaults are locked to this redeem script, compiled from safa.cash as it was then: its ASERT band counts every block as ten minutes, so it does not follow chipnet's one-minute blocks after block 332,450. params is what cargo safa params printed for the deployment at the time. The win in tsafa-live-win.jsonl was mined for this lock_hash. Retired: the deployment of 2026-12-31 took its place.",
   "deployment": {
     "network": "chipnet",
     "threads": 4,

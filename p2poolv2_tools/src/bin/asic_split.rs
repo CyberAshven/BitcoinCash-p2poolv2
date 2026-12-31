@@ -40,15 +40,19 @@ struct Arguments {
     /// spends. Without it nobody can spend what the miners are paid.
     #[arg(long, value_parser = parse_key_hash)]
     payout_key_hash: Option<[u8; 20]>,
-    /// Hashes a second the ASIC makes.
+    /// Hashes a second the ASIC makes with turns of this length, as the
+    /// progress lines show it; that is less than on one job.
     #[arg(long, default_value_t = 4.0e12)]
     hashrate: f64,
     /// The difficulty of what the ASIC sends. Set it below that of a weak
     /// share, or weak shares are missed.
     #[arg(long, default_value_t = 32.0)]
     device_difficulty: f64,
-    /// Milliseconds the ASIC mines for one miner at a time.
-    #[arg(long, default_value_t = 500)]
+    /// Milliseconds the ASIC mines for one miner at a time. An ASIC that
+    /// needs a second to start on a new job finds nothing in shorter turns.
+    /// In longer ones it loses less, but a small miner's work comes in larger
+    /// clumps.
+    #[arg(long, default_value_t = 3000)]
     turn_millis: u64,
     /// Write the miners, the turns and what was found here, as JSON lines.
     #[arg(long)]

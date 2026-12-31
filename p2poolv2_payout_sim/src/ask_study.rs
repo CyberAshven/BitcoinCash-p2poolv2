@@ -481,7 +481,7 @@ fn budget_row(all_carry: &Report, half_refuse: &Report, most_refuse: &Report) ->
 
 /// What the home miners pay in includer cuts and what their own shares
 /// receive as carriers, each as a part of their fair income.
-fn home_cuts(report: &Report) -> (f64, f64) {
+pub(crate) fn home_cuts(report: &Report) -> (f64, f64) {
     let (fair, paid, received) = report
         .classes
         .iter()
@@ -496,7 +496,7 @@ fn home_cuts(report: &Report) -> (f64, f64) {
     (paid / fair, received / fair)
 }
 
-fn three_decimals_percent(fraction: f64) -> String {
+pub(crate) fn three_decimals_percent(fraction: f64) -> String {
     format!("{:.3}%", fraction * 100.0)
 }
 

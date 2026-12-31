@@ -21,6 +21,7 @@ pub mod ask_paths;
 pub mod ask_study;
 pub mod asks;
 pub mod constants;
+pub mod credit_target;
 pub mod difficulty;
 pub mod levels;
 pub mod miners;

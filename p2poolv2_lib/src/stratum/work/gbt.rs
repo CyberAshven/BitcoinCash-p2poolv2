@@ -21,6 +21,81 @@ use tracing::{debug, error, info, instrument, warn};
 /// this is six failed fetches in a row.
 pub(crate) const LOST_CONTACT_AFTER: Duration = Duration::from_secs(60);
 
+/// First wait before asking the node for a block template again after a
+/// failed fetch. Doubles on each consecutive failure (`500 ms`, `1 s`, `2 s`,
+/// `4 s`) within [`FAST_RETRY_WINDOW`], then falls back to the regular poll
+/// interval so a busy or unreachable node is not flooded.
+const FAST_RETRY_INITIAL_DELAY: Duration = Duration::from_millis(500);
+
+/// How long after the first failed fetch in a burst `start_gbt` schedules
+/// faster retries before returning to the regular poll interval.
+const FAST_RETRY_WINDOW: Duration = Duration::from_secs(10);
+
+/// Timing bounds for retrying a failed block template fetch faster than the
+/// regular poll interval.
+#[derive(Debug, Clone, Copy)]
+struct FastRetryPolicy {
+    initial_delay: Duration,
+    window: Duration,
+}
+
+impl FastRetryPolicy {
+    const DEFAULT: Self = Self {
+        initial_delay: FAST_RETRY_INITIAL_DELAY,
+        window: FAST_RETRY_WINDOW,
+    };
+}
+
+/// Tracks a burst of failed template fetches so `start_gbt` asks again
+/// quickly when a node briefly refuses `getblocktemplate` (for example while
+/// its connected chain catches up with a newly received block) without
+/// flooding a node that stays busy or down.
+#[derive(Debug)]
+struct TemplateRetry {
+    policy: FastRetryPolicy,
+    burst_start: Option<Instant>,
+    next_delay: Duration,
+}
+
+impl TemplateRetry {
+    fn new(policy: FastRetryPolicy) -> Self {
+        Self {
+            policy,
+            burst_start: None,
+            next_delay: policy.initial_delay,
+        }
+    }
+
+    /// Record a successful template fetch and reset the backoff state.
+    /// Returns whether this ended an active fast-retry burst.
+    fn received(&mut self) -> bool {
+        self.next_delay = self.policy.initial_delay;
+        self.burst_start.take().is_some()
+    }
+
+    /// Record a failed fetch at `now` and return the shorter wait to use
+    /// before the next attempt, or `None` to stay on `poll_interval`.
+    fn failed(&mut self, now: Instant, poll_interval: Duration) -> Option<Duration> {
+        let start = *self.burst_start.get_or_insert(now);
+        let delay = self.next_delay;
+        if delay >= poll_interval
+            || now.duration_since(start).saturating_add(delay) > self.policy.window
+        {
+            return None;
+        }
+        self.next_delay = delay.saturating_mul(2);
+        Some(delay)
+    }
+
+    /// What is left at `now` of the regular poll interval, counted from the
+    /// start of the burst, so that a burst does not put the poll off.
+    fn rest_of_poll(&self, now: Instant, poll_interval: Duration) -> Duration {
+        self.burst_start.map_or(poll_interval, |start| {
+            poll_interval.saturating_sub(now.duration_since(start))
+        })
+    }
+}
+
 /// When the node last gave a template, and whether mining work is withdrawn
 /// for want of one.
 #[derive(Debug)]
@@ -54,6 +129,72 @@ impl TemplateContact {
         }
         self.withdrawn = true;
         true
+    }
+}
+
+/// Whether the node's templates have reached the block that woke the template
+/// task. A node announces a block on its P2P port before it has connected it
+/// (Knuth), and until then answers `getblocktemplate` with a template on the
+/// old parent.
+#[derive(Debug, Default)]
+struct AnnouncedBlock {
+    /// Parent and bits of the latest template. New bits on the same parent
+    /// are news too: a test network's minimum-difficulty rule brings them.
+    latest: Option<(String, String)>,
+    waiting: bool,
+    /// The old template was sent once since the announcement.
+    repeated: bool,
+}
+
+/// What came of one question for a template.
+#[derive(Debug, PartialEq, Eq)]
+enum Fetched {
+    /// A current template was sent.
+    Current,
+    /// The template is behind the announced block.
+    Behind,
+    /// The node gave no usable template.
+    Nothing,
+}
+
+/// What to do with a template, by [`AnnouncedBlock::received`].
+#[derive(Debug, PartialEq, Eq)]
+enum Arrival {
+    /// Send it; the next one is due at the regular poll.
+    Current,
+    /// Send it, and ask again soon: it is still on the old parent.
+    Behind,
+    /// Ask again soon and send nothing: the miners have this work.
+    StillBehind,
+}
+
+impl AnnouncedBlock {
+    /// A block was announced, or something else asked for a new template.
+    fn announced(&mut self) {
+        self.waiting = true;
+        self.repeated = false;
+    }
+
+    /// Stop waiting: the fast retries are used up and the poll goes on. A
+    /// wake-up without a new block, such as a second announcement of the
+    /// same one, ends here.
+    fn give_up(&mut self) {
+        self.waiting = false;
+    }
+
+    fn received(&mut self, template: &BlockTemplate) -> Arrival {
+        let on = (template.previousblockhash.clone(), template.bits.clone());
+        if self.latest.as_ref() != Some(&on) {
+            self.latest = Some(on);
+            self.waiting = false;
+        }
+        if !self.waiting {
+            Arrival::Current
+        } else if std::mem::replace(&mut self.repeated, true) {
+            Arrival::StillBehind
+        } else {
+            Arrival::Behind
+        }
     }
 }
 
@@ -473,9 +614,8 @@ async fn fetch_template(
 
 /// Fetch a block template for `chain` and forward it to the notifier.
 ///
-/// Returns `Ok(true)` when a template was sent, `Ok(false)` when no usable
-/// template arrived (withdrawing work if the outage passes
-/// `LOST_CONTACT_AFTER`), or `Err` on a fatal rule refusal.
+/// Withdraws work if no usable template arrived for `LOST_CONTACT_AFTER`.
+/// Returns `Err` on a fatal rule refusal.
 async fn fetch_and_send_template(
     bitcoind: &BitcoindRpcClient,
     network: bitcoin::Network,
@@ -483,22 +623,28 @@ async fn fetch_and_send_template(
     light_log: Option<&mut LightTemplateLog>,
     result_tx: &NotifySender,
     contact: &mut TemplateContact,
-) -> Result<bool, WorkError> {
+    announced: &mut AnnouncedBlock,
+) -> Result<Fetched, WorkError> {
     match fetch_template(bitcoind, network, chain, light_log).await? {
         TemplateOutcome::Ready(template) => {
             note_template(contact);
-            if result_tx
-                .send(NotifyCmd::SendToAll { template })
-                .await
-                .is_err()
+            let arrival = announced.received(&template);
+            if arrival != Arrival::StillBehind
+                && result_tx
+                    .send(NotifyCmd::SendToAll { template })
+                    .await
+                    .is_err()
             {
                 error!("Failed to send block template to channel");
             }
-            Ok(true)
+            Ok(match arrival {
+                Arrival::Current => Fetched::Current,
+                Arrival::Behind | Arrival::StillBehind => Fetched::Behind,
+            })
         }
         TemplateOutcome::Unavailable => {
             withdraw_if_lost(contact, result_tx).await;
-            Ok(false)
+            Ok(Fetched::Nothing)
         }
     }
 }
@@ -526,6 +672,13 @@ async fn get_block_template(
 ///
 /// Listen to zmqpubhashblock from the node.
 /// Otherwise, poll for new block templates every poll_interval seconds.
+/// When a fetch fails transiently, retry with doubling waits starting at
+/// [`FAST_RETRY_INITIAL_DELAY`] within [`FAST_RETRY_WINDOW`] before returning
+/// to `poll_interval`, so a node catching up on a new block delivers a
+/// template promptly without flooding a node that stays busy or down. A
+/// template that is still on the old parent after a block was announced is
+/// asked for again the same way, in a burst of its own: every announcement
+/// starts that one anew, but none restarts the burst of an outage.
 /// With `light_templates` (`template_source = "rpc_light"`, Bitcoin Cash)
 /// each fetch asks for a light template first, falling back to full templates
 /// when a node offers no usable light one.
@@ -540,7 +693,31 @@ pub async fn start_gbt(
     network: bitcoin::Network,
     chain: Chain,
     light_templates: bool,
+    zmq_trigger_rx: tokio::sync::mpsc::Receiver<()>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    start_gbt_with_retry(
+        bitcoin_config,
+        result_tx,
+        poll_interval,
+        network,
+        chain,
+        light_templates,
+        zmq_trigger_rx,
+        FastRetryPolicy::DEFAULT,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)] // mirrors start_gbt with an explicit retry policy for tests
+async fn start_gbt_with_retry(
+    bitcoin_config: BitcoinRpcConfig,
+    result_tx: NotifySender,
+    poll_interval: u64,
+    network: bitcoin::Network,
+    chain: Chain,
+    light_templates: bool,
     mut zmq_trigger_rx: tokio::sync::mpsc::Receiver<()>,
+    retry_policy: FastRetryPolicy,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Create the RPC client once and reuse it for all requests
     let bitcoind = match BitcoindRpcClient::new(
@@ -562,47 +739,63 @@ pub async fn start_gbt(
         debug!("Bitcoin network difficulty: {}", difficulty);
     }
 
+    let poll_duration = Duration::from_secs(poll_interval);
     // first tick will happen instantly
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(poll_interval));
+    let mut interval = tokio::time::interval(poll_duration);
     // avoid spamming if it is taking longer than [poll_internal]
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut light_log = light_templates.then(LightTemplateLog::default);
     let mut contact = TemplateContact::new(Instant::now());
+    let mut outage = TemplateRetry::new(retry_policy);
+    let mut behind = TemplateRetry::new(retry_policy);
+    let mut announced = AnnouncedBlock::default();
 
     loop {
-        tokio::select! {
-            _ = interval.tick() => {
-                fetch_and_send_template(
-                    &bitcoind,
-                    network,
-                    chain,
-                    light_log.as_mut(),
-                    &result_tx,
-                    &mut contact,
-                )
-                .await?;
-            }
+        let woken = tokio::select! {
+            _ = interval.tick() => false,
             result = zmq_trigger_rx.recv() => {
-                match result {
-                    Some(_) => {
-                        debug!("Received ZMQ block notification");
-                        if fetch_and_send_template(
-                            &bitcoind,
-                            network,
-                            chain,
-                            light_log.as_mut(),
-                            &result_tx,
-                            &mut contact,
-                        )
-                        .await?
-                        {
-                            interval.reset();
-                        }
-                    }
-                    None => {
-                        debug!("ZMQ channel closed, stopping GBT task");
-                        return Ok(());
-                    }
+                if result.is_none() {
+                    debug!("ZMQ channel closed, stopping GBT task");
+                    return Ok(());
+                }
+                debug!("Received ZMQ block notification");
+                announced.announced();
+                behind = TemplateRetry::new(retry_policy);
+                true
+            }
+        };
+        let fetched = fetch_and_send_template(
+            &bitcoind,
+            network,
+            chain,
+            light_log.as_mut(),
+            &result_tx,
+            &mut contact,
+            &mut announced,
+        )
+        .await?;
+        let now = Instant::now();
+        match fetched {
+            Fetched::Current => {
+                let outage_ended = outage.received();
+                let wait_ended = behind.received();
+                if woken || outage_ended || wait_ended {
+                    interval.reset();
+                }
+            }
+            Fetched::Behind => {
+                outage.received();
+                let delay = behind.failed(now, poll_duration).unwrap_or_else(|| {
+                    announced.give_up();
+                    behind.rest_of_poll(now, poll_duration)
+                });
+                interval.reset_after(delay);
+            }
+            Fetched::Nothing => {
+                if let Some(delay) = outage.failed(now, poll_duration) {
+                    interval.reset_after(delay);
+                } else if woken {
+                    interval.reset();
                 }
             }
         }
@@ -1595,6 +1788,559 @@ mod gbt_server_tests {
         drop(zmq_trigger_tx);
         assert!(
             tokio::time::timeout(std::time::Duration::from_secs(2), handle)
+                .await
+                .expect("start_gbt closes cleanly with ZMQ channel")
+                .unwrap()
+                .is_ok()
+        );
+    }
+
+    /// When a new-block trigger arrives while the node briefly refuses
+    /// `getblocktemplate` (for example Knuth returning `-32603` while its
+    /// connected chain catches up with headers), `start_gbt` must retry
+    /// quickly and deliver the new template within two seconds instead of
+    /// waiting for the full 10-second poll interval.
+    #[tokio::test]
+    async fn start_gbt_retries_quickly_after_a_refused_template() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        let first_template =
+            include_str!("../../../../bitcoindrpc/test_data/bchn-regtest-template.json");
+        let mut next_json: serde_json::Value = serde_json::from_str(first_template).unwrap();
+        next_json["height"] = serde_json::json!(103);
+        let next_template = next_json.to_string();
+        let params = serde_json::json!([{
+            "capabilities": ["coinbasevalue", "coinbase/append", "workid"],
+        }]);
+        mock_method(
+            &mock_server,
+            "getblocktemplate",
+            params.clone(),
+            first_template.to_string(),
+        )
+        .await;
+        mock_method(
+            &mock_server,
+            "getdifficulty",
+            serde_json::json!([]),
+            "1".into(),
+        )
+        .await;
+
+        let (zmq_trigger_tx, zmq_trigger_rx) = mpsc::channel(4);
+        let (template_tx, mut template_rx) = mpsc::channel(10);
+        let handle = tokio::spawn(start_gbt(
+            bitcoinrpc_config,
+            template_tx,
+            10,
+            bitcoin::Network::Regtest,
+            Chain::BitcoinCash,
+            false,
+            zmq_trigger_rx,
+        ));
+
+        let initial = tokio::time::timeout(Duration::from_secs(2), template_rx.recv())
+            .await
+            .expect("initial template must arrive")
+            .expect("channel open");
+        let NotifyCmd::SendToAll { template } = initial else {
+            panic!("expected SendToAll");
+        };
+        assert_eq!(template.height, 102);
+
+        // Simulate a new block where the node refuses getblocktemplate past
+        // BitcoindRpcClient's 6-attempt (310 ms) burst so the first
+        // fetch_and_send_template call fails, then answers the next fetch.
+        mock_server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .and(body_partial_json(
+                serde_json::json!({"method": "getblocktemplate"}),
+            ))
+            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+                "result": null,
+                "error": {
+                    "code": -32603,
+                    "message": "the connected chain has not caught up with its headers"
+                },
+                "id": 0
+            })))
+            .up_to_n_times(6)
+            .with_priority(1)
+            .mount(&mock_server)
+            .await;
+        mock_method(&mock_server, "getblocktemplate", params, next_template).await;
+
+        zmq_trigger_tx.send(()).await.unwrap();
+
+        let refreshed = tokio::time::timeout(Duration::from_secs(2), template_rx.recv())
+            .await
+            .expect("new template must arrive within two seconds after a single refusal")
+            .expect("channel open");
+        let NotifyCmd::SendToAll { template } = refreshed else {
+            panic!("expected SendToAll");
+        };
+        assert_eq!(template.height, 103);
+
+        drop(zmq_trigger_tx);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), handle)
+                .await
+                .expect("start_gbt closes cleanly with ZMQ channel")
+                .unwrap()
+                .is_ok()
+        );
+    }
+
+    /// A node can announce a block before its templates build on it. Its
+    /// answer then still names the old parent, and `start_gbt` must ask again
+    /// quickly instead of keeping every miner on that parent until the
+    /// 10-second poll. The repeated old template is not sent again.
+    #[tokio::test]
+    async fn start_gbt_asks_again_when_a_template_is_behind_the_announced_block() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        let old_template =
+            include_str!("../../../../bitcoindrpc/test_data/bchn-regtest-template.json");
+        let mut next_json: serde_json::Value = serde_json::from_str(old_template).unwrap();
+        next_json["height"] = serde_json::json!(103);
+        next_json["previousblockhash"] = serde_json::json!("11".repeat(32));
+        let params = serde_json::json!([{
+            "capabilities": ["coinbasevalue", "coinbase/append", "workid"],
+        }]);
+        // The first poll, the answer to the announcement and one retry.
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .and(body_partial_json(
+                serde_json::json!({"method": "getblocktemplate"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": serde_json::from_str::<serde_json::Value>(old_template).unwrap(),
+                "error": null,
+                "id": 0
+            })))
+            .up_to_n_times(3)
+            .with_priority(1)
+            .mount(&mock_server)
+            .await;
+        mock_method(
+            &mock_server,
+            "getblocktemplate",
+            params,
+            next_json.to_string(),
+        )
+        .await;
+        mock_method(
+            &mock_server,
+            "getdifficulty",
+            serde_json::json!([]),
+            "1".into(),
+        )
+        .await;
+
+        let (zmq_trigger_tx, zmq_trigger_rx) = mpsc::channel(4);
+        let (template_tx, mut template_rx) = mpsc::channel(10);
+        let _handle = tokio::spawn(start_gbt(
+            bitcoinrpc_config,
+            template_tx,
+            10,
+            bitcoin::Network::Regtest,
+            Chain::BitcoinCash,
+            false,
+            zmq_trigger_rx,
+        ));
+        let mut heights = Vec::new();
+        for _ in 0..3 {
+            let received = tokio::time::timeout(Duration::from_secs(3), template_rx.recv())
+                .await
+                .expect("a template within three seconds")
+                .expect("channel open");
+            let NotifyCmd::SendToAll { template } = received else {
+                panic!("expected SendToAll");
+            };
+            heights.push(template.height);
+            if heights.len() == 1 {
+                zmq_trigger_tx.send(()).await.unwrap();
+            }
+        }
+        assert_eq!(heights, [102, 102, 103]);
+    }
+
+    /// When the node stays on the old parent, as after a second announcement
+    /// of the same block, the fast retries end and the next regular poll sends
+    /// its template again. It comes when it is due, one interval after the
+    /// announcement, and not one interval after the last retry.
+    #[tokio::test]
+    async fn start_gbt_polls_on_time_after_the_fast_retries() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        mock_method(
+            &mock_server,
+            "getblocktemplate",
+            serde_json::json!([{
+                "capabilities": ["coinbasevalue", "coinbase/append", "workid"],
+            }]),
+            include_str!("../../../../bitcoindrpc/test_data/bchn-regtest-template.json").into(),
+        )
+        .await;
+        mock_method(
+            &mock_server,
+            "getdifficulty",
+            serde_json::json!([]),
+            "1".into(),
+        )
+        .await;
+        let (zmq_trigger_tx, zmq_trigger_rx) = mpsc::channel(4);
+        let (template_tx, mut template_rx) = mpsc::channel(10);
+        let _handle = tokio::spawn(start_gbt_with_retry(
+            bitcoinrpc_config,
+            template_tx,
+            3,
+            bitcoin::Network::Regtest,
+            Chain::BitcoinCash,
+            false,
+            zmq_trigger_rx,
+            FastRetryPolicy {
+                initial_delay: Duration::from_millis(600),
+                window: Duration::from_millis(2_500),
+            },
+        ));
+        let mut next = async |limit| {
+            tokio::time::timeout(limit, template_rx.recv())
+                .await
+                .expect("a template in time")
+                .expect("channel open")
+        };
+        next(Duration::from_secs(2)).await;
+        zmq_trigger_tx.send(()).await.unwrap();
+        next(Duration::from_secs(2)).await;
+        // Retries after 0.6 and 1.8 s send nothing. The poll is due after 3 s;
+        // counted from the last retry it would come after 4.8 s.
+        let answered = Instant::now();
+        next(Duration::from_secs(4)).await;
+        assert!(answered.elapsed() > Duration::from_millis(2_500));
+    }
+
+    #[test]
+    fn the_rest_of_the_poll_is_counted_from_the_start_of_the_burst() {
+        let start = Instant::now();
+        let poll_interval = Duration::from_secs(10);
+        let mut retry = TemplateRetry::new(FastRetryPolicy::DEFAULT);
+        assert_eq!(retry.rest_of_poll(start, poll_interval), poll_interval);
+        retry.failed(start, poll_interval);
+
+        for (elapsed, rest) in [(7_500, 2_500), (9_999, 1), (10_000, 0), (10_001, 0)] {
+            assert_eq!(
+                retry.rest_of_poll(start + Duration::from_millis(elapsed), poll_interval),
+                Duration::from_millis(rest),
+                "after {elapsed} ms"
+            );
+        }
+    }
+
+    fn template_on(parent: &str, bits: &str) -> BlockTemplate {
+        let mut template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+        ))
+        .unwrap();
+        template.previousblockhash = parent.into();
+        template.bits = bits.into();
+        template
+    }
+
+    #[test]
+    fn a_poll_without_an_announcement_is_always_current() {
+        let mut announced = AnnouncedBlock::default();
+        for _ in 0..3 {
+            assert_eq!(
+                announced.received(&template_on("a", "1d00ffff")),
+                Arrival::Current
+            );
+        }
+    }
+
+    #[test]
+    fn the_old_parent_after_an_announcement_is_sent_once_and_asked_again() {
+        let mut announced = AnnouncedBlock::default();
+        announced.received(&template_on("a", "1d00ffff"));
+        announced.announced();
+        assert_eq!(
+            announced.received(&template_on("a", "1d00ffff")),
+            Arrival::Behind
+        );
+        assert_eq!(
+            announced.received(&template_on("a", "1d00ffff")),
+            Arrival::StillBehind
+        );
+        assert_eq!(
+            announced.received(&template_on("b", "1d00ffff")),
+            Arrival::Current
+        );
+        assert_eq!(
+            announced.received(&template_on("b", "1d00ffff")),
+            Arrival::Current
+        );
+    }
+
+    #[test]
+    fn new_bits_on_the_same_parent_answer_an_announcement() {
+        let mut announced = AnnouncedBlock::default();
+        announced.received(&template_on("a", "1a152686"));
+        announced.announced();
+        assert_eq!(
+            announced.received(&template_on("a", "1d00ffff")),
+            Arrival::Current
+        );
+    }
+
+    #[test]
+    fn after_the_fast_retries_the_poll_sends_the_same_parent_again() {
+        let mut announced = AnnouncedBlock::default();
+        announced.received(&template_on("a", "1d00ffff"));
+        announced.announced();
+        announced.received(&template_on("a", "1d00ffff"));
+        announced.give_up();
+        assert_eq!(
+            announced.received(&template_on("a", "1d00ffff")),
+            Arrival::Current
+        );
+    }
+
+    /// Over a one-minute refusal outage with a 10-second poll interval,
+    /// `TemplateRetry` backs off through 500 ms, 1 s, 2 s, and 4 s inside the
+    /// 10-second window and then returns `None` for the rest of the minute so
+    /// the node is polled only at the regular 10-second interval.
+    #[test]
+    fn fast_retry_backs_off_within_the_window_and_stops_for_a_minute_outage() {
+        let start = Instant::now();
+        let poll_interval = Duration::from_secs(10);
+        let mut retry = TemplateRetry::new(FastRetryPolicy::DEFAULT);
+
+        assert_eq!(
+            retry.failed(start, poll_interval),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(
+            retry.failed(start + Duration::from_millis(500), poll_interval),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            retry.failed(start + Duration::from_millis(1_500), poll_interval),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            retry.failed(start + Duration::from_millis(3_500), poll_interval),
+            Some(Duration::from_secs(4))
+        );
+        assert_eq!(
+            retry.failed(start + Duration::from_millis(7_500), poll_interval),
+            None
+        );
+        assert_eq!(
+            retry.failed(start + Duration::from_millis(17_500), poll_interval),
+            None
+        );
+        assert_eq!(
+            retry.failed(start + Duration::from_millis(27_500), poll_interval),
+            None
+        );
+        assert_eq!(
+            retry.failed(start + Duration::from_millis(37_500), poll_interval),
+            None
+        );
+        assert_eq!(
+            retry.failed(start + Duration::from_millis(47_500), poll_interval),
+            None
+        );
+        assert_eq!(
+            retry.failed(start + Duration::from_secs(60), poll_interval),
+            None
+        );
+    }
+
+    /// Both sides of `FAST_RETRY_WINDOW`: a retry that lands on the window
+    /// edge is scheduled, while one 1 ms past it falls back to `poll_interval`.
+    #[test]
+    fn fast_retry_window_boundary_is_exact_to_the_millisecond() {
+        let start = Instant::now();
+        let poll_interval = Duration::from_secs(10);
+
+        let mut at_edge = TemplateRetry::new(FastRetryPolicy::DEFAULT);
+        assert_eq!(
+            at_edge.failed(start, poll_interval),
+            Some(Duration::from_millis(500))
+        );
+        // Next delay is 1 s; at elapsed = 9,000 ms it lands exactly on 10,000 ms.
+        assert_eq!(
+            at_edge.failed(
+                start + FAST_RETRY_WINDOW - Duration::from_secs(1),
+                poll_interval
+            ),
+            Some(Duration::from_secs(1))
+        );
+
+        let mut past_edge = TemplateRetry::new(FastRetryPolicy::DEFAULT);
+        assert_eq!(
+            past_edge.failed(start, poll_interval),
+            Some(Duration::from_millis(500))
+        );
+        // 1 ms later, elapsed + 1 s = 10,001 ms > 10,000 ms, so fast retry stops.
+        assert_eq!(
+            past_edge.failed(
+                start + FAST_RETRY_WINDOW - Duration::from_secs(1) + Duration::from_millis(1),
+                poll_interval
+            ),
+            None
+        );
+    }
+
+    /// Both sides of `delay < poll_interval`: a fast retry is scheduled only
+    /// when strictly shorter than `poll_interval`.
+    #[test]
+    fn fast_retry_poll_interval_boundary_is_exact_to_the_millisecond() {
+        let start = Instant::now();
+
+        let mut at_initial = TemplateRetry::new(FastRetryPolicy::DEFAULT);
+        assert_eq!(at_initial.failed(start, FAST_RETRY_INITIAL_DELAY), None);
+
+        let mut above_initial = TemplateRetry::new(FastRetryPolicy::DEFAULT);
+        assert_eq!(
+            above_initial.failed(start, FAST_RETRY_INITIAL_DELAY + Duration::from_millis(1)),
+            Some(FAST_RETRY_INITIAL_DELAY)
+        );
+
+        // Doubling to 1,000 ms stops when poll_interval is 1,000 ms, and runs at 1,001 ms.
+        let mut at_doubled = TemplateRetry::new(FastRetryPolicy::DEFAULT);
+        assert_eq!(
+            at_doubled.failed(start, Duration::from_secs(1)),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(
+            at_doubled.failed(start + Duration::from_millis(500), Duration::from_secs(1)),
+            None
+        );
+
+        let mut above_doubled = TemplateRetry::new(FastRetryPolicy::DEFAULT);
+        assert_eq!(
+            above_doubled.failed(start, Duration::from_millis(1_001)),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(
+            above_doubled.failed(
+                start + Duration::from_millis(500),
+                Duration::from_millis(1_001)
+            ),
+            Some(Duration::from_secs(1))
+        );
+    }
+
+    /// Receiving a template ends an active retry burst and restores the
+    /// initial 500 ms retry for the next refusal.
+    #[test]
+    fn fast_retry_resets_after_a_template_arrives() {
+        let start = Instant::now();
+        let poll_interval = Duration::from_secs(10);
+        let mut retry = TemplateRetry::new(FastRetryPolicy::DEFAULT);
+
+        assert!(!retry.received());
+        assert_eq!(
+            retry.failed(start, poll_interval),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(
+            retry.failed(start + Duration::from_secs(10), poll_interval),
+            None
+        );
+
+        assert!(retry.received());
+        assert!(!retry.received());
+
+        let later = start + Duration::from_secs(60);
+        assert_eq!(
+            retry.failed(later, poll_interval),
+            Some(Duration::from_millis(500))
+        );
+    }
+
+    /// Against a node that refuses `getblocktemplate` continuously,
+    /// `start_gbt_with_retry` stops fast retries once the retry window ends
+    /// and does not restart fast retries when another trigger arrives during
+    /// the same outage.
+    #[tokio::test]
+    async fn start_gbt_stops_fast_retrying_after_window_on_sustained_refusal() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .and(body_partial_json(
+                serde_json::json!({"method": "getblocktemplate"}),
+            ))
+            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+                "result": null,
+                "error": {
+                    "code": -32603,
+                    "message": "the connected chain has not caught up with its headers"
+                },
+                "id": 0
+            })))
+            .mount(&mock_server)
+            .await;
+        mock_method(
+            &mock_server,
+            "getdifficulty",
+            serde_json::json!([]),
+            "1".into(),
+        )
+        .await;
+
+        let (zmq_trigger_tx, zmq_trigger_rx) = mpsc::channel(4);
+        let (template_tx, mut template_rx) = mpsc::channel(10);
+        let handle = tokio::spawn(start_gbt_with_retry(
+            bitcoinrpc_config,
+            template_tx,
+            5,
+            bitcoin::Network::Regtest,
+            Chain::BitcoinCash,
+            false,
+            zmq_trigger_rx,
+            FastRetryPolicy {
+                initial_delay: Duration::from_millis(100),
+                window: Duration::from_millis(600),
+            },
+        ));
+
+        // Fetch 1 (~0..310 ms) fails -> schedules 100 ms retry.
+        // Fetch 2 (~410..720 ms) fails -> elapsed (~410 ms) + next_delay (200 ms) > 600 ms
+        // so fast retries stop and regular 5-second polling resumes.
+        tokio::time::sleep(Duration::from_millis(1_300)).await;
+        let requests_before_trigger = mock_server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| String::from_utf8_lossy(&request.body).contains("getblocktemplate"))
+            .count();
+        assert_eq!(
+            requests_before_trigger, 12,
+            "only two 6-attempt fetches should run before the fast-retry window ends"
+        );
+
+        // A trigger arriving during the ongoing outage tries once and does not
+        // restart the fast-retry window.
+        zmq_trigger_tx.send(()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let requests_after_trigger = mock_server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| String::from_utf8_lossy(&request.body).contains("getblocktemplate"))
+            .count();
+        assert_eq!(
+            requests_after_trigger, 18,
+            "an extra trigger during an ongoing outage must run one 6-attempt fetch and not restart fast retries"
+        );
+        assert!(template_rx.try_recv().is_err());
+
+        drop(zmq_trigger_tx);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), handle)
                 .await
                 .expect("start_gbt closes cleanly with ZMQ channel")
                 .unwrap()

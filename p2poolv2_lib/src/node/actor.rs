@@ -11,7 +11,7 @@ use crate::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
 use crate::accounting::payout::simple_pplns::SimplePplnsShare;
 use crate::accounting::stats::metrics::MetricsHandle;
 use crate::command::Command;
-use crate::config::{Chain, Config, PoolMode};
+use crate::config::{BitcoinCashNetwork, Chain, Config, PoolMode};
 use crate::monitoring_events::MonitoringEventSender;
 use crate::node::Node;
 use crate::node::SwarmSend;
@@ -39,10 +39,11 @@ use crate::node::payout_tree_executor::{
 use crate::node::payout_tree_folder::PayoutTreeFolder;
 use crate::node::peer_book;
 use crate::node::request_response_handler::block_fetcher::{
-    BlockFetcher, create_block_fetcher_channel,
+    BlockFetcher, BlockFetcherEvent, BlockFetcherHandle, create_block_fetcher_channel,
 };
 use crate::node::request_sender::RequestSender;
 use crate::node::response_worker::{ResponseWorker, create_response_worker_channel};
+use crate::node::unknown_pool_blocks::UnknownPoolBlockWatcher;
 use crate::node::upgrade_watch::UpgradeWatcher;
 use crate::node::validation_worker::{ValidationWorker, create_validation_channel};
 use crate::node::weak_share_worker::{WeakShareNetwork, WeakShareWorker};
@@ -68,12 +69,14 @@ use crate::shares::weak_pool::{
     MAX_POOL_WEAK_SHARES, RelayWeakShare, WeakPool, WeakPoolStats, WeakRelayReceiver, now_millis,
 };
 use crate::stratum::emission::EmissionReceiver;
-use crate::stratum::work::notify::NotifySender;
+use crate::stratum::work::coinbase_tag::ShareChainId;
+use crate::stratum::work::notify::{NotifyCmd, NotifySender};
 use bitcoin::BlockHash;
 use bitcoindrpc::BitcoindRpcClient;
 use libp2p::PeerId;
 use libp2p::futures::StreamExt;
 use libp2p::request_response::ResponseChannel;
+use libp2p::swarm::SwarmEvent;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::ops::ControlFlow;
@@ -613,6 +616,17 @@ struct NodeActor {
     /// different peer. Starts at the local peer id, so nodes sharing the same
     /// peers begin their rotation at different peers.
     last_sync_retry_peer: PeerId,
+    /// Notifier channel used to withdraw mining work at once when a deep
+    /// share-chain split stops this node.
+    notify_tx: NotifySender,
+    /// Peers whose header batch was refused (trusted share or reorg floor),
+    /// cleared when the peer disconnects.
+    refused_branch_peers: HashSet<PeerId>,
+    /// Whether `NotifyCmd::Withdraw` has already been sent for a deep split.
+    deep_split_withdrawn: bool,
+    /// Block fetcher handle used to exclude refused peers and stop fetches on
+    /// deep share-chain splits.
+    block_fetcher_handle: BlockFetcherHandle,
 }
 
 /// The next weak share to relay, or never when there is no relay.
@@ -700,17 +714,16 @@ impl NodeActor {
         let validation_tx_for_response = validation_tx.clone();
         let block_fetcher_tx_for_receiver = block_fetcher_tx.clone();
         let block_fetcher_tx_for_response = block_fetcher_tx.clone();
+        let block_fetcher_tx_for_actor = block_fetcher_tx.clone();
         let block_receiver_tx_for_response = block_receiver_tx.clone();
         let block_receiver_tx_for_validation = block_receiver_tx.clone();
         let block_receiver_tx_for_organise = block_receiver_tx.clone();
         let chain = config.stratum.chain;
         let bitcoin_cash_network = config.stratum.bitcoin_cash_network;
-        let target_ceiling = crate::shares::bch_genesis::target_ceiling(
-            crate::shares::bch_genesis::genesis_for_stratum(&config.stratum)
-                .map_err(|error| -> Box<dyn Error> { error })?
-                .header
-                .bits,
-        );
+        let genesis = crate::shares::bch_genesis::genesis_for_stratum(&config.stratum)
+            .map_err(|error| -> Box<dyn Error> { error })?;
+        let target_ceiling = crate::shares::bch_genesis::target_ceiling(genesis.header.bits);
+        let share_chain_id = ShareChainId::new(config.stratum.network, chain, genesis.block_hash());
 
         let pool_difficulty = PoolDifficulty::build(&chain_store_handle, chain)
             .map_err(|error| -> Box<dyn Error> { Box::new(error) })?;
@@ -730,31 +743,46 @@ impl NodeActor {
 
         // Accounting verification is separate from share validation and the
         // serial organisation path. A slow BCHN never holds up either one.
-        let (found_block_verifier, bch_header_feeder) = if chain == Chain::BitcoinCash {
-            let client = BitcoindRpcClient::new(
-                &config.bitcoinrpc.url,
-                &config.bitcoinrpc.username,
-                &config.bitcoinrpc.password,
-            )?;
-            (
-                Some(
-                    FoundBlockVerifier::new(
+        let (found_block_verifier, bch_header_feeder, unknown_pool_block_watcher) =
+            if chain == Chain::BitcoinCash {
+                let client = BitcoindRpcClient::new(
+                    &config.bitcoinrpc.url,
+                    &config.bitcoinrpc.username,
+                    &config.bitcoinrpc.password,
+                )?;
+                let skip_min_difficulty = matches!(
+                    bitcoin_cash_network,
+                    Some(BitcoinCashNetwork::Chipnet | BitcoinCashNetwork::Scalenet)
+                );
+                (
+                    Some(
+                        FoundBlockVerifier::new(
+                            client.clone(),
+                            chain_store_handle.clone(),
+                            metrics.clone(),
+                        )
+                        .with_tick_schedule(bitcoin_cash_tick_schedule(&config)),
+                    ),
+                    // Follows BCHN's headers for mining on the current chain.
+                    Some(BchHeaderFeeder::new(
                         client.clone(),
                         chain_store_handle.clone(),
-                        metrics.clone(),
-                    )
-                    .with_tick_schedule(bitcoin_cash_tick_schedule(&config)),
-                ),
-                // Follows BCHN's headers for mining on the current chain.
-                Some(BchHeaderFeeder::new(
-                    client,
-                    chain_store_handle.clone(),
-                    config.stratum.bitcoin_cash_network,
-                )),
-            )
-        } else {
-            (None, None)
-        };
+                        config.stratum.bitcoin_cash_network,
+                    )),
+                    //* Watches the best chain for pool blocks whose share this node lacks.
+                    Some(
+                        UnknownPoolBlockWatcher::new(
+                            client,
+                            chain_store_handle.clone(),
+                            share_chain_id,
+                            skip_min_difficulty,
+                        )
+                        .with_publish_global(true),
+                    ),
+                )
+            } else {
+                (None, None, None)
+            };
 
         let node = Node::new(
             config,
@@ -774,7 +802,7 @@ impl NodeActor {
             validation_tx_for_organise,
             chain_store_handle.clone(),
             monitoring_event_sender,
-            notify_tx,
+            notify_tx.clone(),
             metrics.clone(),
             pplns_window.clone(),
             share_validator.clone(),
@@ -783,7 +811,7 @@ impl NodeActor {
         .with_depths(ChainDepths::for_chain(chain))
         .with_block_receiver(block_receiver_tx_for_organise);
         let mut workers: JoinSet<Result<(), String>> = JoinSet::new();
-        let mut worker_names: HashMap<tokio::task::Id, &'static str> = HashMap::with_capacity(6);
+        let mut worker_names: HashMap<tokio::task::Id, &'static str> = HashMap::with_capacity(7);
 
         if let Some(verifier) = found_block_verifier {
             let verifier_id = workers
@@ -803,6 +831,16 @@ impl NodeActor {
                 })
                 .id();
             worker_names.insert(feeder_id, "BCH header feeder");
+        }
+
+        if let Some(watcher) = unknown_pool_block_watcher {
+            let watcher_id = workers
+                .spawn(async move {
+                    watcher.run().await;
+                    Ok(())
+                })
+                .id();
+            worker_names.insert(watcher_id, "Unknown pool block watch");
         }
 
         //* The upgrade watch tells the operator when the pool moves to a
@@ -965,6 +1003,10 @@ impl NodeActor {
                 weak_share_relay,
                 pending_weak_announcements: PendingWeakAnnouncements::new(),
                 last_sync_retry_peer: local_peer_id,
+                notify_tx,
+                refused_branch_peers: HashSet::with_capacity(16),
+                deep_split_withdrawn: false,
+                block_fetcher_handle: block_fetcher_tx_for_actor,
             },
             stopping_rx,
         ))
@@ -1042,6 +1084,39 @@ impl NodeActor {
             tokio::select! {
                 buf = self.node.swarm_rx.recv() => {
                     match buf {
+                        Some(SwarmSend::PeerBranchRefused(peer_id)) => {
+                            self.refused_branch_peers.insert(peer_id);
+                            let _ = self
+                                .block_fetcher_handle
+                                .try_send(BlockFetcherEvent::PeerRefused(peer_id));
+                            if !self.chain_store_handle.is_current()
+                                && !self.chain_store_handle.is_deep_split_stopped()
+                            {
+                                self.request_headers_from_next_peer(&mut sync_retry_interval);
+                            }
+                        }
+                        Some(SwarmSend::DeepSplitStopped) => {
+                            let _ = self
+                                .block_fetcher_handle
+                                .try_send(BlockFetcherEvent::DeepSplitStopped);
+                            if !self.deep_split_withdrawn {
+                                self.deep_split_withdrawn = true;
+                                let _ = self.notify_tx.send(NotifyCmd::Withdraw).await;
+                            }
+                        }
+                        Some(
+                            SwarmSend::Request(peer_id, Message::GetShareHeaders(_))
+                            | SwarmSend::RequestConnected(peer_id, Message::GetShareHeaders(_)),
+                        ) if should_drop_getheaders_request(
+                            &peer_id,
+                            &self.refused_branch_peers,
+                            self.chain_store_handle.is_deep_split_stopped(),
+                        ) =>
+                        {
+                            debug!(
+                                "Skipping getheaders to peer {peer_id}: branch refused or deep split stopped"
+                            );
+                        }
                         Some(msg) => {
                             // The sync-retry interval lives in this scope, so the
                             // reset stays here rather than in the handler.
@@ -1057,6 +1132,14 @@ impl NodeActor {
                     }
                 },
                 event = self.node.swarm.select_next_some() => {
+                    if let SwarmEvent::ConnectionClosed {
+                        peer_id,
+                        num_established: 0,
+                        ..
+                    } = &event
+                    {
+                        self.refused_branch_peers.remove(peer_id);
+                    }
                     if let Err(e) = self.node.handle_swarm_event(event) {
                         error!("Error handling swarm event: {e}");
                     }
@@ -1086,7 +1169,9 @@ impl NodeActor {
                     self.node.close_finished_lookups();
                     self.node.dial_toward_outgoing_target();
                 }
-                _ = sync_retry_interval.tick(), if !self.chain_store_handle.is_current() => {
+                _ = sync_retry_interval.tick(),
+                    if !self.chain_store_handle.is_current()
+                        && !self.chain_store_handle.is_deep_split_stopped() => {
                     self.on_sync_retry_tick();
                 }
                 _ = kademlia_bootstrap_interval.tick() => {
@@ -1289,6 +1374,7 @@ impl NodeActor {
             SwarmSend::OnionServiceDown(address) => self.node.onion_service_down(&address),
             SwarmSend::I2pServiceUp(address) => self.node.i2p_service_up(address),
             SwarmSend::I2pServiceDown(address) => self.node.i2p_service_down(&address),
+            SwarmSend::PeerBranchRefused(_) | SwarmSend::DeepSplitStopped => {}
         }
     }
 
@@ -1423,7 +1509,11 @@ impl NodeActor {
         }
 
         let peers = self.node.share_chain_peers();
-        if let Some(peer_id) = next_sync_retry_peer(&peers, self.last_sync_retry_peer) {
+        if let Some(peer_id) = next_sync_retry_peer_excluding(
+            &peers,
+            &self.refused_branch_peers,
+            self.last_sync_retry_peer,
+        ) {
             info!("Chain tip stale, sending getheaders to peer {peer_id}");
             match build_getheaders_message(&self.chain_store_handle, 0) {
                 Ok(getheaders_request) => {
@@ -1432,6 +1522,28 @@ impl NodeActor {
                 }
                 Err(error) => error!("Sync retry: failed to build getheaders: {error}"),
             }
+        }
+    }
+
+    /// Ask the next non-refused peer for headers immediately after another
+    /// peer's branch was refused, resetting the retry timer when sent.
+    fn request_headers_from_next_peer(&mut self, sync_retry_interval: &mut tokio::time::Interval) {
+        let peers = self.node.share_chain_peers();
+        let Some(peer_id) = next_sync_retry_peer_excluding(
+            &peers,
+            &self.refused_branch_peers,
+            self.last_sync_retry_peer,
+        ) else {
+            return;
+        };
+        match build_getheaders_message(&self.chain_store_handle, 0) {
+            Ok(getheaders_request) => {
+                info!("Peer branch refused, sending getheaders to peer {peer_id}");
+                self.node.swarm.send_request(&peer_id, getheaders_request);
+                self.last_sync_retry_peer = peer_id;
+                sync_retry_interval.reset();
+            }
+            Err(error) => error!("Peer switch after refusal: failed to build getheaders: {error}"),
         }
     }
 }
@@ -1466,6 +1578,34 @@ fn next_sync_retry_peer(peers: &[PeerId], last: PeerId) -> Option<PeerId> {
         .min()
         .or_else(|| peers.iter().min())
         .copied()
+}
+
+/// Return true when an outbound `GetShareHeaders` request to `peer_id` must
+/// be dropped because the peer's branch was refused or this node paused on a
+/// deep share-chain split.
+fn should_drop_getheaders_request(
+    peer_id: &PeerId,
+    refused_branch_peers: &HashSet<PeerId>,
+    deep_split_stopped: bool,
+) -> bool {
+    deep_split_stopped || refused_branch_peers.contains(peer_id)
+}
+
+/// Select the next connected peer for header sync while skipping peers whose
+/// branch was refused.
+fn next_sync_retry_peer_excluding(
+    peers: &[PeerId],
+    refused: &HashSet<PeerId>,
+    last: PeerId,
+) -> Option<PeerId> {
+    let mut eligible = Vec::with_capacity(peers.len());
+    eligible.extend(
+        peers
+            .iter()
+            .filter(|peer| !refused.contains(*peer))
+            .copied(),
+    );
+    next_sync_retry_peer(&eligible, last)
 }
 
 #[cfg(test)]

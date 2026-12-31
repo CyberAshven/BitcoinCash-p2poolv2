@@ -96,8 +96,16 @@ coinbase by the resulting weights. Round each amount down and add every
 remaining satoshi to the largest payee in canonical order. Donation and
 fee payees follow the same direct/tree and dust rules as any miner.
 
-The API's share and uncle credit listing reports gross earned work before
-these cuts. The exact payout weight snapshot used for job preparation
+The API's window credits (`/miner`, `/miners` and `/payouts`) split each
+share and uncle by these cuts too, matching the distribution: a miner's
+`weight` is the payee part it keeps, and donation and fee recipients are
+listed with their cut weight, no share count and no payout level. They count
+addresses that lock with one script as one payee, as the coinbase does. A
+miner asked for by its share address has the payout level of the payout
+address its newest entry pays, so it has none when that address receives a
+donation or fee. Its expected payments a month and the draw's part of its
+monthly swing go by the slice of that payout address, which the coinbase
+draws as a whole, while its income goes by its own weight. The exact payout weight snapshot used for job preparation
 includes the cuts. A share-chain rule: its protocol tag segment is
 `cuts-per-share` (`BCH_PER_SHARE_CUTS_RULE_TAG`), set into the rule batch's
 tag with the others.
@@ -299,7 +307,7 @@ See `pruning.md` for the two-window retention model.
 | BCH payee of a share's own weight | `PplnsWindow::transferred_payees`, `ResolvedWindow::share_payee`; the index in `sharechain_pplns/payout_rights.rs` (`PayoutRights`, `RightsOverlay`) |
 | Entry point | `PplnsWindow::get_distribution_from_start_hash`; with payout levels, `get_weights_from_start_hash` |
 | Payout levels and the draw | `PayeeLevels`, `collect_distribution` (`sharechain_pplns/pplns_window.rs`); `PplnsWeights`, `draw_group`, `draw_seed` (`accounting/payout/payout_levels.rs`); `draw_payout_levels` (`accounting/payout/coinbase_budget.rs`) |
-| Every miner's credits (API `/miner`, one walk per anchor) | `PplnsWindow::get_window_credits_from_start_hash`, same walk and weights; on BCH the API sizes it from the anchor share's own header |
+| Every miner's credits (API `/miner`, `/miners`, `/payouts`, one walk per anchor) | `PplnsWindow::get_window_credits_from_start_hash`, same walk, weights and per-share cuts; on BCH the API sizes it from the anchor share's own header |
 | Producer | `Payout::fill_distribution_from_shares` (`sharechain_pplns/payout.rs`), from `build_output_distribution` (`stratum/work/notify.rs`); the window is built by `build_payout_for_mode` (`accounting/payout/mod.rs`) |
 | Cuts and split | `ShareCuts`, `distribution_for_resolved` (`sharechain_pplns/pplns_window.rs`); Bitcoin/Hydrapool cuts in `include_address_and_cut` (`accounting/payout/payout_distribution.rs`) |
 | BCH hybrid payout | `PayoutSplit`, `append_payout_split`, `direct_payee_count`, `bch_payout_rule_tag` (`accounting/payout/coinbase_budget.rs`); `check_bch_coinbase_limit`, `place_merge_mining_output` (`stratum/work/coinbase.rs`) |

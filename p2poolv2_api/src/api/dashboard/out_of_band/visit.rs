@@ -56,11 +56,22 @@ struct Visit {
     signature: String,
     /// The block that line ends with.
     until: Option<u32>,
+    /// Ask for a WizardConnect wallet signature instead of a pasted one.
+    #[serde(default)]
+    wizard: Option<String>,
+    /// Ask for a WalletConnect wallet signature instead of a pasted one.
+    #[serde(default)]
+    walletconnect: Option<String>,
+    /// Ask for a CashConnect wallet signature instead of a pasted one.
+    #[serde(default)]
+    cashconnect: Option<String>,
 }
 
 /// What this node asks of its visitors.
 pub(crate) struct Terms {
     pub(crate) network: BitcoinCashNetwork,
+    /// Genesis share hash of this node's share chain.
+    pub(crate) genesis: bitcoin::BlockHash,
     /// The height of the next block.
     pub(crate) next_height: u32,
     /// What a transaction must pay in it.
@@ -79,6 +90,18 @@ pub(crate) struct Terms {
 pub(crate) fn page_route() -> Router<Arc<DashboardState>> {
     Router::new()
         .route(PAGE, get(page).post(visit))
+        .route(
+            "/dashboard/transaction/wizard/{token}",
+            get(super::wizard::status_page),
+        )
+        .route(
+            "/dashboard/transaction/walletconnect/{token}",
+            get(super::walletconnect::status_page),
+        )
+        .route(
+            "/dashboard/transaction/cashconnect/{token}",
+            get(super::cashconnect::status_page),
+        )
         .layer(DefaultBodyLimit::max(MAX_VISIT_BYTES))
         .layer(Extension(Visits(Arc::new(Semaphore::new(MAX_VISITS)))))
 }
@@ -108,6 +131,80 @@ async fn visit(
         Ok(visit) => visit,
         Err(message) => return error_page(state, ApiError::BadRequest(message)),
     };
+    if visit.cashconnect.is_some() {
+        let Some(out_of_band) = &state.out_of_band else {
+            return error_page(
+                state,
+                ApiError::BadRequest("The out-of-band service is off on this node.".to_string()),
+            );
+        };
+        let Some(network) = state
+            .app_config
+            .cash_network
+            .map(BitcoinCashNetwork::from_share_network)
+        else {
+            return error_page(
+                state,
+                ApiError::BadRequest("This node has no Bitcoin Cash network set.".to_string()),
+            );
+        };
+        return match super::cashconnect::start_visitor(out_of_band, &visit.transactions, network)
+            .await
+        {
+            Ok(token) => crate::api::dashboard::connector_redirect(&format!(
+                "/dashboard/transaction/cashconnect/{token}"
+            )),
+            Err(reason) => error_page(state, ApiError::BadRequest(reason)),
+        };
+    }
+    if visit.walletconnect.is_some() {
+        let Some(out_of_band) = &state.out_of_band else {
+            return error_page(
+                state,
+                ApiError::BadRequest("The out-of-band service is off on this node.".to_string()),
+            );
+        };
+        let Some(network) = state
+            .app_config
+            .cash_network
+            .map(BitcoinCashNetwork::from_share_network)
+        else {
+            return error_page(
+                state,
+                ApiError::BadRequest("This node has no Bitcoin Cash network set.".to_string()),
+            );
+        };
+        return match super::walletconnect::start_visitor(out_of_band, &visit.transactions, network)
+            .await
+        {
+            Ok(token) => crate::api::dashboard::connector_redirect(&format!(
+                "/dashboard/transaction/walletconnect/{token}"
+            )),
+            Err(reason) => error_page(state, ApiError::BadRequest(reason)),
+        };
+    }
+    if visit.wizard.is_some() {
+        let Some(out_of_band) = &state.out_of_band else {
+            return error_page(
+                state,
+                ApiError::BadRequest("The out-of-band service is off on this node.".to_string()),
+            );
+        };
+        let Some(network) = state
+            .app_config
+            .cash_network
+            .map(BitcoinCashNetwork::from_share_network)
+        else {
+            return error_page(
+                state,
+                ApiError::BadRequest("This node has no Bitcoin Cash network set.".to_string()),
+            );
+        };
+        return match super::wizard::start_visitor(out_of_band, &visit.transactions, network).await {
+            Ok(token) => crate::api::dashboard::wizard_redirect(&token),
+            Err(reason) => error_page(state, ApiError::BadRequest(reason)),
+        };
+    }
     let outcome = match &state.out_of_band {
         Some(out_of_band) => Some(visit.outcome(&out_of_band.notes).await),
         None => None,
@@ -188,6 +285,7 @@ impl Visit {
         Filled {
             transactions,
             voucher,
+            ..Filled::default()
         }
     }
 }
@@ -195,9 +293,12 @@ impl Visit {
 /// What this node asks of its visitors; `None` while it has no template, or no
 /// time to say.
 pub(super) async fn terms(state: &AppState) -> Option<Terms> {
-    let notes = soon(state.out_of_band.as_ref()?.notes.status()).await?;
+    let notes_handle = &state.out_of_band.as_ref()?.notes;
+    let genesis = notes_handle.genesis();
+    let notes = soon(notes_handle.status()).await?;
     Some(Terms {
         network: BitcoinCashNetwork::from_share_network(state.app_config.cash_network?),
+        genesis,
         next_height: notes.next_height,
         bar: notes.pool_bar?,
         has_peers: notes.peers > 0,

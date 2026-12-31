@@ -481,11 +481,11 @@ chipnet_claim!(
 // block after it, and refuses one on blocks 332,452 and 332,460, whose
 // nBits it finds more than eight times too easy: the band is the only
 // check those claims fail.
-macro_rules! deployed_claim {
+macro_rules! retired_claim {
     ($name:ident,$height:expr,$accepted:expr) => {
         #[test]
         fn $name() {
-            let mut options = chipnet_block_claim(deployed_covenant(), $height);
+            let mut options = chipnet_block_claim(retired_covenant(), $height);
             options.state.ref_bits = Some(options.bits);
             // Ten blocks since the state, each eased as a ten-minute block,
             // in the leaf and in the next state.
@@ -513,23 +513,23 @@ macro_rules! deployed_claim {
         }
     };
 }
-deployed_claim!(
-    deployed_covenant_takes_a_claim_on_the_last_ten_minute_block,
+retired_claim!(
+    retired_covenant_takes_a_claim_on_the_last_ten_minute_block,
     332_450,
     true
 );
-deployed_claim!(
-    deployed_covenant_takes_a_minimum_difficulty_claim_after_the_switch,
+retired_claim!(
+    retired_covenant_takes_a_minimum_difficulty_claim_after_the_switch,
     332_451,
     true
 );
-deployed_claim!(
-    deployed_covenant_refuses_a_claim_on_the_first_asert_one_minute_block,
+retired_claim!(
+    retired_covenant_refuses_a_claim_on_the_first_asert_one_minute_block,
     332_452,
     false
 );
-deployed_claim!(
-    deployed_covenant_refuses_a_claim_on_a_later_one_minute_block,
+retired_claim!(
+    retired_covenant_refuses_a_claim_on_a_later_one_minute_block,
     332_460,
     false
 );
@@ -1397,6 +1397,74 @@ fn top_up_cannot_move_the_vault() {
     let mut moving = top_up(vault, safa::TOP_UP_MIN_SATS);
     moving.transaction.outputs[0].locking_bytecode = p2pkh(0x99);
     refuses(&moving);
+}
+#[test]
+fn top_up_at_nonzero_input_index_checks_its_own_output() {
+    let scenario = default_scenario();
+    let vault = scenario.claim.source_outputs[0].clone();
+    let sponsor = Output {
+        locking_bytecode: vec![0x51],
+        value_satoshis: 100_000,
+        token: None,
+    };
+    let build = |added: u64| {
+        let mut vault_out = vault.clone();
+        vault_out.value_satoshis += added;
+        let change = Output {
+            locking_bytecode: vec![0x51],
+            value_satoshis: sponsor.value_satoshis - added - 1_000,
+            token: None,
+        };
+        let tx = safa::TransactionCommon {
+            version: 2,
+            locktime: 0,
+            inputs: vec![
+                Input {
+                    outpoint_transaction_hash: vec![0x22; 32],
+                    outpoint_index: 0,
+                    sequence_number: 0xffff_ffff,
+                    unlocking_bytecode: vec![],
+                },
+                Input {
+                    outpoint_transaction_hash: vec![0x11; 32],
+                    outpoint_index: 0,
+                    sequence_number: 0xffff_ffff,
+                    unlocking_bytecode: safa::top_up_unlocking_bytecode(&scenario.covenant),
+                },
+            ],
+            outputs: vec![change, vault_out],
+        };
+        (tx, vec![sponsor.clone(), vault.clone()])
+    };
+    let (ok_tx, ok_src) = build(safa::TOP_UP_MIN_SATS);
+    safa::verify_transaction(&ok_tx, &ok_src).unwrap();
+    let (zero_tx, zero_src) = build(0);
+    assert!(safa::verify_transaction(&zero_tx, &zero_src).is_err());
+}
+#[test]
+fn extreme_tick_delta_clamps_without_overflow() {
+    let caller = FunctionCaller::new("chipnet");
+    let max_dt = 499_999_998_i64 * 600;
+    let easy_target = safa::expand_token_target(0x1f00_ffff).unwrap();
+    let easy_bits = ok(caller.call(
+        24,
+        &[big_numeric(&easy_target), numeric(max_dt), numeric(2_400)],
+    ));
+    assert_eq!(easy_bits[0], uint32(0x207f_ffff));
+    let hard_scaled = ok(caller.call(
+        23,
+        &[
+            big_numeric(&safa::expand_token_target(0x1d00_ffff).unwrap()),
+            numeric(-max_dt),
+            numeric(21_600),
+        ],
+    ));
+    assert_eq!(stack_number(&hard_scaled[0]), number(0));
+    let hard_bits = ok(caller.call(
+        24,
+        &[big_numeric(&easy_target), numeric(-max_dt), numeric(2_400)],
+    ));
+    assert_eq!(hard_bits[0], uint32(0x0300_0001));
 }
 #[test]
 fn claim_after_the_last_halving_is_refused() {

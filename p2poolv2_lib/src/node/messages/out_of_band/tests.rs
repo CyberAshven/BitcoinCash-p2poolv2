@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
+use crate::config::BitcoinCashNetwork;
 use crate::out_of_band::note::Purpose;
 use crate::out_of_band::offer::Offer;
 use crate::out_of_band::test_support::signing_key;
@@ -26,7 +27,12 @@ fn claim(seed: u8) -> Claim {
 
 fn signed(seed: u8, purpose: Purpose) -> SignedClaim {
     claim(seed)
-        .sign(purpose, &signing_key(), BlockHash::all_zeros())
+        .sign(
+            purpose,
+            &signing_key(),
+            BitcoinCashNetwork::Regtest,
+            BlockHash::from_byte_array([0x11; 32]),
+        )
         .unwrap()
 }
 

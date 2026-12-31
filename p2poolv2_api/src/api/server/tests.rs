@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::dashboard::unix_now;
 use axum::extract::State;
 
 #[test]
@@ -20,6 +21,7 @@ use base64::Engine;
 use bitcoin::blockdata::constants::genesis_block;
 use bitcoin::hashes::Hash;
 use bitcoin::{Amount, Network, TxOut};
+use p2poolv2_lib::accounting::payout::simple_pplns::SimplePplnsShare;
 use p2poolv2_lib::accounting::stats::metrics;
 use p2poolv2_lib::address::share_owner::ShareOwner;
 use p2poolv2_lib::config::BitcoinCashNetwork;
@@ -33,7 +35,7 @@ use p2poolv2_lib::stratum::work::block_template::BlockTemplate;
 use p2poolv2_lib::stratum::work::coinbase::parse_address;
 use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
 use p2poolv2_lib::test_utils::{
-    TestShareBlockBuilder, setup_test_bitcoin_cash_chain_store_handle,
+    TestShareBlockBuilder, build_confirmed_test_chain, setup_test_bitcoin_cash_chain_store_handle,
     setup_test_chain_store_handle, store_test_header_chain, test_weak_share_on,
 };
 use std::collections::HashMap;
@@ -611,6 +613,44 @@ async fn test_pplns_shares_rejects_end_before_start() {
     assert!(result.is_err());
 }
 
+/// The message `/pplns_shares` refuses a time range with.
+async fn pplns_shares_refusal(start_time: Option<&str>, end_time: Option<&str>) -> String {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let query = Query(PplnsQuery {
+        limit: None,
+        start_time: start_time.map(str::to_string),
+        end_time: end_time.map(str::to_string),
+    });
+    match pplns_shares(State(state), query).await {
+        Err(ApiError::BadRequest(message)) => message,
+        Err(error) => panic!("expected a bad request, got {error:?}"),
+        Ok(_) => panic!("expected a bad request, got an answer"),
+    }
+}
+
+#[tokio::test]
+async fn test_pplns_shares_rejects_end_one_second_before_1970() {
+    let message = pplns_shares_refusal(None, Some("1969-12-31T23:59:59Z")).await;
+    assert_eq!(message, "end_time must not be before 1970");
+}
+
+#[tokio::test]
+async fn test_pplns_shares_rejects_start_one_second_before_1970() {
+    let message = pplns_shares_refusal(Some("1969-12-31T23:59:59Z"), None).await;
+    assert_eq!(message, "start_time must not be before 1970");
+}
+
+#[tokio::test]
+async fn test_pplns_shares_takes_the_first_and_last_second_it_can_be_asked_for() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let query = Query(PplnsQuery {
+        limit: None,
+        start_time: Some("1970-01-01T00:00:00Z".to_string()),
+        end_time: Some("9999-12-31T23:59:59Z".to_string()),
+    });
+    assert!(pplns_shares(State(state), query).await.is_ok());
+}
+
 #[tokio::test]
 async fn test_pplns_shares_defaults_limit() {
     let node_handle = NodeHandle::new_for_test();
@@ -819,38 +859,32 @@ async fn test_marked_script_credentials_get_no_challenge() {
     assert!(!response.headers().contains_key("www-authenticate"));
 }
 
-/// Start a real HTTP server on a random port and return (base_url, shutdown_tx).
+/// Start a real HTTP server on a random port and return (base_url, stop_sender).
 ///
 /// WebSocket upgrade tests need a real TCP connection because axum's
 /// WebSocketUpgrade extractor rejects non-upgradeable requests with 426.
-async fn start_test_server(state: Arc<AppState>) -> (String, oneshot::Sender<()>) {
+async fn start_test_server(state: Arc<AppState>) -> (String, watch::Sender<bool>) {
     start_test_server_with_web(state, WebOptions::default()).await
 }
 
 async fn start_test_server_with_web(
     state: Arc<AppState>,
     web: WebOptions,
-) -> (String, oneshot::Sender<()>) {
+) -> (String, watch::Sender<bool>) {
     let app = build_router_with_history(
         state.clone(),
         state.app_config.clone(),
         Arc::new(dashboard::history::HashrateHistory::default()),
         web,
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let listeners = TcpListenerSet::bind("127.0.0.1", 0, "Test server")
+        .await
+        .unwrap();
+    let base_url = format!("http://{}", listeners.first_local_addr().unwrap());
+    let (stop_sender, stop_receiver) = watch::channel(false);
+    tokio::spawn(serve(listeners, app, 10, stop_receiver));
 
-    tokio::spawn(async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-            .unwrap();
-    });
-
-    (format!("http://{addr}"), shutdown_tx)
+    (base_url, stop_sender)
 }
 
 #[tokio::test]
@@ -1252,6 +1286,33 @@ async fn test_peers_route_without_auth_returns_401_on_private_node() {
     assert_eq!(status, http::StatusCode::UNAUTHORIZED);
 }
 
+/// Both answer from public data, so a public node serves them to everybody.
+/// This one is on Bitcoin, which has neither.
+#[tokio::test]
+async fn test_share_ownership_routes_need_a_login_on_a_private_node_only() {
+    let (state, _temp_dir, _base64_credentials) = build_auth_test_state().await;
+    let private_app = build_router(state.clone(), state.app_config.clone());
+    let public_app = build_router_with_history(
+        state.clone(),
+        state.app_config.clone(),
+        Arc::new(dashboard::history::HashrateHistory::default()),
+        WebOptions {
+            public: true,
+            web_root: None,
+        },
+    );
+
+    let (private_address, _) = get_json(private_app.clone(), "/share_address?owner=q").await;
+    let (private_outputs, _) = get_json(private_app, "/share_utxos?address=q").await;
+    let (public_address, _) = get_json(public_app.clone(), "/share_address?owner=q").await;
+    let (public_outputs, _) = get_json(public_app, "/share_utxos?address=q").await;
+
+    assert_eq!(private_address, http::StatusCode::UNAUTHORIZED);
+    assert_eq!(private_outputs, http::StatusCode::UNAUTHORIZED);
+    assert_eq!(public_address, http::StatusCode::NOT_FOUND);
+    assert_eq!(public_outputs, http::StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn test_hashrate_route_serves_history() {
     let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
@@ -1304,12 +1365,260 @@ async fn test_hashrate_route_serves_accumulated_effort_work() {
 }
 
 #[tokio::test]
+async fn test_hashrate_route_computes_network_hashrate_from_chain_difficulty_over_one_minute_interval()
+ {
+    let (chain_store_handle, _store_temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+    let tip = KnownBchHeader {
+        height: 340_000,
+        header: bitcoin::block::Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: bitcoin::BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: 1_795_250_379,
+            bits: bitcoin::pow::CompactTarget::from_consensus(0x1d00_ffff),
+            nonce: 0,
+        },
+        ticks: 332_450 * 600 + (340_000 - 332_450) * 60,
+        next_interval: 60,
+    };
+    let tip_hash = tip.block_hash();
+    chain_store_handle.add_bch_headers(vec![tip]).await.unwrap();
+    chain_store_handle
+        .set_bch_best_chain(vec![(tip.height, tip_hash)], tip.height)
+        .await
+        .unwrap();
+    let state = build_test_state_on(NodeHandle::new_for_test(), chain_store_handle).await;
+    let expected_chain_difficulty = 114.927_215_558_402_24;
+    let expected_network_hashrate = expected_chain_difficulty * 4_294_967_296.0 / 60.0;
+    state.tracker_handle.set_network_difficulty(
+        bitcoin::pow::CompactTarget::from_consensus(0x1d00_ffff),
+        Some(expected_chain_difficulty),
+    );
+    let app = build_router(state.clone(), state.app_config.clone());
+
+    let (status, body) = get_json(app, "/hashrate?window=600").await;
+    assert_eq!(status, http::StatusCode::OK);
+    let reported_difficulty = body["network_difficulty"]
+        .as_f64()
+        .expect("network_difficulty must be present");
+    assert!((reported_difficulty - expected_chain_difficulty).abs() < 1e-6);
+    assert_eq!(body["block_interval_secs"].as_f64(), Some(60.0));
+    let reported_hashrate = body["network_hashrate"]
+        .as_f64()
+        .expect("network_hashrate must be present");
+    assert!(
+        (reported_hashrate - expected_network_hashrate).abs() / expected_network_hashrate < 1e-6,
+        "expected network hashrate {expected_network_hashrate}, got {reported_hashrate}"
+    );
+}
+
+#[tokio::test]
 async fn test_hashrate_route_rejects_out_of_range_window() {
     let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
     let app = build_router(state.clone(), state.app_config.clone());
 
     let (status, _) = get_json(app, "/hashrate?window=10").await;
     assert_eq!(status, http::StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_kpi_route_serves_scalars_with_history_fallbacks() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let history = Arc::new(dashboard::history::HashrateHistory::default());
+    history.push_sample(dashboard::history::Sample {
+        time: 1000,
+        pool: Some(5.0),
+        local: Some(2.0),
+        network: None,
+        miners: Some(1),
+        workers: Some(1),
+    });
+    history.push_sample(dashboard::history::Sample {
+        time: 1060,
+        pool: None,
+        local: None,
+        network: Some(7.0),
+        miners: Some(2),
+        workers: Some(3),
+    });
+    let oldest = FoundBlock {
+        bitcoin_height: 100,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"aa".repeat(32)).unwrap(),
+        share_blockhash: bitcoin::BlockHash::from_str(&"bb".repeat(32)).unwrap(),
+        bitcoin_time: 1_700_000_000,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    let newest = FoundBlock {
+        bitcoin_height: 101,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"cc".repeat(32)).unwrap(),
+        share_blockhash: bitcoin::BlockHash::from_str(&"dd".repeat(32)).unwrap(),
+        bitcoin_time: 1_700_000_600,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    state
+        .chain_store_handle
+        .record_accepted_found_block(oldest)
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .record_accepted_found_block(newest)
+        .await
+        .unwrap();
+    state
+        .metrics_handle
+        .increment_worker_count("bchtest:q".to_string(), "rig".to_string())
+        .await
+        .unwrap();
+    state
+        .metrics_handle
+        .record_share_accepted(
+            SimplePplnsShare {
+                user_id: 1,
+                difficulty: 10,
+                btcaddress: Some("bchtest:q".to_string()),
+                workername: Some("rig".to_string()),
+                n_time: 1_000,
+                job_id: "job".to_string(),
+                extranonce2: "extra".to_string(),
+                nonce: "nonce".to_string(),
+            },
+            110,
+        )
+        .await
+        .unwrap();
+    state.metrics_handle.record_share_rejected().await.unwrap();
+    state
+        .metrics_handle
+        .record_confirmed_share(1500.0)
+        .await
+        .unwrap();
+    state
+        .metrics_handle
+        .record_confirmed_share(2500.0)
+        .await
+        .unwrap();
+    let pool_target = bitcoin::pow::CompactTarget::from_consensus(0x1d00_ffff);
+    state.tracker_handle.set_pool_target(pool_target);
+    state.tracker_handle.set_network_difficulty(
+        bitcoin::pow::CompactTarget::from_consensus(0x1d00_ffff),
+        Some(600.0),
+    );
+    let app = build_router_with_history(
+        state.clone(),
+        state.app_config.clone(),
+        history,
+        WebOptions::default(),
+    );
+
+    let (status, body) = get_json(app, "/kpi").await;
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body["hashrate"]["pool_hashrate"], 5.0);
+    assert_eq!(body["hashrate"]["local_hashrate"]["value"], 2.0);
+    assert_eq!(body["hashrate"]["local_hashrate"]["sample_time"], 1000);
+    assert_eq!(body["hashrate"]["local_hashrate"]["window_secs"], 600);
+    assert_eq!(body["hashrate"]["network_hashrate"], 7.0);
+    assert_eq!(body["hashrate"]["network_difficulty"], 600.0);
+    let expected_implied = 7.0 * 600.0 / 4_294_967_296.0;
+    let implied = body["hashrate"]["network_difficulty_from_hashrate"]
+        .as_f64()
+        .expect("network_difficulty_from_hashrate must be present");
+    assert!((implied - expected_implied).abs() < 1e-15);
+    let expected_share_difficulty = bitcoin::Target::from_compact(pool_target).difficulty_float();
+    let share_difficulty = body["hashrate"]["share_difficulty"]
+        .as_f64()
+        .expect("share_difficulty must be present");
+    assert!((share_difficulty - expected_share_difficulty).abs() < 1e-9);
+    assert_eq!(body["hashrate"]["work_since_last_block"], 4000.0);
+    assert_eq!(body["hashrate"]["block_interval_secs"], 600.0);
+    assert_eq!(body["miners"]["miners_online"], 1);
+    assert_eq!(body["miners"]["workers_online"], 1);
+    assert_eq!(body["miners"]["accepted_shares_total"], 1);
+    assert_eq!(body["miners"]["rejected_shares_total"], 1);
+    assert!(body["chain"]["tip_height"].is_null());
+    assert_eq!(body["blocks"]["total"], 2);
+    assert_eq!(body["blocks"]["last_bitcoin_time"], 1_700_000_600);
+}
+
+#[tokio::test]
+async fn test_kpi_route_uses_hashrate_implied_difficulty_without_a_tracker_value() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let history = Arc::new(dashboard::history::HashrateHistory::default());
+    history.push_sample(dashboard::history::Sample {
+        time: 1000,
+        pool: Some(5.0),
+        local: None,
+        network: Some(7.0),
+        miners: Some(1),
+        workers: Some(1),
+    });
+    let app = build_router_with_history(
+        state.clone(),
+        state.app_config.clone(),
+        history,
+        WebOptions::default(),
+    );
+
+    let (status, body) = get_json(app, "/kpi").await;
+    assert_eq!(status, http::StatusCode::OK);
+    let expected_implied = 7.0 * 600.0 / 4_294_967_296.0;
+    let implied = body["hashrate"]["network_difficulty_from_hashrate"]
+        .as_f64()
+        .expect("network_difficulty_from_hashrate must be present");
+    assert!((implied - expected_implied).abs() < 1e-15);
+    assert_eq!(
+        body["hashrate"]["network_difficulty"],
+        body["hashrate"]["network_difficulty_from_hashrate"]
+    );
+}
+
+#[tokio::test]
+async fn test_kpi_route_reports_chain_tip_and_live_local_before_the_first_sample() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    state
+        .chain_store_handle
+        .init_or_setup_genesis(TestShareBlockBuilder::new().nonce(0xe9695791).build())
+        .await
+        .unwrap();
+    let app = build_router(state.clone(), state.app_config.clone());
+
+    let (status, body) = get_json(app, "/kpi").await;
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body["chain"]["tip_height"], 0);
+    assert_eq!(body["blocks"]["total"], 0);
+    assert!(body["blocks"]["last_bitcoin_time"].is_null());
+    assert!(body["hashrate"]["local_hashrate"]["value"].is_null());
+    assert!(body["hashrate"]["local_hashrate"]["sample_time"].is_null());
+    assert_eq!(body["hashrate"]["local_hashrate"]["window_secs"], 600);
+}
+
+#[tokio::test]
+async fn test_kpi_route_opens_on_public_node_without_auth() {
+    let (state, _temp_dir, _base64_credentials) = build_auth_test_state().await;
+    let app = build_router_with_history(
+        state.clone(),
+        state.app_config.clone(),
+        Arc::new(dashboard::history::HashrateHistory::default()),
+        WebOptions {
+            public: true,
+            web_root: None,
+        },
+    );
+
+    let (status, _) = get_json(app, "/kpi").await;
+    assert_eq!(status, http::StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_kpi_route_without_auth_returns_401_on_private_node() {
+    let (state, _temp_dir, _base64_credentials) = build_auth_test_state().await;
+    let app = build_router(state.clone(), state.app_config.clone());
+
+    let (status, _) = get_json(app, "/kpi").await;
+    assert_eq!(status, http::StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -1638,6 +1947,572 @@ async fn test_found_blocks_returns_newest_first_limited_by_num() {
     assert_eq!(blocks.len(), 2);
     assert_eq!(blocks[0]["bitcoin_height"], 101);
     assert_eq!(blocks[1]["bitcoin_height"], 100);
+}
+
+#[tokio::test]
+async fn test_found_blocks_summary_route_defaults_to_empty_summary() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let app = build_router(state.clone(), state.app_config.clone());
+
+    let (status, body) = get_json(app, "/found_blocks/summary").await;
+
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body["total"], 0);
+    assert!(body["blocks"].as_array().unwrap().is_empty());
+    assert_eq!(
+        body["effort_averages"],
+        serde_json::json!({
+            "newest_10": null,
+            "newest_50": null,
+            "newest_100": null,
+            "all": null,
+        })
+    );
+    assert!(body.get("window").is_none());
+}
+
+#[tokio::test]
+async fn test_found_blocks_summary_route_pages_newest_first_with_total() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let oldest = FoundBlock {
+        bitcoin_height: 100,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"aa".repeat(32)).unwrap(),
+        share_blockhash: bitcoin::BlockHash::from_str(&"bb".repeat(32)).unwrap(),
+        bitcoin_time: 1_700_000_000,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    let middle = FoundBlock {
+        bitcoin_height: 101,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"cc".repeat(32)).unwrap(),
+        share_blockhash: bitcoin::BlockHash::from_str(&"dd".repeat(32)).unwrap(),
+        bitcoin_time: 1_700_000_600,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    let newest = FoundBlock {
+        bitcoin_height: 102,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"ee".repeat(32)).unwrap(),
+        share_blockhash: bitcoin::BlockHash::from_str(&"ff".repeat(32)).unwrap(),
+        bitcoin_time: 1_700_001_200,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    state
+        .chain_store_handle
+        .record_accepted_found_block(oldest)
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .record_accepted_found_block(middle)
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .record_accepted_found_block(newest)
+        .await
+        .unwrap();
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks/summary",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body["total"], 3);
+    let blocks = body["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0]["bitcoin_height"], 102);
+    assert_eq!(blocks[1]["bitcoin_height"], 101);
+    assert_eq!(blocks[2]["bitcoin_height"], 100);
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks/summary?num=2",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body["total"], 3);
+    let blocks = body["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0]["bitcoin_height"], 102);
+    assert_eq!(blocks[1]["bitcoin_height"], 101);
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks/summary?num=1&offset=1",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body["total"], 3);
+    let blocks = body["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0]["bitcoin_height"], 101);
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks/summary?offset=3",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body["total"], 3);
+    assert!(body["blocks"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_found_blocks_summary_route_reports_effort_averages_skipping_missing_snapshots() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let oldest = FoundBlock {
+        bitcoin_height: 100,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"aa".repeat(32)).unwrap(),
+        share_blockhash: bitcoin::BlockHash::from_str(&"bb".repeat(32)).unwrap(),
+        bitcoin_time: 1_700_000_000,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    let middle = FoundBlock {
+        bitcoin_height: 101,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"cc".repeat(32)).unwrap(),
+        share_blockhash: bitcoin::BlockHash::from_str(&"dd".repeat(32)).unwrap(),
+        bitcoin_time: 1_700_000_600,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    let newest = FoundBlock {
+        bitcoin_height: 102,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"ee".repeat(32)).unwrap(),
+        share_blockhash: bitcoin::BlockHash::from_str(&"ff".repeat(32)).unwrap(),
+        bitcoin_time: 1_700_001_200,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    state
+        .chain_store_handle
+        .record_accepted_found_block(oldest)
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .record_accepted_found_block(middle.clone())
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .record_accepted_found_block(newest.clone())
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .set_accepted_found_block_effort(
+            middle.bitcoin_blockhash,
+            EffortSnapshot {
+                work: 200.0,
+                network_difficulty: Some(10.0),
+            },
+        )
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .set_accepted_found_block_effort(
+            newest.bitcoin_blockhash,
+            EffortSnapshot {
+                work: 100.0,
+                network_difficulty: Some(10.0),
+            },
+        )
+        .await
+        .unwrap();
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks/summary",
+    )
+    .await;
+
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(
+        body["effort_averages"],
+        serde_json::json!({
+            "newest_10": 15.0,
+            "newest_50": 15.0,
+            "newest_100": 15.0,
+            "all": 15.0,
+        })
+    );
+    assert_eq!(body["blocks"][0]["effort"]["work"], 100.0);
+}
+
+#[tokio::test]
+async fn test_found_blocks_summary_route_rejects_invalid_num_and_window() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks/summary?num=0",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("num must be between 1 and 100")
+    );
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks/summary?num=101",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("num must be between 1 and 100")
+    );
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks/summary?window=0",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("window must be between 1 and")
+    );
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks/summary?window=31536001",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("window must be between 1 and")
+    );
+}
+
+#[tokio::test]
+async fn test_found_blocks_summary_route_builds_window_chart_points_and_tag_counts() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let blocks = build_confirmed_test_chain(&state.chain_store_handle, 4).await;
+    let now = unix_now();
+    let recent_time = (now - 10) as u32;
+    let older_time = (now - 1000) as u32;
+    let recent = FoundBlock {
+        bitcoin_height: 101,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"aa".repeat(32)).unwrap(),
+        share_blockhash: blocks[1].block_hash(),
+        bitcoin_time: recent_time,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    let older = FoundBlock {
+        bitcoin_height: 100,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"bb".repeat(32)).unwrap(),
+        share_blockhash: bitcoin::BlockHash::from_str(&"cc".repeat(32)).unwrap(),
+        bitcoin_time: older_time,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    state
+        .chain_store_handle
+        .record_accepted_found_block(older)
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .record_accepted_found_block(recent)
+        .await
+        .unwrap();
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks/summary?window=100",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(
+        body["window"],
+        serde_json::json!({
+            "seconds": 100,
+            "chart_blocks": [{
+                "bitcoin_height": 101,
+                "bitcoin_time": recent_time,
+            }],
+            "tag_counts": [{
+                "tag": "P2Poolv2",
+                "count": 1,
+            }],
+        })
+    );
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks/summary?window=2000",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body["window"]["seconds"], 2000);
+    assert_eq!(
+        body["window"]["chart_blocks"],
+        serde_json::json!([
+            {
+                "bitcoin_height": 101,
+                "bitcoin_time": recent_time,
+            },
+            {
+                "bitcoin_height": 100,
+                "bitcoin_time": older_time,
+            },
+        ])
+    );
+    assert_eq!(
+        body["window"]["tag_counts"],
+        serde_json::json!([
+            {
+                "tag": "P2Poolv2",
+                "count": 1,
+            },
+            {
+                "tag": null,
+                "count": 1,
+            },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn test_found_block_route_returns_an_accepted_block_with_its_tag() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let blocks = build_confirmed_test_chain(&state.chain_store_handle, 4).await;
+    let blockhash = bitcoin::BlockHash::from_str(&"aa".repeat(32)).unwrap();
+    let found = FoundBlock {
+        bitcoin_height: 101,
+        bitcoin_blockhash: blockhash,
+        share_blockhash: blocks[1].block_hash(),
+        bitcoin_time: 1_700_000_000,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    state
+        .chain_store_handle
+        .record_accepted_found_block(found)
+        .await
+        .unwrap();
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        &format!("/found_block?hash={blockhash}"),
+    )
+    .await;
+
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body["bitcoin_height"], 101);
+    assert_eq!(body["bitcoin_blockhash"], blockhash.to_string());
+    assert_eq!(body["share_blockhash"], blocks[1].block_hash().to_string());
+    assert_eq!(body["coinbase_tag"], "P2Poolv2");
+}
+
+#[tokio::test]
+async fn test_found_block_route_rejects_missing_and_malformed_hashes() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_block",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "hash is required");
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_block?hash=nothex",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid blockhash 'nothex'")
+    );
+}
+
+#[tokio::test]
+async fn test_found_block_route_answers_404_for_unknown_and_orphaned_blocks() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let unknown_hash = bitcoin::BlockHash::from_str(&"aa".repeat(32)).unwrap();
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        &format!("/found_block?hash={unknown_hash}"),
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::NOT_FOUND);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains(&unknown_hash.to_string())
+    );
+
+    let orphaned_hash = bitcoin::BlockHash::from_str(&"cc".repeat(32)).unwrap();
+    let orphaned = FoundBlock {
+        bitcoin_height: 100,
+        bitcoin_blockhash: orphaned_hash,
+        share_blockhash: bitcoin::BlockHash::from_str(&"dd".repeat(32)).unwrap(),
+        bitcoin_time: 1_700_000_000,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    state
+        .chain_store_handle
+        .record_accepted_found_block(orphaned.clone())
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .record_orphaned_found_block(orphaned)
+        .await
+        .unwrap();
+
+    let (status, _) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        &format!("/found_block?hash={orphaned_hash}"),
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_found_block_shares_route_returns_empty_for_missing_and_blank_hashes() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_block_shares",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body, serde_json::json!([]));
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_block_shares?hashes=%20%20",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body, serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn test_found_block_shares_route_keeps_accepted_shares_in_input_order() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let template = TestShareBlockBuilder::new().build().header;
+    let hashes =
+        store_test_header_chain(&state.chain_store_handle, &template, 3, |depth, header| {
+            header.bitcoin_height = 100 + u64::from(depth);
+            header.bitcoin_header.time = 1_700_000_000 + depth;
+            header.bitcoin_header.nonce = depth;
+        });
+    let accepted_header = state
+        .chain_store_handle
+        .get_share_header(&hashes[1])
+        .unwrap();
+    let orphaned_header = state
+        .chain_store_handle
+        .get_share_header(&hashes[2])
+        .unwrap();
+    let accepted_found = FoundBlock {
+        bitcoin_height: accepted_header.bitcoin_height,
+        bitcoin_blockhash: accepted_header.bitcoin_header.block_hash(),
+        share_blockhash: hashes[1],
+        bitcoin_time: accepted_header.bitcoin_header.time,
+        miner_bitcoin_address: accepted_header.miner_bitcoin_address.to_string(),
+        effort: None,
+    };
+    let orphaned_found = FoundBlock {
+        bitcoin_height: orphaned_header.bitcoin_height,
+        bitcoin_blockhash: orphaned_header.bitcoin_header.block_hash(),
+        share_blockhash: hashes[2],
+        bitcoin_time: orphaned_header.bitcoin_header.time,
+        miner_bitcoin_address: orphaned_header.miner_bitcoin_address.to_string(),
+        effort: None,
+    };
+    state
+        .chain_store_handle
+        .record_accepted_found_block(accepted_found)
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .record_accepted_found_block(orphaned_found.clone())
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .record_orphaned_found_block(orphaned_found)
+        .await
+        .unwrap();
+    let missing = bitcoin::BlockHash::from_str(&"77".repeat(32)).unwrap();
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        &format!(
+            "/found_block_shares?hashes={},{},{},{}",
+            hashes[0], hashes[2], missing, hashes[1]
+        ),
+    )
+    .await;
+
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body, serde_json::json!([hashes[1].to_string()]));
+}
+
+#[tokio::test]
+async fn test_found_block_shares_route_rejects_malformed_empty_and_oversized_batches() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_block_shares?hashes=nothex",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid blockhash 'nothex'")
+    );
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_block_shares?hashes=,",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "Invalid empty blockhash in hashes");
+
+    let hash = "aa".repeat(32);
+    let many_hashes = format!("{hash}{}", format!(",{hash}").repeat(100));
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        &format!("/found_block_shares?hashes={many_hashes}"),
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("at most 100"));
 }
 
 #[tokio::test]

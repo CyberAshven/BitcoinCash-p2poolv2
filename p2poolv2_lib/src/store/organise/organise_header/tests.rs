@@ -124,7 +124,7 @@ fn test_organise_header_reorg_forgets_refused_reorgs() {
         .refused_reorgs
         .lock()
         .unwrap()
-        .insert(share1.block_hash(), 0);
+        .insert(share1.block_hash(), (genesis.block_hash(), 0));
 
     let mut batch = Store::get_write_batch();
     let result = store

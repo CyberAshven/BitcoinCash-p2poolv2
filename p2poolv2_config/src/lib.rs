@@ -9,12 +9,13 @@ pub use p2poolv2_coinbase_tag as coinbase_tag;
 
 use bitcoin::base58;
 use bitcoin::secp256k1::{Keypair, Secp256k1, SecretKey};
-use bitcoin::{Address, Network};
+use bitcoin::{Address, BlockHash, Network};
 use bitcoindrpc::BitcoinRpcConfig;
 use p2poolv2_wallet::Address as ShareAddress;
 use p2poolv2_wallet::bch_share::{self, BchShareAddress, BchShareNetwork};
 pub use p2poolv2_wallet::payout_address::PayoutAddress;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::marker::PhantomData;
 use std::net::SocketAddr;
 use std::str::FromStr;
@@ -384,6 +385,199 @@ impl BitcoinCashNetwork {
             BitcoinCashNetwork::Regtest => None,
         }
     }
+
+    /// A confirmed share compiled into this release for `self`, if any.
+    ///
+    /// Returns `None` on regtest, whose share chains are local, and on
+    /// networks that do not yet have a pinned share.
+    pub fn trusted_share(self) -> Result<Option<TrustedShare>, ConfigError> {
+        let entry = match self {
+            BitcoinCashNetwork::Mainnet => BUILTIN_TRUSTED_SHARE_MAINNET,
+            BitcoinCashNetwork::Chipnet => BUILTIN_TRUSTED_SHARE_CHIPNET,
+            BitcoinCashNetwork::Scalenet => BUILTIN_TRUSTED_SHARE_SCALENET,
+            BitcoinCashNetwork::Regtest => None,
+        };
+        entry
+            .map(BuiltInTrustedShare::try_to_trusted_share)
+            .transpose()
+    }
+}
+
+/// Maximum age of a built-in release trusted share at release time: 7 days.
+pub const RELEASE_TRUSTED_SHARE_MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// Maximum amount a built-in trusted share timestamp may lie ahead of the
+/// release clock: 2 hours.
+const RELEASE_TRUSTED_SHARE_MAX_FUTURE_SECS: u64 = 2 * 60 * 60;
+
+/// Where a trusted share came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustedShareSource {
+    /// Compiled into this release for the network.
+    BuiltIn,
+    /// Set by the operator via `[network] trusted_share`.
+    Config,
+}
+
+/// Compile-time built-in trusted share entry for a Bitcoin Cash network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltInTrustedShare {
+    /// Share chain height (must be at least 1; height 0 is genesis).
+    pub height: u32,
+    /// Expected share block hash in standard display hex order.
+    pub hash: &'static str,
+    /// Share header timestamp in Unix seconds.
+    pub time: u64,
+}
+
+impl BuiltInTrustedShare {
+    /// Convert this compile-time constant into a validated [`TrustedShare`].
+    pub fn try_to_trusted_share(self) -> Result<TrustedShare, ConfigError> {
+        if self.height == 0 {
+            return Err(ConfigError {
+                message: "built-in trusted share height must be at least 1 (height 0 is genesis)"
+                    .to_string(),
+            });
+        }
+        let hash = BlockHash::from_str(self.hash).map_err(|error| ConfigError {
+            message: format!(
+                "invalid built-in trusted share hash \"{}\": {error}",
+                self.hash
+            ),
+        })?;
+        Ok(TrustedShare {
+            height: self.height,
+            hash,
+            source: TrustedShareSource::BuiltIn,
+            time: Some(self.time),
+        })
+    }
+}
+
+/// A share height and hash a node trusts to lie on the share chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrustedShare {
+    /// Share chain height (must be at least 1; height 0 is genesis).
+    pub height: u32,
+    /// Expected share block hash at `height`.
+    pub hash: BlockHash,
+    /// Whether this entry came from the release or from `[network] trusted_share`.
+    pub source: TrustedShareSource,
+    /// Share header timestamp in Unix seconds when known ahead of sync.
+    pub time: Option<u64>,
+}
+
+impl TrustedShare {
+    /// Parse an operator-supplied `"HEIGHT:HASH"` string.
+    pub fn parse(value: &str) -> Result<Self, ConfigError> {
+        let (height_text, hash_text) = value.split_once(':').ok_or_else(|| ConfigError {
+            message: format!("expected \"HEIGHT:HASH\", got \"{value}\""),
+        })?;
+        if height_text.is_empty() || !height_text.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(ConfigError {
+                message: format!("invalid trusted share height \"{height_text}\""),
+            });
+        }
+        let height = height_text.parse::<u32>().map_err(|error| ConfigError {
+            message: format!("invalid trusted share height \"{height_text}\": {error}"),
+        })?;
+        if height == 0 {
+            return Err(ConfigError {
+                message: "trusted share height must be at least 1 (height 0 is genesis)"
+                    .to_string(),
+            });
+        }
+        let hash = BlockHash::from_str(hash_text).map_err(|error| ConfigError {
+            message: format!("invalid trusted share hash \"{hash_text}\": {error}"),
+        })?;
+        Ok(Self {
+            height,
+            hash,
+            source: TrustedShareSource::Config,
+            time: None,
+        })
+    }
+}
+
+impl fmt::Display for TrustedShare {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}:{}", self.height, self.hash)
+    }
+}
+
+/// Mainnet has not started yet (after 15 May 2027). After launch, set a
+/// trusted share on day 2 or 3, refresh after two weeks, and refresh on
+/// every release.
+pub const BUILTIN_TRUSTED_SHARE_MAINNET: Option<BuiltInTrustedShare> = None;
+
+/// Verified confirmed chipnet share (height 107,595, over 8,640 shares below
+/// the tip on 2026-12-31; header time 2026-12-30 11:17:46 UTC).
+pub const BUILTIN_TRUSTED_SHARE_CHIPNET: Option<BuiltInTrustedShare> = Some(BuiltInTrustedShare {
+    height: 107_595,
+    hash: "142f6156eab3e7189166a995581a1c2cb5af7ebe8656d21892b6dfb184d17d9b",
+    time: 1_798_629_466,
+});
+
+/// Scalenet reorgs back to height 10,000 periodically and has no permanent
+/// share chain.
+pub const BUILTIN_TRUSTED_SHARE_SCALENET: Option<BuiltInTrustedShare> = None;
+
+/// Whether a built-in trusted share timestamp is fresh enough for a release
+/// cut at `now_secs` (at most 7 days old and at most 2 hours ahead of UTC).
+pub fn is_trusted_share_fresh_for_release(share_time: u64, now_secs: u64) -> bool {
+    share_time <= now_secs.saturating_add(RELEASE_TRUSTED_SHARE_MAX_FUTURE_SECS)
+        && now_secs.saturating_sub(share_time) <= RELEASE_TRUSTED_SHARE_MAX_AGE_SECS
+}
+
+/// Combine the built-in release trusted share (when present on Bitcoin Cash)
+/// with the operator-supplied `[network] trusted_share` entry.
+///
+/// Both apply when present. Conflicting hashes at the same height return an
+/// error; identical entries at the same height keep the built-in entry so its
+/// known timestamp is preserved.
+pub fn resolve_trusted_shares(
+    chain: Chain,
+    bitcoin_cash_network: Option<BitcoinCashNetwork>,
+    configured: Option<&str>,
+) -> Result<Vec<TrustedShare>, ConfigError> {
+    let built_in = if chain == Chain::BitcoinCash {
+        bitcoin_cash_network
+            .map(BitcoinCashNetwork::trusted_share)
+            .transpose()?
+            .flatten()
+    } else {
+        None
+    };
+    let operator = configured.map(TrustedShare::parse).transpose()?;
+    let mut resolved = Vec::with_capacity(2);
+    match (built_in, operator) {
+        (Some(built_in_share), Some(operator_share))
+            if built_in_share.height == operator_share.height
+                && built_in_share.hash != operator_share.hash =>
+        {
+            return Err(ConfigError {
+                message: format!(
+                    "trusted_share at height {} ({}) conflicts with built-in share ({})",
+                    operator_share.height, operator_share.hash, built_in_share.hash
+                ),
+            });
+        }
+        (Some(built_in_share), Some(operator_share))
+            if built_in_share.height == operator_share.height =>
+        {
+            resolved.push(built_in_share);
+        }
+        (Some(built_in_share), Some(operator_share)) => {
+            resolved.push(built_in_share);
+            resolved.push(operator_share);
+        }
+        (Some(built_in_share), None) => resolved.push(built_in_share),
+        (None, Some(operator_share)) => resolved.push(operator_share),
+        (None, None) => {}
+    }
+    resolved.sort_by_key(|share| share.height);
+    Ok(resolved)
 }
 
 /// Marker type for raw (unparsed) StratumConfig state
@@ -500,8 +694,10 @@ pub struct StratumConfig<State = Raw> {
     /// every client, which then gets `SetupConnection.Error`
     /// `unsupported-feature-flags` naming the `DECLARE_TX_DATA` flag it must
     /// set. Full-Template declarations, whose blocks the node checks, are
-    /// always taken. A node without that rule, on Bitcoin or in Hydrapool
-    /// mode, refuses Coinbase-Only whatever this says.
+    /// always taken. Out-of-band transactions held by the node are not in
+    /// Coinbase-Only blocks; Full-Template clients need the out-of-band
+    /// service on their side. A node without that rule, on Bitcoin or in
+    /// Hydrapool mode, refuses Coinbase-Only whatever this says.
     #[serde(default = "default_sv2_coinbase_only")]
     pub sv2_coinbase_only: bool,
     /// Where block templates come from. `rpc`, the default and what every
@@ -1738,6 +1934,10 @@ pub struct NetworkConfig {
     /// lookup needs them. 0 turns both off.
     #[serde(default = "default_target_outgoing_peers")]
     pub target_outgoing_peers: u32,
+    /// Optional operator-supplied trusted share checkpoint in `"HEIGHT:HASH"`
+    /// form. Combined with the release built-in trusted share when both exist.
+    #[serde(default)]
+    pub trusted_share: Option<String>,
 }
 
 /// A network the node can dial peers on, named as Bitcoin Cash Node names
@@ -2015,6 +2215,7 @@ impl Default for NetworkConfig {
             nostr_relays: default_nostr_relays(),
             nostr_announce: true,
             target_outgoing_peers: default_target_outgoing_peers(),
+            trusted_share: None,
         }
     }
 }
@@ -2295,9 +2496,14 @@ impl OutOfBandPreset {
 ///
 /// On by default on a Bitcoin Cash P2Pool node whose templates hold their
 /// transactions (`template_source = "rpc"` or `"sv2"`); off with
-/// `"rpc_light"`, whose node keeps the transactions. The protections for
-/// 0-conf (the public mempool wins, no replacement, clean jobs) have no
-/// setting. Every other value has a default worked out in the lab.
+/// `"rpc_light"`, whose node keeps the transactions. The service inserts
+/// held transactions into this node's templates, so standard SV2 jobs carry
+/// them. Job Declaration clients build their own template: Coinbase-Only
+/// blocks never carry them, and Full-Template clients need the service on
+/// their side. A Template Provider's transactions do not make way for a held
+/// one. The protections for 0-conf (the public mempool wins, no replacement,
+/// clean jobs) have no setting. Every other value has a default worked out in
+/// the lab.
 #[derive(Debug, Deserialize, Clone, PartialEq)]
 pub struct OutOfBandConfig {
     /// "Earn extra fees from special transactions", and how eagerly.
@@ -2367,17 +2573,26 @@ pub struct OutOfBandConfig {
     /// setting for when it drops `-beta`.
     #[serde(default = "default_out_of_band_double_spend_proof_message")]
     pub double_spend_proof_message: String,
-    /// The file with the share key this node signs its own notes with, in
-    /// WIF: the key of the share address (`p2pool:`) its miner's shares are
-    /// owned by. Without it the node announces nothing with a note of its
-    /// own (`"announce": "fast"`); it still takes and passes on the pool's.
+    /// Optional file for a dedicated relayer key, for a node that chooses to
+    /// announce transactions for other miners. This is the opt-in relayer
+    /// role: it signs the node's offers and the notes for other miners, and
+    /// earns the relaying room those roles get. The node makes a new 32-byte
+    /// secret key in this file on the first start with this path set, mode
+    /// 600, and logs the share address that goes with it; an existing file
+    /// must hold exactly 32 raw bytes, never a wallet key export or other text. That share
+    /// address is where the key's work comes from: point a miner's `p2p=` at
+    /// it so the key owns shares in the last week. It is never the miner's
+    /// wallet key: sending from the node's own page signs a ticket in the
+    /// miner's wallet and needs no key here. The key can spend shares of its
+    /// own share address, so let only the node read the file (mode 600).
+    /// Without it the node announces nothing for others and carries no
+    /// offers.
     #[serde(default)]
-    pub share_key_path: Option<String>,
-    /// Announce another miner's payload with this node's share key, for free,
-    /// when a miner with work asks (`"announce": "private"` on that miner's
-    /// node, or a line signed in a wallet on a public node's page). That uses
-    /// at most half of what this key may lose in a week.
-    /// Off without `share_key_path`.
+    pub relayer_key_path: Option<String>,
+    /// Announce another miner's payload with the relayer key, for free, when
+    /// a miner with work asks, or when a public page visitor signs for it.
+    /// That uses at most half of what the relayer key may lose in a week.
+    /// Off without `relayer_key_path`.
     #[serde(default = "default_true")]
     pub relay_swap: bool,
     /// Announce anyone's payload that pays this many satoshis to
@@ -2469,7 +2684,7 @@ impl Default for OutOfBandConfig {
             envelope_price_per_kb: default_out_of_band_envelope_price_per_kb(),
             envelope_max_claimed_bytes_per_block: default_out_of_band_max_held_bytes(),
             double_spend_proof_message: default_out_of_band_double_spend_proof_message(),
-            share_key_path: None,
+            relayer_key_path: None,
             relay_swap: true,
             relay_price: 0,
             relay_address: None,
@@ -2679,11 +2894,29 @@ impl Config {
         loaded.validate_submit_nodes()?;
         loaded.validate_tor_proxy()?;
         loaded.validate_freedom_names_dns()?;
+        loaded.validate_trusted_share()?;
         loaded.validate_api_port()?;
         loaded.validate_api_auth()?;
         loaded.validate_max_requests_per_second()?;
         loaded.validate_stratum_difficulties()?;
         Ok(loaded.with_bitcoin_cash_network_derived())
+    }
+
+    /// Return the resolved trusted shares (release built-in plus any
+    /// operator-configured `[network] trusted_share`).
+    pub fn trusted_shares(&self) -> Result<Vec<TrustedShare>, ConfigError> {
+        resolve_trusted_shares(
+            self.stratum.chain,
+            self.stratum.bitcoin_cash_network,
+            self.network.trusted_share.as_deref(),
+        )
+    }
+
+    /// Refuse an invalid or conflicting `[network] trusted_share` setting.
+    fn validate_trusted_share(&self) -> Result<(), config::ConfigError> {
+        self.trusted_shares().map(|_| ()).map_err(|error| {
+            config::ConfigError::Message(format!("[network] trusted_share: {}", error.message))
+        })
     }
 
     /// Refuse a `[network] freedom_names_dns` that is not `ip:port`, port 0

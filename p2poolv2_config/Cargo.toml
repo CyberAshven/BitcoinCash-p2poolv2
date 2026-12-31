@@ -32,3 +32,6 @@ tokio-test = { workspace = true }
 [lib]
 name = "p2poolv2_config"
 path = "src/lib.rs"
+
+[lints]
+workspace = true

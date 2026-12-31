@@ -17,7 +17,10 @@ publish.workspace = true
 p2poolv2_lib = { workspace = true }
 bitcoin = { workspace = true }
 axum = { version = "0.8", features = ["ws"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
 tokio = { workspace = true }
+tokio-util = { workspace = true, features = ["io"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 base64 = { workspace = true }
@@ -28,8 +31,20 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 time = { workspace = true }
 subtle = "2"
-tower-http = { version = "0.7", features = ["cors", "csrf", "fs", "compression-gzip"] }
+tower-http = { version = "0.7", features = ["cors", "csrf", "fs", "compression-gzip", "timeout"] }
 maud = "0.28"
+futures = { workspace = true }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+nostr = { version = "0.45.5", default-features = false, features = ["std", "nip44", "nip59", "os-rng"] }
+qrcodegen = "1.8.0"
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
+hkdf = "0.13"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "zeroize"] }
+bs58 = "0.5"
+getrandom = "0.4"
+aes-gcm = "0.11"
+flate2 = "1"
 
 [dev-dependencies]
 p2poolv2_lib = { workspace = true, features = ["test-utils"] }
@@ -47,3 +62,6 @@ reqwest = { workspace = true, features = ["json"] }
 [lib]
 name = "p2poolv2_api"
 path = "src/lib.rs"
+
+[lints]
+workspace = true

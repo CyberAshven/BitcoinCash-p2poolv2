@@ -1455,13 +1455,26 @@ fn wire_vector_handshake_message_version_1_height_42_tip_h5() {
     assert_eq!(decoded.payload, message);
 }
 
+/// What a node whose out-of-band claims name no share chain sends.
+#[test]
+fn wire_vector_handshake_message_version_2_height_42_tip_h5() {
+    check_frame(
+        "handshake_message_version_2_height_42_tip_h5",
+        Message::Handshake(HandshakeData {
+            tip_height: 42,
+            tip_hash: BlockHash::from_str(&wire_input("H5")).unwrap(),
+            message_version: Some(2),
+        }),
+    );
+}
+
 /// What a Bitcoin Cash node sends: its handshake with
 /// `BCH_MESSAGE_VERSION`.
 #[test]
-fn wire_vector_handshake_message_version_2_height_42_tip_h5() {
-    assert_eq!(BCH_MESSAGE_VERSION, 2);
+fn wire_vector_handshake_message_version_3_height_42_tip_h5() {
+    assert_eq!(BCH_MESSAGE_VERSION, 3);
     check_frame(
-        "handshake_message_version_2_height_42_tip_h5",
+        "handshake_message_version_3_height_42_tip_h5",
         Message::Handshake(HandshakeData {
             tip_height: 42,
             tip_hash: BlockHash::from_str(&wire_input("H5")).unwrap(),
@@ -1499,7 +1512,7 @@ fn out_of_band_vector<T: bitcoin::consensus::Decodable>(list: &str, name: &str) 
 
 #[test]
 fn wire_vector_out_of_band_notes_one() {
-    let note = out_of_band_vector("claims", "chipnet_note_compressed_key");
+    let note = out_of_band_vector("claims", "chipnet_note");
     check_frame(
         "out_of_band_notes_one",
         Message::OutOfBand(OutOfBandMessage::Notes(vec![note])),
@@ -1515,11 +1528,11 @@ fn wire_vector_out_of_band_offer() {
     );
 }
 
-/// The request is the claim `chipnet_request_compressed_key`, and the paid
-/// one the same claim without its first two bytes, key and signature.
+/// The request is the claim `chipnet_request`, and the paid one the same
+/// claim without its first two bytes, signature and key hash.
 #[test]
 fn wire_vector_out_of_band_swap() {
-    let request: SignedClaim = out_of_band_vector("claims", "chipnet_request_compressed_key");
+    let request: SignedClaim = out_of_band_vector("claims", "chipnet_request");
     check_frame(
         "out_of_band_relay_t",
         Message::OutOfBand(OutOfBandMessage::Relay(request.claim)),

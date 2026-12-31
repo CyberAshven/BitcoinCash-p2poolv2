@@ -210,6 +210,8 @@ pub async fn seed_nodes(network: BitcoinCashNetwork) -> Vec<Multiaddr> {
 #[derive(Debug, Clone)]
 pub struct PoolRoute {
     pub network: bitcoin::Network,
+    /// The Bitcoin Cash network, for the text a wallet signs.
+    pub bitcoin_cash_network: BitcoinCashNetwork,
     pub chain: Chain,
     pub genesis_hash: BlockHash,
     /// `host:port` of a SOCKS5 proxy, Tor's, every connection goes through,
@@ -301,6 +303,7 @@ impl Errand<'_> {
         &self,
         said: &OutOfBandMessage,
         peer: &PeerId,
+        network: BitcoinCashNetwork,
         genesis: BlockHash,
     ) -> Option<Result<Option<(PeerId, SignedOffer)>, NotTaken>> {
         match (self, said) {
@@ -317,7 +320,7 @@ impl Errand<'_> {
                     // The sender's own request comes back as no note.
                     note.purpose == Purpose::Note
                         && note.claim.id == parcel.id
-                        && note.is_signed(genesis)
+                        && note.is_signed(network, genesis)
                 })
                 .then_some(Ok(None)),
             (Self::Bring(parcel), OutOfBandMessage::Declined(id)) if parcel.is_request => {
@@ -488,7 +491,12 @@ async fn visit(
                                 Message::Ack
                             }
                             Message::OutOfBand(request) => {
-                                outcome = errand.outcome(request, &peer, route.genesis_hash);
+                                outcome = errand.outcome(
+                                    request,
+                                    &peer,
+                                    route.bitcoin_cash_network,
+                                    route.genesis_hash,
+                                );
                                 let answer = match errand {
                                     Errand::Bring(parcel) => parcel.shelf.answer(&peer, request),
                                     Errand::AskOffer => None,

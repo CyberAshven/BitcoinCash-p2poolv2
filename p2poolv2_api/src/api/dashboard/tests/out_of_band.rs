@@ -8,20 +8,26 @@
 use super::*;
 use crate::api::dashboard::out_of_band::{FORM, PAGE};
 use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use bitcoin::hashes::Hash;
-use bitcoin::secp256k1::SecretKey;
+use bitcoin::secp256k1::{Message, Secp256k1, SecretKey};
+use bitcoin::sign_message::{MessageSignature, signed_msg_hash};
 use bitcoin::{NetworkKind, PrivateKey};
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::node::SwarmSend;
 use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
 use p2poolv2_lib::out_of_band::envelope::EnvelopeSettings;
+use p2poolv2_lib::out_of_band::note::{Claim, Purpose};
 use p2poolv2_lib::out_of_band::notes::NotesNetwork;
 use p2poolv2_lib::out_of_band::notes::book::NotesSettings;
 use p2poolv2_lib::out_of_band::offer::Offer;
+use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::service::{
-    Accepted, News, OutOfBandCmd, OutOfBandHandle, OutOfBandStatus, Placed, Quote,
+    Accepted, Fate, News, OutOfBandCmd, OutOfBandHandle, OutOfBandStatus, Placed, Quote, Settled,
+    Tip,
 };
+use p2poolv2_lib::out_of_band::voucher;
 use p2poolv2_lib::shares::bch_trade::TradeKey;
 use p2poolv2_lib::store::found_block::FoundBlock;
 use p2poolv2_lib::store::mined_payload::MinedPayload;
@@ -201,7 +207,7 @@ async fn a_long_check_hides_nothing_of_what_the_notes_say() {
     let (status, page, _) = get(&state, FORM).await;
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains("This node is busy with a check"));
-    assert!(page.contains("Your mining key"));
+    assert!(page.contains("Relayer key"));
 }
 
 #[tokio::test]
@@ -470,4 +476,144 @@ async fn a_node_with_the_service_off_has_nothing_mined_to_report() {
     let (state, _store, _metrics) = build_state(None, None).await;
     let (status, _, _) = get(&state, "/out_of_band/mined").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// Percent-encode a form value, so a base64 signature survives the POST.
+fn form_value(text: &str) -> String {
+    text.bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() {
+                (byte as char).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_operator_wallet_connection_waits_for_the_share_count() {
+    for field in ["walletconnect=fast", "cashconnect=fast"] {
+        let (state, _requests, _folders) = build_state_with_service(None).await;
+        let body = format!("transactions={TRANSACTION}&{field}");
+        let (status, page, headers) = post_form(&state, WebOptions::default(), &[], body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(page.contains("counting the shares"), "{page}");
+        assert!(!headers.contains_key(header::LOCATION));
+        let out_of_band = state.out_of_band.as_ref().unwrap();
+        let start = if field.starts_with("walletconnect") {
+            crate::api::dashboard::out_of_band::walletconnect::start_operator(
+                out_of_band,
+                TRANSACTION,
+                "fast",
+                BitcoinCashNetwork::Chipnet,
+            )
+            .await
+        } else {
+            crate::api::dashboard::out_of_band::cashconnect::start_operator(
+                out_of_band,
+                TRANSACTION,
+                "fast",
+                BitcoinCashNetwork::Chipnet,
+            )
+            .await
+        };
+        assert!(start.unwrap_err().contains("counting the shares"));
+    }
+}
+
+/// The operator's own page signs the ticket in the miner's wallet; the node
+/// sends that signature to the pool with no key of its own.
+#[tokio::test]
+async fn the_operators_wallet_signature_sends_the_ticket_to_the_service() {
+    let (state, mut requests, news, _folders) =
+        build_state_with_offer(None, Offer::default(), None).await;
+    news.tip.send_replace(Some(Tip {
+        next_height: 960_005,
+        reward: 312_500_000,
+        interval: Duration::from_secs(600),
+        largest_payload: 31_998_919,
+        commits: Vec::new(),
+    }));
+    let notes = &state.out_of_band.as_ref().unwrap().notes;
+    while notes.status().await.unwrap().next_height == 0 {
+        tokio::task::yield_now().await;
+    }
+    let payload = Payload::from_joined(&hex::decode(TRANSACTION).unwrap()).unwrap();
+    let id = payload.id();
+    let size = payload.size();
+    let fee = 1_000;
+    let quote = Quote {
+        id,
+        txids: vec![id],
+        size,
+        fee,
+        check_ms: 3,
+        bar: 90,
+        envelope_bar: 180,
+        envelope_burn: 85,
+    };
+    let expected = Claim {
+        id,
+        fee,
+        size: size as u32,
+        expiry: 960_995,
+    };
+    let network = BitcoinCashNetwork::Chipnet;
+    let line = voucher::ticket_text(network, notes.genesis(), Purpose::Note, &expected);
+    let digest = signed_msg_hash(&line);
+    let message = Message::from_digest(digest.to_byte_array());
+    let secret = SecretKey::from_slice(&[7; 32]).unwrap();
+    let signature = Secp256k1::new().sign_ecdsa_recoverable(&message, &secret);
+    let signature = BASE64_STANDARD.encode(MessageSignature::new(signature, true).serialize());
+
+    tokio::spawn(async move {
+        let Some(OutOfBandCmd::Quote {
+            payload: asked,
+            reply,
+        }) = requests.recv().await
+        else {
+            panic!("the form asked the service for something else");
+        };
+        assert_eq!(asked.id(), id);
+        reply.send(Ok(quote)).unwrap();
+        let Some(OutOfBandCmd::Submit {
+            payload: asked,
+            route,
+            claim,
+            is_for_pool,
+            reply: None,
+        }) = requests.recv().await
+        else {
+            panic!("the notes did not hand the signed ticket to the service");
+        };
+        assert_eq!(asked.id(), id);
+        assert_eq!(route, Route::Local);
+        assert!(is_for_pool);
+        assert_eq!(claim, Some(expected));
+        news.settled
+            .send(Settled {
+                id,
+                fate: Fate::Accepted(Accepted {
+                    id,
+                    txids: vec![id],
+                    size,
+                    fee,
+                    bar: 90,
+                    pool_bar: 90,
+                    check_ms: 3,
+                    placed: Placed::Held,
+                }),
+            })
+            .unwrap();
+    });
+    let body = format!(
+        "transactions={TRANSACTION}&way=fast&signature_fast={}",
+        form_value(&signature)
+    );
+    let (status, page, _) = post_form(&state, WebOptions::default(), &[], body).await;
+    assert_eq!(status, StatusCode::OK);
+    // The node accepted the signed ticket; its own work was not counted, so
+    // it says that it keeps the transaction alone.
+    assert!(page.contains("Only this node has it."), "{page}");
 }
