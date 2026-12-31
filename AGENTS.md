@@ -42,7 +42,11 @@ This fork, `CyberAshven/BitcoinCash-p2poolv2`, has two branches:
      refuses a built-in trusted share older than 7 days. After mainnet
      starts, cut a release with a mainnet share hash on day 2 or 3, and
      another after two weeks.
-  2. Merge `alpha` into `main`.
+  2. Merge `alpha` into `main`. Before that, build the node once on
+     GitHub's macOS, ARM and Windows runners, from a temporary branch whose
+     workflow publishes nothing: no check of a pull request compiles it
+     there, and a failed build after step 4 leaves old and new files mixed
+     on the release page.
   3. Move the annotated `v0.0.1-alpha` tag to that `main` commit.
   4. Force-push the tag. CI then rebuilds and replaces every release
      file: Linux, macOS, Windows and the Docker image.
@@ -59,6 +63,9 @@ This fork, `CyberAshven/BitcoinCash-p2poolv2`, has two branches:
      (`gh workflow run release-sign.yml --ref main -f tag=v0.0.1-alpha`).
      A new `workflow_dispatch` run of "Release Windows" does not help: the
      signer counts only push runs.
+  7. Correct the text of the release page: the date, the `main` commit, what
+     is new and how to update. CI replaces the files and leaves the text as
+     it is.
 
 Raise `.github/release/min-pickaxe.txt` when a change needs a newer
 Pickaxe (config keys or CLI flags Pickaxe writes).
