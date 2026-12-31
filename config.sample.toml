@@ -289,7 +289,8 @@ sv2_port = 3336
 # coinbase (submitblocklight). Any template the node cannot give light, for
 # want of getblocktemplatelight, its merkle branch or getmininginfo's
 # miningblocksizelimit, comes from getblocktemplate, with a warning. BCHN
-# gives light templates; BCHD and Knuth do not today. The node's mining size
+# gives light templates. BCHD has none, and Knuth reports no such limit, so
+# its light ones are not used yet. The node's mining size
 # limit (-blockmaxsize or equivalent) must leave room below the block size
 # limit for the pool's coinbase, or the node withdraws work: BCHN's default
 # leaves half on mainnet and regtest, none on chipnet. Not with

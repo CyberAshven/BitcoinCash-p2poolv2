@@ -481,6 +481,12 @@ genesis re-pin.
   (`p2poolv2_nginx_max_body_size`), and no longer adds the API login to
   requests for `/out_of_band`, `/out_of_band/quote` and
   `/dashboard/transaction`, which sign for the operator's miner.
+- The nginx role gives one visitor at most 20 connections at a time
+  (`p2poolv2_nginx_connections_each`) and answers further ones with 429. All
+  visitors share the places of the node's web port, so one of them could keep
+  the others out. For this and for the rate limit, all addresses of an IPv6 /64
+  are one visitor now: a single host can have them all and got past the rate
+  limit with a new address for each request.
 - What the pool earned with out-of-band transactions, on the dashboard's
   overview, in the web app and in the terminal app. The node keeps in its
   store each of them that it saw mined, and counts those in the pool's blocks.
@@ -1267,6 +1273,9 @@ genesis re-pin.
   `payout_fraction` stay those of the share address.
 - `/payouts` spells and sorts the payees once for each new share instead of on
   every request.
+- A Knuth or BCHD node that lacks the block by which P2Pool knows its Bitcoin
+  Cash network is refused with the explanation that a BCHN node got. Before, the
+  operator saw only the node's bare error, "block height out of range".
 - On a phone the dashboard no longer runs off the side: the time range buttons
   of the chart go to a line of their own, the search field gives way, and a long
   value such as the trusted share breaks.

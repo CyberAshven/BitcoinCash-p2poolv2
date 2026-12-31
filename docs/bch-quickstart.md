@@ -206,7 +206,8 @@ sv2_cert_validity_secs = 3600
 `template_source = "rpc_light"` asks the `[bitcoinrpc]` node for
 `getblocktemplatelight`: the node keeps the transactions and sends their
 merkle branch, and a found block goes back as header and coinbase with
-`submitblocklight`. BCHN gives light templates; BCHD and Knuth do not today.
+`submitblocklight`. BCHN gives light templates. BCHD has none, and Knuth
+reports no `miningblocksizelimit`, so its light ones are not used yet.
 
 - A template the node cannot give light (no `getblocktemplatelight`, no
   `merkle` in it, or no `miningblocksizelimit` in `getmininginfo`) comes from

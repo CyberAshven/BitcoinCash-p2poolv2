@@ -40,21 +40,23 @@ and no miner client gets special treatment from the pool either.
 
 ## Known differences
 
-Checked against BCHN 29.2.0, BCHD 0.22.4 and Knuth. Knuth gives no template
-P2Pool can use yet, so its column is the least settled.
+Checked against BCHN 29.2.0, BCHD 0.22.4 and Knuth 1.11.0. Knuth's column is
+from read-only questions to a synced chipnet node.
 
 | Behaviour | BCHN | BCHD | Knuth |
 |---|---|---|---|
-| `getblocktemplatelight` | Yes | No (method not found) | Yes, but without `merkle` today, so unusable |
-| `getblocktemplate` | Answers the same whatever the capabilities | Acts on the capabilities: asking for `coinbasetxn` gives no `coinbasevalue`, so the pool asks for `coinbasevalue` (BIP 22) | None, so P2Pool waits for a template and logs it once |
+| `getblocktemplatelight` | Yes | No (method not found) | Yes, with `merkle` since 1.6.0, but P2Pool cannot use it while `getmininginfo` has no `miningblocksizelimit` |
+| `getblocktemplate` | Answers the same whatever the capabilities | Acts on the capabilities: asking for `coinbasetxn` gives no `coinbasevalue`, so the pool asks for `coinbasevalue` (BIP 22) | Yes, since 1.6.0, with `coinbasevalue`. `-32603` while its chain catches up with its headers |
 | `getmininginfo` `miningblocksizelimit` | Yes | No | No |
-| `getblockchaininfo` `initialblockdownload` | Yes | No: a template request answers -10 while downloading, -9 without peers | |
-| Network names in `chain` | `main`, `chip`, `regtest` | `mainnet`, `chipnet`, `regtest` | |
+| `getblockchaininfo` `initialblockdownload` | Yes | No: a template request answers -10 while downloading, -9 without peers | Yes. A synced node can say `true` for a moment |
+| Network names in `chain` | `main`, `chip`, `regtest` | `mainnet`, `chipnet`, `regtest` | `chip` on chipnet, the others not checked |
 | New-block notice | ZMQ `hashblock` | No ZMQ: the node P2P listener (`node_p2p_address`) | No ZMQ: the node P2P listener |
 | `sendrawtransaction` of a mempool duplicate | Accepted again | -26 `txn-already-in-mempool`, read as accepted | |
 | `getblockheader` of a side-chain block | `confirmations: -1` | Internal error | |
-| `getblockhash` past the tip | -8, out of range | -1 | |
-| RPC transport | HTTP | TLS with a self-signed `rpc.cert` that rustls refuses (`CaUsedAsEndEntity`); plain HTTP only on localhost (`notls`) | |
+| `getblockhash` past the tip | -8, out of range | -1 | `-32602`, out of range |
+| `getblockheader` of an unknown block | -5 | | -5 |
+| `getmempoolentry` of an unknown transaction | -5 | | `-32602` |
+| RPC transport | HTTP | TLS with a self-signed `rpc.cert` that rustls refuses (`CaUsedAsEndEntity`); plain HTTP only on localhost (`notls`) | HTTP |
 
 An empty cell has not been checked. Fill it in when a change depends on it,
 from a regtest run.
@@ -67,8 +69,9 @@ does not sync is checked for this first.
 
 - `docs/bch-quickstart.md`: running the pool on BCHN or BCHD.
 - `docs/bch-btc-assumptions-audit.md`, item A6: light templates.
-- The doc comments on `LightFallback` in `stratum/work/gbt.rs` and on
-  `is_method_not_found` in `bitcoindrpc/src/lib.rs`.
+- The doc comments on `LightFallback` in `stratum/work/gbt.rs`, on
+  `is_method_not_found` in `bitcoindrpc/src/lib.rs` and on `HEIGHT_PAST_TIP`
+  in `p2poolv2_node/src/preflight.rs`.
 
 A newly found difference goes into the table above and into the doc
 comment of the code that handles it.
