@@ -20,10 +20,13 @@ const FEWEST_SAMPLES: usize = 10;
 /// reading the clock does not count.
 const SHORTEST_SAMPLE: Duration = Duration::from_micros(100);
 
-/// Runs `benchmarks`, each with its name. With a word on the command line
-/// only those whose name contains it: `cargo bench ... -- prune`. Cargo adds
-/// options of its own, which begin with a dash.
-pub fn run(benchmarks: &[(&str, fn(&str))]) {
+/// A benchmark: its name and the function that times it under that name.
+pub type Benchmark = (&'static str, fn(&str));
+
+/// Runs `benchmarks`. With a word on the command line only those whose name
+/// contains it: `cargo bench ... -- prune`. Cargo adds options of its own,
+/// which begin with a dash.
+pub fn run(benchmarks: &[Benchmark]) {
     let words: Vec<String> = env::args()
         .skip(1)
         .filter(|word| !word.starts_with('-'))
