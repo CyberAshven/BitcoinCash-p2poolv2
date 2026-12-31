@@ -13,7 +13,9 @@
 //! answers.
 
 pub(crate) use super::connector::JobStatus;
-use super::connector::{Job, Sessions as StatusSessions, WalletRelay, status_page_for};
+use super::connector::{
+    Job, Sessions as StatusSessions, WalletRelay, random_bytes, status_page_for, token, unix_now,
+};
 #[cfg(test)]
 use super::connector::{MAX_SESSIONS, SESSION_LIFETIME, job_page, relay_at};
 use super::{FORM, PAGE, Way};
@@ -101,12 +103,38 @@ impl Finish {
     }
 }
 
+/// What a wallet pairs with: the relay key this node has for the session, and
+/// the secret the wallet sends back to show that it saw the page's code. The
+/// code shows the secret, so it tells nothing about the key.
+#[derive(Debug, Clone)]
+struct Credentials {
+    keys: Keys,
+    secret: [u8; 8],
+}
+
+impl Credentials {
+    fn random() -> Self {
+        Self {
+            keys: Keys::generate(),
+            secret: random_bytes(),
+        }
+    }
+
+    /// The link a wallet opens to pair.
+    fn uri(&self) -> String {
+        format!(
+            "wiz://?p={}&s={}",
+            bech32_padded(self.keys.public_key().as_bytes()),
+            bech32_padded(&self.secret)
+        )
+    }
+}
+
 /// A WizardConnect pairing kept in memory so the next ticket does not need a
 /// QR code.
 #[derive(Debug, Clone)]
 struct SavedPairing {
-    keys_hex: String,
-    secret_hex: String,
+    credentials: Credentials,
     wallet: String,
     wallet_name: String,
     paths: Vec<(String, String)>,
@@ -306,28 +334,18 @@ async fn spawn_session(
     } else {
         None
     };
-    let (keys_hex, secret_hex, initial) = match &saved {
+    let (credentials, initial) = match &saved {
         Some(pairing) => (
-            pairing.keys_hex.clone(),
-            pairing.secret_hex.clone(),
+            pairing.credentials.clone(),
             JobStatus::Connecting {
                 wallet: pairing.wallet_name.clone(),
             },
         ),
         None => {
-            let keys = Keys::generate();
-            let keys_hex = keys.secret_key().to_secret_hex();
-            let secret_hex = keys_hex[..16].to_string();
-            let secret_bytes = hex::decode(&secret_hex).map_err(|error| error.to_string())?;
-            let public_hex = keys.public_key().to_hex();
-            let public_bytes = hex::decode(&public_hex).map_err(|error| error.to_string())?;
-            let uri = format!(
-                "wiz://?p={}&s={}",
-                bech32_padded(&public_bytes),
-                bech32_padded(&secret_bytes)
-            );
+            let credentials = Credentials::random();
+            let uri = credentials.uri();
             let qr = qr_svg(&qr_uri(&uri));
-            (keys_hex, secret_hex, JobStatus::Pairing { uri, qr })
+            (credentials, JobStatus::Pairing { uri, qr })
         }
     };
     let job = Arc::new(Mutex::new(Job::new(initial, back)));
@@ -345,8 +363,7 @@ async fn spawn_session(
     tokio::spawn(async move {
         let outcome = run_session_with(
             &job,
-            &keys_hex,
-            &secret_hex,
+            &credentials,
             &line,
             finish,
             &notes,
@@ -364,11 +381,6 @@ async fn spawn_session(
         state.changed = Instant::now();
     });
     Ok(token)
-}
-
-/// The token a status page URL carries: 32 hex characters from a fresh key.
-fn token() -> String {
-    Keys::generate().secret_key().to_secret_hex()[..32].to_string()
 }
 
 /// The transactions in `text` as a payload.
@@ -525,15 +537,22 @@ fn sign_request(line: &str, sequence: u64, path: &str, address_index: u32) -> se
 #[cfg(test)]
 async fn run_session<P: Pool>(
     job: &Arc<Mutex<Job>>,
-    keys_hex: &str,
-    secret_hex: &str,
+    credentials: &Credentials,
     line: &str,
     finish: Finish,
     pool: &P,
     relay: &WalletRelay,
 ) -> Result<(Submitted, Option<&'static str>), String> {
     run_session_with(
-        job, keys_hex, secret_hex, line, finish, pool, relay, None, None, false,
+        job,
+        credentials,
+        line,
+        finish,
+        pool,
+        relay,
+        None,
+        None,
+        false,
     )
     .await
 }
@@ -541,8 +560,7 @@ async fn run_session<P: Pool>(
 #[allow(clippy::too_many_arguments)]
 async fn run_session_with<P: Pool>(
     job: &Arc<Mutex<Job>>,
-    keys_hex: &str,
-    secret_hex: &str,
+    credentials: &Credentials,
     line: &str,
     finish: Finish,
     pool: &P,
@@ -551,7 +569,8 @@ async fn run_session_with<P: Pool>(
     sessions: Option<&Sessions>,
     reuse: bool,
 ) -> Result<(Submitted, Option<&'static str>), String> {
-    let keys = Keys::parse(keys_hex).map_err(|error| error.to_string())?;
+    let keys = &credentials.keys;
+    let secret_hex = hex::encode(credentials.secret);
     let network = match &finish {
         Finish::Claim { network, .. } | Finish::Voucher { network, .. } => *network,
     };
@@ -610,7 +629,7 @@ async fn run_session_with<P: Pool>(
     {
         send_gift(
             &mut ws,
-            &keys,
+            keys,
             wallet_key,
             &serde_json::json!({
                 "action": "dapp_ready",
@@ -645,7 +664,7 @@ async fn run_session_with<P: Pool>(
         pending_request = Some((path.clone(), index));
         send_gift(
             &mut ws,
-            &keys,
+            keys,
             wallet_key,
             &sign_request(line, sequence, &path, index),
         )
@@ -663,7 +682,7 @@ async fn run_session_with<P: Pool>(
             {
                 let _ = send_gift(
                     &mut ws,
-                    &keys,
+                    keys,
                     wallet_key,
                     &serde_json::json!({
                         "action": "sign_cancel",
@@ -687,7 +706,7 @@ async fn run_session_with<P: Pool>(
             if now >= ping_due {
                 send_gift(
                     &mut ws,
-                    &keys,
+                    keys,
                     wallet_key,
                     &serde_json::json!({"action": "ping", "time": unix_now()}),
                 )
@@ -737,7 +756,7 @@ async fn run_session_with<P: Pool>(
         let Ok(event) = serde_json::from_value::<Event>(event_value.clone()) else {
             continue;
         };
-        let Ok(gift) = UnwrappedGift::from_gift_wrap(&keys, &event) else {
+        let Ok(gift) = UnwrappedGift::from_gift_wrap(keys, &event) else {
             debug!("Dropping unreadable WizardConnect gift wrap");
             continue;
         };
@@ -780,7 +799,7 @@ async fn run_session_with<P: Pool>(
             if !payload
                 .get("secret")
                 .and_then(|value| value.as_str())
-                .is_some_and(|secret| secret.eq_ignore_ascii_case(secret_hex))
+                .is_some_and(|secret| secret.eq_ignore_ascii_case(&secret_hex))
             {
                 continue;
             }
@@ -804,7 +823,7 @@ async fn run_session_with<P: Pool>(
                 {
                     let _ = send_gift(
                         &mut ws,
-                        &keys,
+                        keys,
                         wallet_key,
                         &serde_json::json!({
                             "action": "disconnect",
@@ -826,7 +845,7 @@ async fn run_session_with<P: Pool>(
                     if !offers_message_signing(session) {
                         let _ = send_gift(
                             &mut ws,
-                            &keys,
+                            keys,
                             wallet_key,
                             &serde_json::json!({
                                 "action": "disconnect",
@@ -849,7 +868,7 @@ async fn run_session_with<P: Pool>(
                         Err(reason) => {
                             let _ = send_gift(
                                 &mut ws,
-                                &keys,
+                                keys,
                                 wallet_key,
                                 &serde_json::json!({
                                     "action": "disconnect",
@@ -875,8 +894,7 @@ async fn run_session_with<P: Pool>(
                 {
                     sessions
                         .save(SavedPairing {
-                            keys_hex: keys_hex.to_string(),
-                            secret_hex: secret_hex.to_string(),
+                            credentials: credentials.clone(),
                             wallet: gift.sender.to_hex(),
                             wallet_name: wallet_name.clone(),
                             paths: paths
@@ -895,7 +913,7 @@ async fn run_session_with<P: Pool>(
                 }
                 send_gift(
                     &mut ws,
-                    &keys,
+                    keys,
                     wallet_key,
                     &serde_json::json!({
                         "action": "dapp_ready",
@@ -913,7 +931,7 @@ async fn run_session_with<P: Pool>(
                     if let Some((path, index)) = &pending_request {
                         send_gift(
                             &mut ws,
-                            &keys,
+                            keys,
                             wallet_key,
                             &sign_request(line, sequence, path, *index),
                         )
@@ -929,7 +947,7 @@ async fn run_session_with<P: Pool>(
                     Err(reason) => {
                         let _ = send_gift(
                             &mut ws,
-                            &keys,
+                            keys,
                             wallet_key,
                             &serde_json::json!({
                                 "action": "disconnect",
@@ -956,7 +974,7 @@ async fn run_session_with<P: Pool>(
                 pending_request = Some((path.clone(), index));
                 send_gift(
                     &mut ws,
-                    &keys,
+                    keys,
                     wallet_key,
                     &sign_request(line, sequence, &path, index),
                 )
@@ -1003,7 +1021,7 @@ async fn run_session_with<P: Pool>(
             "ping" => {
                 send_gift(
                     &mut ws,
-                    &keys,
+                    keys,
                     wallet_key,
                     &serde_json::json!({"action": "pong", "time": unix_now()}),
                 )
@@ -1167,12 +1185,6 @@ pub(super) async fn apply_finish<P: Pool>(
     }
 }
 
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
-}
-
 /// The status page for a WizardConnect session token.
 pub(crate) async fn status_page(
     State(dashboard): State<Arc<DashboardState>>,
@@ -1232,9 +1244,7 @@ mod tests {
     }
 
     struct Fixture {
-        keys_hex: String,
-        secret_hex: String,
-        dapp_public: PublicKey,
+        credentials: Credentials,
         line: String,
         network: BitcoinCashNetwork,
         until: u32,
@@ -1242,17 +1252,12 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
-        let keys = Keys::generate();
-        let keys_hex = keys.secret_key().to_secret_hex();
-        let secret_hex = keys_hex[..16].to_string();
         let network = BitcoinCashNetwork::Chipnet;
         let until = 123_456u32;
         let txid = Txid::from_byte_array([0x22; 32]);
         let line = voucher::text(network, bitcoin::BlockHash::all_zeros(), &txid, until);
         Fixture {
-            keys_hex,
-            secret_hex,
-            dapp_public: keys.public_key(),
+            credentials: Credentials::random(),
             line,
             network,
             until,
@@ -1334,8 +1339,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let relay = tokio::spawn(test_relay(listener));
-        let dapp_public = fixture.dapp_public;
-        let secret = fixture.secret_hex.clone();
+        let dapp_public = fixture.credentials.keys.public_key();
+        let secret = hex::encode(fixture.credentials.secret);
         let wallet_task = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let (ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
@@ -1353,8 +1358,7 @@ mod tests {
             Duration::from_secs(10),
             run_session(
                 &job,
-                &fixture.keys_hex,
-                &fixture.secret_hex,
+                &fixture.credentials,
                 &fixture.line,
                 voucher_finish(fixture),
                 pool,
@@ -1420,20 +1424,23 @@ mod tests {
 
     #[test]
     fn the_pairing_uri_is_default_and_has_padding() {
-        let keys = Keys::generate();
-        let public_hex = keys.public_key().to_hex();
-        let secret_hex = keys.secret_key().to_secret_hex();
-        let public = hex::decode(public_hex).unwrap();
-        let secret = hex::decode(&secret_hex[..16]).unwrap();
-        let uri = format!(
-            "wiz://?p={}&s={}",
-            bech32_padded(&public),
-            bech32_padded(&secret)
-        );
-        assert!(uri.starts_with("wiz://?p="));
-        assert!(uri.contains("&s="));
-        assert_eq!(bech32_padded(&[0x00; 8]).len(), 13);
-        assert_eq!(bech32_padded(&[0xff; 32]).len(), 52);
+        let credentials = Credentials {
+            keys: Keys::parse(&"01".repeat(32)).unwrap(),
+            secret: [0x00, 0xff, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60],
+        };
+        let public = bech32_padded(credentials.keys.public_key().as_bytes());
+        let secret = bech32_padded(&credentials.secret);
+        assert_eq!(credentials.uri(), format!("wiz://?p={public}&s={secret}"));
+        assert_eq!((public.len(), secret.len()), (52, 13));
+    }
+
+    /// Whoever sees the page or its code sees the secret.
+    #[test]
+    fn the_pairing_secret_is_no_part_of_the_key() {
+        let credentials = Credentials::random();
+        let key = credentials.keys.secret_key().to_secret_hex();
+        assert!(!key.contains(&hex::encode(credentials.secret)));
+        assert_ne!(credentials.secret, Credentials::random().secret);
     }
 
     #[test]
@@ -1639,10 +1646,8 @@ mod tests {
             .serialize(),
         );
 
-        let dapp_keys = Keys::generate();
-        let keys_hex = dapp_keys.secret_key().to_secret_hex();
-        let secret_hex = keys_hex[..16].to_string();
-        let dapp_public = dapp_keys.public_key();
+        let credentials = Credentials::random();
+        let dapp_public = credentials.keys.public_key();
         let wallet_keys = Keys::generate();
         let job = Arc::new(Mutex::new(Job::new(
             JobStatus::Pairing {
@@ -1655,7 +1660,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let relay = tokio::spawn(test_relay(listener));
-        let wallet_secret = secret_hex.clone();
+        let wallet_secret = hex::encode_upper(credentials.secret);
         let wallet_line = line.clone();
         let wallet = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1674,7 +1679,7 @@ mod tests {
                     }
                 },
                 "public_key": wallet_keys.public_key().to_hex(),
-                "secret": wallet_secret.to_uppercase(),
+                "secret": wallet_secret,
             });
             send_gift(&mut ws, &wallet_keys, dapp_public, &empty_ready)
                 .await
@@ -1772,8 +1777,7 @@ mod tests {
             Duration::from_secs(10),
             run_session_with(
                 &job,
-                &keys_hex,
-                &secret_hex,
+                &credentials,
                 &line,
                 finish,
                 &pool,
@@ -1850,14 +1854,11 @@ mod tests {
             )
             .serialize(),
         );
-        let dapp_keys = Keys::generate();
-        let keys_hex = dapp_keys.secret_key().to_secret_hex();
-        let secret_hex = keys_hex[..16].to_string();
-        let dapp_public = dapp_keys.public_key();
+        let credentials = Credentials::random();
+        let dapp_public = credentials.keys.public_key();
         let wallet_keys = Keys::generate();
         let saved = SavedPairing {
-            keys_hex: keys_hex.clone(),
-            secret_hex: secret_hex.clone(),
+            credentials: credentials.clone(),
             wallet: wallet_keys.public_key().to_hex(),
             wallet_name: "Saved Wallet".to_string(),
             paths: vec![
@@ -1941,8 +1942,7 @@ mod tests {
             Duration::from_secs(10),
             run_session_with(
                 &job,
-                &keys_hex,
-                &secret_hex,
+                &credentials,
                 &line,
                 finish,
                 &pool,
@@ -2307,8 +2307,7 @@ mod tests {
             Duration::from_secs(5),
             run_session(
                 &job,
-                &fixture.keys_hex,
-                &fixture.secret_hex,
+                &fixture.credentials,
                 &fixture.line,
                 voucher_finish(&fixture),
                 &pool,
