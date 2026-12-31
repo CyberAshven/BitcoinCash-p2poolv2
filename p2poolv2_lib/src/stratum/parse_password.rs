@@ -406,18 +406,24 @@ fn served_coinbase_limit(readable: usize) -> Result<CoinbaseLimit, String> {
         })
 }
 
+/// Whether a login may set a coinbase limit on this node. Only a Bitcoin Cash
+/// node in P2Pool mode can keep one, because the share itself must say so.
+pub(crate) fn takes_coinbase_limit(chain: Chain, mode: PoolMode) -> bool {
+    chain == Chain::BitcoinCash && mode == PoolMode::P2poolv2
+}
+
 /// The coinbase limit a miner's login options ask of this node.
 ///
-/// Only a Bitcoin Cash node in P2Pool mode can keep one, because the share
-/// itself must say so. Any other node refuses `max-coinbase=` rather than send
-/// jobs the miner cannot read, as it refuses `donation=`.
+/// A node that cannot keep one ([`takes_coinbase_limit`]) refuses
+/// `max-coinbase=` rather than send jobs the miner cannot read, as it refuses
+/// `donation=`.
 pub(crate) fn resolve_miner_coinbase_limit(
     options: Option<&str>,
     chain: Chain,
     mode: PoolMode,
 ) -> Result<Option<CoinbaseLimit>, String> {
     let limit = parse_miner_coinbase_limit(options)?;
-    if limit.is_some() && (chain != Chain::BitcoinCash || mode != PoolMode::P2poolv2) {
+    if limit.is_some() && !takes_coinbase_limit(chain, mode) {
         return Err(
             "max-coinbase= limits the coinbase of a job on a Bitcoin Cash P2Pool node. This node \
              does not build a Bitcoin Cash share chain, so it cannot keep to it. Remove \
