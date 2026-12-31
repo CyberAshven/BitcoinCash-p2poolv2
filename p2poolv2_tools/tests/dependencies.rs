@@ -1,0 +1,162 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Keeps the packages of the workspace few. The rules are under "Before you
+//! add a package" in `docs/dependency-upgrades.md`.
+
+use regex::Regex;
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::Path;
+use toml::{Table, Value};
+
+/// The most packages from outside that `Cargo.lock` may hold. An update brings
+/// one or two now and then, so there is a little room. A pull request that
+/// needs more raises this number and says why.
+const MOST_OUTSIDE_PACKAGES: usize = 740;
+
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("this crate is a folder of the workspace")
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn read_toml(name: &str) -> Table {
+    read(&root().join(name))
+        .parse()
+        .unwrap_or_else(|error| panic!("{name}: {error}"))
+}
+
+/// The folder of every crate and its manifest. The fuzz targets are a
+/// workspace of their own.
+fn crates() -> Vec<(String, Table)> {
+    let workspace = read_toml("Cargo.toml");
+    let members = workspace["workspace"]["members"].as_array();
+    members
+        .expect("a list of folders")
+        .iter()
+        .filter_map(Value::as_str)
+        .chain(["p2poolv2_lib/fuzz"])
+        .map(|folder| (folder.into(), read_toml(&format!("{folder}/Cargo.toml"))))
+        .collect()
+}
+
+/// What `manifest` declares under `kind`, also for single platforms.
+fn declared<'a>(manifest: &'a Table, kind: &str) -> Vec<(&'a String, &'a Value)> {
+    let platforms = manifest.get("target").and_then(Value::as_table);
+    platforms
+        .into_iter()
+        .flat_map(Table::values)
+        .filter_map(Value::as_table)
+        .chain([manifest])
+        .filter_map(|table| table.get(kind)?.as_table())
+        .flatten()
+        .collect()
+}
+
+/// Adds the Rust code at `path` to `code`, without comments. A crate inside a
+/// folder has a manifest of its own and does not count.
+fn add_code(path: &Path, code: &mut String) {
+    if path.is_dir() {
+        if !path.join("Cargo.toml").exists() {
+            for entry in fs::read_dir(path).expect("a folder") {
+                add_code(&entry.expect("an entry of the folder").path(), code);
+            }
+        }
+    } else if path.extension() == Some(OsStr::new("rs")) {
+        for line in read(path).lines() {
+            code.push_str(line.split("//").next().unwrap_or_default());
+            code.push('\n');
+        }
+    }
+}
+
+/// The code of the crate in `folder` that may use what is under `kind`.
+fn code_for(kind: &str, folder: &str) -> String {
+    let mut code = String::new();
+    for entry in fs::read_dir(root().join(folder)).expect("the folder of a crate") {
+        let path = entry.expect("an entry of the folder").path();
+        let counts = match path.file_name().and_then(OsStr::to_str) {
+            Some("target") => false,
+            Some("build.rs") => kind == "build-dependencies",
+            Some("tests" | "benches" | "examples") => kind == "dev-dependencies",
+            _ => kind != "build-dependencies",
+        };
+        if counts {
+            add_code(&path, &mut code);
+        }
+    }
+    code
+}
+
+#[test]
+fn test_code_uses_every_declared_package() {
+    // The first name of a path: `NAME::` or `use NAME`.
+    let first_name = Regex::new(r"(\w+)\s*::|\buse\s+(\w+)").expect("a pattern");
+    let mut unused = Vec::new();
+    for (folder, manifest) in crates() {
+        for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            let code = code_for(kind, &folder);
+            let used: HashSet<&str> = first_name
+                .captures_iter(&code)
+                .filter_map(|found| found.get(1).or(found.get(2)))
+                .map(|name| name.as_str())
+                .collect();
+            for (package, _) in declared(&manifest, kind) {
+                if !used.contains(package.replace('-', "_").as_str()) {
+                    unused.push(format!("{folder}: {package} under [{kind}]"));
+                }
+            }
+        }
+    }
+    assert!(
+        unused.is_empty(),
+        "no code uses these packages, take them out: {unused:#?}"
+    );
+}
+
+/// What a crate switches on under `[dependencies]` goes into the program. The
+/// same line under `[dev-dependencies]` counts for its tests alone.
+#[test]
+fn test_no_program_gets_the_test_helpers() {
+    let mut manifests = crates();
+    let workspace = read_toml("Cargo.toml")["workspace"].clone();
+    manifests.push((
+        "the workspace".into(),
+        workspace.try_into().expect("a table"),
+    ));
+    let mut wrong = Vec::new();
+    for (folder, manifest) in &manifests {
+        for (package, how) in declared(manifest, "dependencies") {
+            let features = how.get("features").and_then(Value::as_array);
+            if features.is_some_and(|features| features.contains(&"test-utils".into())) {
+                wrong.push(format!("{folder}: {package}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "`test-utils` belongs under [dev-dependencies]: {wrong:#?}"
+    );
+}
+
+#[test]
+fn test_the_lock_file_does_not_grow_unseen() {
+    let lock = read_toml("Cargo.lock");
+    let outside = lock["package"]
+        .as_array()
+        .expect("a list of packages")
+        .iter()
+        .filter(|package| package.get("source").is_some())
+        .count();
+    assert!(
+        outside <= MOST_OUTSIDE_PACKAGES,
+        "Cargo.lock holds {outside} packages from outside, the limit is {MOST_OUTSIDE_PACKAGES}"
+    );
+}

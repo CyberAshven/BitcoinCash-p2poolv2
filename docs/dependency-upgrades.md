@@ -1,8 +1,39 @@
-# Dependency upgrades
+# Dependencies
 
-How to take a dependency upgrade in this repo, and why some of them are not
-ordinary. Written after the libp2p 0.53 -> 0.56 / RocksDB 10 -> 11 upgrade;
-`.github/dependabot.yml` points here.
+When a package may come in, how to take an upgrade in this repo, and why some
+upgrades are not ordinary. `.github/dependabot.yml` points here.
+
+## Before you add a package
+
+A package is code that other people change and that runs with all rights of the
+node, together with every package it brings along. So there are few. Take the
+first of these that does the job:
+
+1. the standard library;
+2. a package that is already in the tree;
+3. a small piece of our own code with tests. The subscriber to the feeds of the
+   Bitcoin Cash node, `p2poolv2_lib/src/utils/zmq_feed.rs`, is one: it took the
+   place of 23 packages, a C++ library among them;
+4. a new package, with `default-features = false` and only the features in use.
+
+Cryptography, TLS, consensus rules and the database stay with well-kept
+packages. Our own version of those is the greater risk.
+
+The pull request says why the package is needed and how many it brings into the
+node. This counts them, before and after:
+
+```sh
+cargo tree --locked -p p2poolv2_node -e normal,build --prefix none --no-dedupe \
+  | awk '!/\(\//{print $1, $2}' | sort -u | wc -l
+```
+
+A package goes out in the change that stops using it. One that brings many
+others for a few lines of use is worth replacing.
+
+`p2poolv2_tools/tests/dependencies.rs` holds this in place: code has to use
+every declared package, `test-utils` stays out of the programs, and
+`Cargo.lock` has an upper limit, which only the pull request that needs more
+raises.
 
 ## Routine upgrades
 
@@ -14,6 +45,13 @@ standard gate:
 just preflight        # fmt, clippy --workspace --all-targets --all-features, tests
 just deny             # licences, duplicate versions, sources -- blocking in CI
 just advisories       # RustSec advisories -- non-blocking in CI, informational
+```
+
+The fuzz targets have a lock file of their own, and CI refuses one that does not
+fit. After a change to the packages of `p2poolv2_lib` or of a crate it uses:
+
+```sh
+cargo metadata --format-version 1 --manifest-path p2poolv2_lib/fuzz/Cargo.toml > /dev/null
 ```
 
 `cargo build --workspace --release` is worth adding when the change touches
@@ -51,13 +89,8 @@ For these, the gate above is necessary but not sufficient. Add:
 
 ## Deliberately held back
 
-`sha2` and `hmac` are pinned to the digest 0.10 generation. Upgrading while
-`libp2p-identity` still pins the older stack through `ed25519-dalek`, `hkdf`
-and `curve25519-dalek` compiles both and adds seven duplicate crates for no
-functional gain. The reason and the removal condition are recorded above the
-entries in the root `Cargo.toml`. The known-answer tests in
-`p2poolv2_lib/src/auth.rs` pin the output, so the upgrade is safe whenever
-`libp2p-identity` moves.
+Nothing at present. A package that has to wait gets a comment above its line in
+the root `Cargo.toml` with the reason and what ends it.
 
 Advisories that cannot be fixed here are listed in `deny.toml`, each with the
 upstream blocker and the condition for removing the entry. An ignore list
@@ -65,11 +98,15 @@ without removal conditions becomes permanent.
 
 ## Things that have bitten us
 
-- **A local build may not use the vendored RocksDB.** If the machine has
-  `/usr/lib/librocksdb.so`, `librocksdb-sys` links it, so local testing
+- **A local build may not use the vendored RocksDB.** With `ROCKSDB_LIB_DIR`
+  set, `librocksdb-sys` links the library it finds there, so local testing
   exercises a different engine version than CI ships. Check the store `LOG`
   for `RocksDB version:` and compare against the `librocksdb-sys` version, or
   verify in the container instead.
+- **RocksDB changes its default compression.** Version 11 writes LZ4, earlier
+  ones wrote Snappy, and a store holds both until its old files are rewritten.
+  The build has these two and no other. Before an upgrade look at
+  `ColumnFamilyOptions` for a new default; the store tests open one of each.
 - **`--help` is not a smoke test.** The reqwest 0.13 upgrade left the container
   unable to construct an HTTP client at all, because rustls loads the platform
   trust store at construction and the runtime image had no `ca-certificates`.

@@ -30,7 +30,6 @@ serde = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
 base64 = { workspace = true }
-hmac = { workspace = true }
 rpassword = "7.3"
 reqwest = { workspace = true, features = ["json"] }
 serde_json = { workspace = true }
