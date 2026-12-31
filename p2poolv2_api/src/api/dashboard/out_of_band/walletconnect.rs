@@ -72,8 +72,8 @@ const SESSION_DELETE_TTL: u64 = 24 * 60 * 60;
 /// How many messages of a wallet may wait to be read, each of at most
 /// 256 KiB.
 const UNREAD_MESSAGES: usize = 16;
-/// The error code of a wallet whose user declined one request.
-const USER_REJECTED: i64 = 5000;
+/// The code with which either side ends a session.
+const USER_DISCONNECTED: i64 = 6000;
 
 /// The connected WalletConnect session kept between tickets.
 #[derive(Debug, Clone)]
@@ -814,7 +814,7 @@ async fn delete_session(relay: &RelayClient, session: &SavedSession) {
         "id": next_id(),
         "jsonrpc": "2.0",
         "method": "wc_sessionDelete",
-        "params": {"code": 6000, "message": "User disconnected."},
+        "params": {"code": USER_DISCONNECTED, "message": "User disconnected."},
     });
     let sealed = seal(&session.sym_key, request.to_string().as_bytes());
     if let Err(error) = relay
@@ -906,18 +906,18 @@ fn next_id() -> u64 {
     (now & 0x1f_ffff_ffff_ffff).max(1)
 }
 
-/// Why a wallet's error answer ends the ticket. The user may decline one
-/// ticket and sign the next, so a no leaves the session as it is. Any other
-/// error would meet the next ticket too.
+/// Why a wallet's error answer ends the ticket. It is about this one request,
+/// so the session stays: the user may decline one ticket and sign the next,
+/// for which each wallet has a code of its own.
 fn refusal(answer: &Value) -> Stop {
     let reason = format!(
         "The wallet refused the request: {}",
         rpc_error_message(answer)
     );
-    if answer["error"]["code"] == USER_REJECTED {
-        Stop::Failed(reason)
-    } else {
+    if answer["error"]["code"] == USER_DISCONNECTED {
         Stop::unfit(reason)
+    } else {
+        Stop::Failed(reason)
     }
 }
 
@@ -1985,7 +1985,8 @@ mod tests {
         assert!(sessions.saved().await.is_none());
     }
 
-    /// The user may decline one ticket and sign the next.
+    /// The user may decline one ticket and sign the next. OPTN Wallet says so
+    /// with this code, Cashonize and Paytaca with 5000.
     #[tokio::test]
     async fn a_declined_request_keeps_the_session() {
         let ticket = ticket();
@@ -2007,7 +2008,7 @@ mod tests {
             let declined = json!({
                 "id": request["id"],
                 "jsonrpc": "2.0",
-                "error": {"code": 5000, "message": "User rejected."},
+                "error": {"code": 1001, "message": "User rejected message signing"},
             });
             wallet_publish(&mut ws, &topic, &session_key, declined).await;
             let deletion = wait_for(&mut ws, &session_key, |message| {
@@ -2031,7 +2032,10 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.contains("User rejected. (5000)"), "{error}");
+        assert!(
+            error.contains("User rejected message signing (1001)"),
+            "{error}"
+        );
         assert!(sessions.saved().await.is_some());
         let is_deleted = wallet.await.unwrap();
         relay.abort();
