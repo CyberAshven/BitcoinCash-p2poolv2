@@ -81,7 +81,9 @@ There is no SegWit witness commitment on Bitcoin Cash.
 A share that merge-mines no tokens pays every payee directly, up to Bitcoin
 Cash's 1,000,000-byte transaction limit: about 29,400 P2PKH payouts. A share
 that merge-mines tokens keeps its coinbase within 3,072 bytes (79 P2PKH
-payouts). Past the limit, the largest payees are paid through one payout
+payouts), and from share version 3 on a miner whose device cannot read a long
+coinbase may set a lower limit
+([Coinbase length](../miner-options.md#coinbase-length)). Past the limit, the largest payees are paid through one payout
 tree output: keyless covenant transactions that every P2Pool node
 broadcasts once the coinbase is mature, paying each payee exactly, less its
 share of a fee of 1 to 3 sat/byte (1,000 to 3,000 satoshis per 1,000 bytes,

@@ -23,6 +23,28 @@ genesis re-pin.
 
 ### Added
 
+- Share version 3: a share may limit the length of its own coinbase, for a
+  miner whose device cannot read a longer one (#428). A Stratum V1 device
+  takes the whole coinbase of a job, and an Avalon Nano 3 silently skips one
+  of more than 6,144 bytes, about 165 miners; a pool of such devices stands
+  still once the payout list is longer. A miner names what it can read with
+  `max-coinbase=<bytes>` in its login. Its jobs then pay the smallest miners
+  directly as far as they fit and the others through the payout tree, as a
+  token share does; everybody is paid what it earned. While the coinbase is
+  shorter than that, and for miners without the option, nothing changes.
+  - It is a share-chain rule that the share-version vote activates: the
+    protocol string, the store and the job token layout stay, and nodes on
+    both versions keep peering. The chain switches about three days after
+    nearly all of its work comes from upgraded nodes; one still at version 1
+    then passes through version 2. Upgrade before that: a node without
+    version 3 refuses its shares.
+  - The limit takes the five free bits of the header's payout level byte, so a
+    share without one encodes as before. `docs/porting/` has the rule and its
+    vectors as `sharechain-spec-7`.
+  - A Job Declaration client sets it with the same option in its
+    `AllocateMiningJobToken` identity.
+  - Until version 3 is active the option has no effect, and the node warns once
+    when a miner gets a coinbase longer than it can read.
 - What wallets need to show and own shares, stage 1 of #175. No share-chain
   rule or store format change:
   - `GET /chain_info` says which share chain the node is on: `base_chain`,
@@ -461,6 +483,12 @@ genesis re-pin.
   (`p2poolv2_nginx_max_body_size`), and no longer adds the API login to
   requests for `/out_of_band`, `/out_of_band/quote` and
   `/dashboard/transaction`, which sign for the operator's miner.
+- The nginx role gives one visitor at most 20 connections at a time
+  (`p2poolv2_nginx_connections_each`) and answers further ones with 429. All
+  visitors share the places of the node's web port, so one of them could keep
+  the others out. For this and for the rate limit, all addresses of an IPv6 /64
+  are one visitor now: a single host can have them all and got past the rate
+  limit with a new address for each request.
 - What the pool earned with out-of-band transactions, on the dashboard's
   overview, in the web app and in the terminal app. The node keeps in its
   store each of them that it saw mined, and counts those in the pool's blocks.
@@ -1228,6 +1256,12 @@ genesis re-pin.
   headers and shares until the connection closed. In a first sync with two
   peers that hit the slower one. A share on top of the uncle still counts
   against a peer. No share-chain rule, message or store change.
+- A node whose API port an outgoing connection of the same computer holds waits
+  for it for up to 70 seconds, and no longer ends right after its start with
+  `Address already in use`. It still ends when the port is taken after that, and
+  at once when a server answers on it. The Electrum server waits in the same
+  way. The default ports of both, 46884 and 50001, lie in the range from which
+  Linux takes the ports of outgoing connections.
 - `/miner` and `/payouts` count payout addresses that lock with one script as
   one payee, as the coinbase does. A hand-made share can name a script under
   another network class; `/payouts` then listed the same address twice, each
@@ -1243,6 +1277,9 @@ genesis re-pin.
   `payout_fraction` stay those of the share address.
 - `/payouts` spells and sorts the payees once for each new share instead of on
   every request.
+- A Knuth or BCHD node that lacks the block by which P2Pool knows its Bitcoin
+  Cash network is refused with the explanation that a BCHN node got. Before, the
+  operator saw only the node's bare error, "block height out of range".
 - On a phone the dashboard no longer runs off the side: the time range buttons
   of the chart go to a line of their own, the search field gives way, and a long
   value such as the trusted share breaks.

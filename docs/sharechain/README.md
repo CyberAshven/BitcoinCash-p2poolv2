@@ -65,7 +65,7 @@ of work, so one proof of work can stand behind only one share block hash.
 | Bitcoin Cash height | Height of the block being mined | The coinbase locktime |
 | Coinbase proof | SHA-256 midstate of the coinbase prefix, the prefix length, and the share transaction root | The Bitcoin Cash header's merkle root |
 | Declared coinbase (Job Declaration only) | The miner's scriptSig prefix and merge-mining commitment | Share commitment |
-| Version, band, level and weak shares (Bitcoin Cash) | Share version and desired version; `wanted_bits`, `band_cap`, `asert_bits`; `payout_level`; `weak_ratio`, the weak count, `weak_asking` and the weak root | Share commitment |
+| Version, band, level, coinbase limit and weak shares (Bitcoin Cash) | Share version and desired version; `wanted_bits`, `band_cap`, `asert_bits`; `payout_level` and `coinbase_limit`; `weak_ratio`, the weak count, `weak_asking` and the weak root | Share commitment |
 
 The share commitment and the coinbase proof are described on
 [Share commitments](share-commitments.md). The two addresses are separate

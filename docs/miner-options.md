@@ -75,8 +75,8 @@ A miner needs two addresses, on two different chains:
   `invalid-user-identity` (unreadable payout address),
   `invalid-share-address` (bad or conflicting `p2p=`),
   `share-address-required` (no `p2p=` and no `miner_address`),
-  `invalid-donation` or `invalid-payout-level` (a bad option, or one on a
-  node that cannot honour it), or `coinbase-too-large` (an extended channel
+  `invalid-donation`, `invalid-payout-level` or `invalid-max-coinbase` (a bad
+  option, or one on a node that cannot honour it), or `coinbase-too-large` (an extended channel
   whose coinbase does not fit an extended job; a standard channel mines it).
 - An open extended channel whose coinbase grows past what an extended job
   carries gets `CloseChannel` with reason `coinbase-too-large` and is
@@ -149,6 +149,7 @@ a bad value of a known key is refused. The Stratum V1 difficulty options
 | `donation=<percent>` | Your own P2Pool donation, 0 to 10 in steps of 0.5. Without it the node's `donation` applies, 1% by default. See [Donation](#donation). |
 | `min-payout=<satoshis>` | The smallest payment you want, in whole satoshis: your payout level becomes the smallest level at or above it, at most level 7 (69,888 satoshis). See [Payout level](#payout-level). |
 | `fee-tolerance=<percent>` | The most of a payment you accept to spend when spending it, 0 to 100 with at most two decimals: your payout level becomes the smallest level whose spend costs at most that share. `min-payout=` wins if both are given. |
+| `max-coinbase=<bytes>` | The longest coinbase your device can read. See [Coinbase length](#coinbase-length). |
 
 Rules:
 
@@ -225,8 +226,41 @@ larger payments, nothing held or owed, and on average what you earned
   channel with `invalid-payout-level`.
 - A Bitcoin node refuses an identity that carries either option.
 
-For `donation=`, `min-payout=` and `fee-tolerance=`, the same value twice is
-accepted and two different values are refused.
+### Coinbase length
+
+A Stratum V1 device gets the whole coinbase of each job, also behind a
+translator, and its firmware has little room for it. The coinbase pays every
+miner directly and grows by 34 bytes with each. A device that cannot read it
+often gives no error: it goes on with an old job, and none of its work counts.
+
+`max-coinbase=` names the longest coinbase the device can read, in bytes:
+
+- Your limit is the largest of 500, 750, 2,000, 6,000, 16,000 and 64,000
+  bytes that is not above your number: 6,000 for 6144. From 1,000,000 on, no
+  coinbase is longer, and you get no limit.
+- As long as the coinbase is within your limit, your jobs are everybody's.
+- Once it is longer, your jobs carry a coinbase within your limit. It pays the
+  smallest miners directly and the others through one more transaction, the
+  payout tree ([Coinbase payouts](payouts/coinbase.md)). Everybody is paid
+  what they earned, less a small network fee in the tree, and so are you.
+- A number below 500, an empty or unreadable one refuses the channel with
+  `invalid-max-coinbase`.
+- It works from share version 3 on, which the share chain's miners vote in
+  ([Share versions](sharechain/validation.md#share-versions-follow-a-vote)).
+  Until then you get the whole coinbase, and the node logs one warning when it
+  is longer than your limit.
+- A Bitcoin node refuses an identity that carries it.
+
+| Device | `max-coinbase=` | Known from |
+|---|---|---|
+| Avalon Nano 3 | 6144 | Measured on 2026-12-31: 6,144 bytes are mined, 6,145 are not |
+| Antminer S21; Braiins OS, where it is a guess | 2250 | What OCEAN's gateway sends them, not measured here |
+| Whatsminer, Bitaxe | 6500 | The same |
+| Antminer S19 on stock firmware, or a device you do not know | 750 | The same |
+| Stratum V2 standard channels | leave it out | The device never sees the coinbase |
+
+For `donation=`, `min-payout=`, `fee-tolerance=` and `max-coinbase=`, the same
+value twice is accepted and two different values are refused.
 
 ### Examples
 

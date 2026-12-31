@@ -12,7 +12,9 @@ use crate::shares::bch_carried_headers::accept_carried;
 use crate::shares::bch_headers::KnownBchHeader;
 use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
 use crate::shares::coinbase_proof::CoinbaseProof;
-use crate::shares::share_version::{BCH_SHARE_VERSION, BCH_SHARE_VERSION_2, ShareVersion};
+use crate::shares::share_version::{
+    BCH_SHARE_VERSION, BCH_SHARE_VERSION_2, BCH_SHARE_VERSION_3, ShareVersion,
+};
 use crate::shares::validation::{FailureKind, ShareValidator};
 use crate::shares::weak::{
     GENESIS_WEAK_RATIO, WEAK_DEPTH, WEAK_RATIO_MAX, WEAK_RATIO_UNIT, WeakSummary, next_weak_ratio,
@@ -1795,6 +1797,28 @@ fn weak_share_paying_weights(
     nonce: u32,
     share_version: u32,
 ) -> WeakShare {
+    weak_share_within_limit(
+        owner_hash,
+        parent_hash,
+        weights,
+        nonce,
+        ShareVersion {
+            version: share_version,
+            desired_version: BCH_SHARE_VERSION_2,
+        },
+        CoinbaseLimit::NONE,
+    )
+}
+
+/// [`weak_share_paying_weights`] whose header sets `limit` on its coinbase.
+fn weak_share_within_limit(
+    owner_hash: [u8; 20],
+    parent_hash: BlockHash,
+    weights: &PplnsWeights,
+    nonce: u32,
+    share_version: ShareVersion,
+    limit: CoinbaseLimit,
+) -> WeakShare {
     let payout = PayoutAddress::from(Address::p2pkh(
         PubkeyHash::from_byte_array(owner_hash),
         Network::Regtest,
@@ -1803,10 +1827,8 @@ fn weak_share_paying_weights(
         .prev_share_blockhash(parent_hash.to_string())
         .share_owner(ShareOwner::CashP2pkh(owner_hash))
         .nonce(nonce)
-        .share_version(ShareVersion {
-            version: share_version,
-            desired_version: BCH_SHARE_VERSION_2,
-        })
+        .share_version(share_version)
+        .coinbase_limit(limit)
         .build();
     base.header.miner_bitcoin_address = payout;
     base.header.bits = CompactTarget::from_consensus(HARD);
@@ -1950,4 +1972,69 @@ fn weak_shares_of_two_versions_on_one_parent_are_paid_by_their_own_rules() {
     assert!(first.is_ok(), "{}", first.unwrap_err());
     assert!(second.is_ok(), "{}", second.unwrap_err());
     assert_eq!(third.unwrap_err().kind, FailureKind::Consensus);
+}
+
+/// Two weak shares on one template, one of them within a coinbase limit of
+/// its own, have different coinbases: each is checked against the payouts of
+/// its own limit, whichever a node saw first.
+#[test]
+fn weak_shares_of_two_coinbase_limits_on_one_template_are_paid_by_their_own() {
+    let parent_hash = BlockHash::from_byte_array([0x68; 32]);
+    let version = ShareVersion {
+        version: BCH_SHARE_VERSION_3,
+        desired_version: BCH_SHARE_VERSION_3,
+    };
+    let weights = PplnsWeights::without_levels(
+        (1..=120u8)
+            .map(|byte| {
+                (
+                    PayoutAddress::from(Address::p2pkh(
+                        PubkeyHash::from_byte_array([byte; 20]),
+                        Network::Regtest,
+                    )),
+                    u128::from(byte) * 1_000,
+                )
+            })
+            .collect(),
+    );
+    let whole = weak_share_within_limit(
+        [0x41; 20],
+        parent_hash,
+        &weights,
+        1,
+        version,
+        CoinbaseLimit::NONE,
+    );
+    let limited = weak_share_within_limit(
+        [0x42; 20],
+        parent_hash,
+        &weights,
+        2,
+        version,
+        CoinbaseLimit::at_most(2_000).unwrap(),
+    );
+    let mut window = MockPplnsWindow::default();
+    window.expect_network().return_const(Network::Regtest);
+    window
+        .expect_get_weights_from_start_hash()
+        .returning(move |_, _, _| Ok(weights.clone()));
+    let validator =
+        DefaultShareValidator::new(MockPoolDifficulty::default()).for_chain(Chain::BitcoinCash);
+    let mut cache = WeakPayoutCache::new();
+
+    let first = validator.validate_weak_share_coinbase(
+        &whole,
+        &MockChainStoreHandle::default(),
+        &mut window,
+        &mut cache,
+    );
+    let second = validator.validate_weak_share_coinbase(
+        &limited,
+        &MockChainStoreHandle::default(),
+        &mut window,
+        &mut cache,
+    );
+
+    assert!(first.is_ok(), "{}", first.unwrap_err());
+    assert!(second.is_ok(), "{}", second.unwrap_err());
 }
