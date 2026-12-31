@@ -7,9 +7,9 @@ use p2poolv2_lib::config::BitcoinCashNetwork;
 use std::time::Duration;
 use tracing::{info, warn};
 
-/// `RPC_INVALID_PARAMETER`, BCHN's answer to `getblockhash` for a height
-/// past its chain's tip.
-const RPC_INVALID_PARAMETER: i32 = -8;
+/// What a node answers to `getblockhash` for a height past its chain's tip:
+/// BCHN -8, BCHD -1 and Knuth -32602, each with "out of range" in its text.
+const HEIGHT_PAST_TIP: [i32; 3] = [-8, -1, -32602];
 
 /// Wait before a node that says it is syncing is asked again. Doubles after
 /// each such answer up to `maximum`.
@@ -38,7 +38,7 @@ impl SyncPoll {
 pub enum PreflightError {
     NotSynced,
     Rpc(BitcoindRpcError),
-    /// The node in `[bitcoinrpc]` is not BCHN on the configured Bitcoin Cash
+    /// The node in `[bitcoinrpc]` is not on the configured Bitcoin Cash
     /// network. The text says what was found and what to do.
     NotBitcoinCash(String),
 }
@@ -132,7 +132,7 @@ async fn check_bitcoin_cash_chain_name(
 
 /// Refuse a node that lacks Bitcoin Cash's own block on `network`
 /// ([`BitcoinCashNetwork::bch_only_block`]): a Bitcoin, Bitcoin SV or eCash
-/// node, or a BCHN node on another test network. Run once the node has
+/// node, or a node on another test network. Run once the node has
 /// synced, so it has the block. Regtest has no such block and is not checked.
 async fn check_bitcoin_cash_block(
     bitcoind: &BitcoindRpcClient,
@@ -151,23 +151,22 @@ async fn check_bitcoin_cash_block(
         Ok(hash) => Err(PreflightError::NotBitcoinCash(format!(
             "The node in [bitcoinrpc] has block {hash} at height {height}, but Bitcoin Cash \
              {name} has {expected}. The node follows another chain, such as Bitcoin, Bitcoin \
-             SV or eCash. P2Pool will not mine for it: point [bitcoinrpc] at a BCHN node on \
+             SV or eCash. P2Pool will not mine for it: point [bitcoinrpc] at a node on \
              Bitcoin Cash {name}."
         ))),
-        Err(BitcoindRpcError::RpcError {
-            code: RPC_INVALID_PARAMETER,
-            message,
-        }) => Err(PreflightError::NotBitcoinCash(format!(
-            "The node in [bitcoinrpc] has no block at height {height} ({message}), where \
-             Bitcoin Cash {name} has {expected}, although it reports that it has synced. It is \
-             not on Bitcoin Cash {name}: point [bitcoinrpc] at a BCHN node on that network."
-        ))),
+        Err(BitcoindRpcError::RpcError { code, message }) if HEIGHT_PAST_TIP.contains(&code) => {
+            Err(PreflightError::NotBitcoinCash(format!(
+                "The node in [bitcoinrpc] has no block at height {height} ({message}), where \
+                 Bitcoin Cash {name} has {expected}, although it reports that it has synced. It \
+                 is not on Bitcoin Cash {name}: point [bitcoinrpc] at a node on that network."
+            )))
+        }
         Err(error) => Err(PreflightError::Rpc(error)),
     }
 }
 
 /// Check, before waiting for the node to sync, that the node in
-/// `[bitcoinrpc]` reports BCHN's chain name for `network`.
+/// `[bitcoinrpc]` reports a Bitcoin Cash node's chain name for `network`.
 pub async fn verify_bitcoin_cash_chain_name(
     bitcoinrpc_config: &BitcoinRpcConfig,
     network: BitcoinCashNetwork,
@@ -785,16 +784,49 @@ mod tests {
         assert!(reason.contains("eCash"), "{reason}");
     }
 
+    /// Each node's own answer for a height past its tip.
     #[tokio::test]
     async fn a_node_without_the_block_height_is_refused() {
+        for (code, message) in [
+            (-8, "Block height out of range"),
+            (-1, "Block number out of range"),
+            (-32602, "block height out of range"),
+        ] {
+            let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+            Mock::given(method("POST"))
+                .and(body_partial_json(
+                    serde_json::json!({"method": "getblockhash"}),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "result": null,
+                    "error": {"code": code, "message": message},
+                    "id": 0
+                })))
+                .mount(&mock_server)
+                .await;
+
+            let result =
+                verify_bitcoin_cash_block(&bitcoinrpc_config, BitcoinCashNetwork::Chipnet).await;
+
+            let Err(PreflightError::NotBitcoinCash(reason)) = result else {
+                panic!("{code}: a node without block 115252 was not refused: {result:?}");
+            };
+            assert!(reason.contains("115252"), "{reason}");
+            assert!(reason.contains(message), "{reason}");
+        }
+    }
+
+    /// Another error of the node says nothing about its chain.
+    #[tokio::test]
+    async fn an_error_that_is_not_about_the_height_is_passed_on() {
         let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
         Mock::given(method("POST"))
             .and(body_partial_json(
                 serde_json::json!({"method": "getblockhash"}),
             ))
-            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "result": null,
-                "error": {"code": -8, "message": "Block height out of range"},
+                "error": {"code": -32603, "message": "chain state unavailable"},
                 "id": 0
             })))
             .mount(&mock_server)
@@ -803,10 +835,10 @@ mod tests {
         let result =
             verify_bitcoin_cash_block(&bitcoinrpc_config, BitcoinCashNetwork::Chipnet).await;
 
-        let Err(PreflightError::NotBitcoinCash(reason)) = result else {
-            panic!("a node without block 115252 was not refused: {result:?}");
-        };
-        assert!(reason.contains("115252"), "{reason}");
+        assert!(
+            matches!(&result, Err(PreflightError::Rpc(error)) if error.to_string().contains("chain state unavailable")),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]

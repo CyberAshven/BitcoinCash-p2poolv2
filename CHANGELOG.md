@@ -1219,6 +1219,9 @@ genesis re-pin.
   `payout_fraction` stay those of the share address.
 - `/payouts` spells and sorts the payees once for each new share instead of on
   every request.
+- A Knuth or BCHD node that lacks the block by which P2Pool knows its Bitcoin
+  Cash network is refused with the explanation that a BCHN node got. Before, the
+  operator saw only the node's bare error, "block height out of range".
 - On a phone the dashboard no longer runs off the side: the time range buttons
   of the chart go to a line of their own, the search field gives way, and a long
   value such as the trusted share breaks.
