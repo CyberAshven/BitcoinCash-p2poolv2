@@ -1249,6 +1249,12 @@ genesis re-pin.
   the regular poll interval so a busy or unreachable node is not flooded;
   work withdrawal after 60 seconds without a template is unchanged. No
   share-chain rule, message or store change.
+- After a block announcement the node asks again within half a second when the
+  template it gets still builds on the old parent, up to four times in ten
+  seconds. Knuth announces a block before its templates build on it, so the
+  pool took the old template for the new one and kept its miners on the old
+  parent until the next poll, up to ten seconds. No share-chain rule, message
+  or store change.
 - One failed `getblockheader` call for a new template's parent no longer takes
   mining work away from every miner (#370). The Bitcoin Cash template relay
   now retries learning the parent header up to four times with doubling waits
@@ -1263,13 +1269,16 @@ genesis re-pin.
   template `bits` when it cannot be resolved. Dashboard, `/hashrate` and
   `/metrics` all read the corrected value. No share-chain rule or wire
   change.
-- The pool effort is restored after a restart even when an old found block has
-  no share. On chipnet a block at minimum difficulty can have a hash that is
+- The pool effort is restored after a restart even when a found block has no
+  share. On chipnet a block at minimum difficulty can have a hash that is
   enough for the block and too weak for a share. One such block made every
-  start begin at zero. It is now passed over when a block found at a greater
-  Bitcoin Cash height has its share; when the newest found block has none, the
-  effort still starts at zero with a warning. No share-chain rule, message or
-  store change.
+  start begin at zero. The node now keeps the height the share chain had when a
+  found block reset the effort, and counts from there when that block has no
+  share. A block without a share that was found before this change is passed
+  over when a later one has its share or its height; while it is the newest,
+  the effort starts at zero with a warning. No share-chain rule or message
+  change. The store holds one small entry more for each block that resets the
+  effort, which an older version does not read.
 - A miner on a job at the minimum is paid for all of its work. Such a job
   credits a full share with no more than a weak share, and a device keeps to
   itself every hash below its own difficulty. The node allowed that

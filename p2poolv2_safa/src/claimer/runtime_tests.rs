@@ -35,6 +35,8 @@ async fn dry_run_builds_real_win_without_rpc_or_file_mutations() {
         fs::read(&fixture.claimer.config.journal).unwrap(),
         before_journal
     );
+    assert_eq!(fixture.claimer.journal.wins.len(), 1);
+    assert!(fixture.claimer.journal.dropped.is_empty());
     assert!(fixture.claimer.journal.pending.is_empty());
     assert!(fixture.claimer.journal.claimed.is_empty());
 }
