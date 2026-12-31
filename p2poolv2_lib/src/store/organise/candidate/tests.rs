@@ -4321,6 +4321,103 @@ fn test_offchain_fork_cache_keeps_stride_anchor_after_recent_eviction() {
 }
 
 #[test]
+fn test_second_share_at_trusted_height_says_nothing_about_its_peer() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_7000).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe969_7001)
+        .build();
+    let trusted_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .nonce(0xe969_7002)
+        .build();
+    let sibling_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .nonce(0xe969_7012)
+        .build();
+    let sibling_child_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(sibling_2.block_hash().to_string())
+        .nonce(0xe969_7013)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 2,
+            hash: trusted_2.block_hash(),
+            source: TrustedShareSource::BuiltIn,
+            time: None,
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&share_1.header, &mut batch).unwrap(),
+        Some(1)
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store
+            .organise_header(&trusted_2.header, &mut batch)
+            .unwrap(),
+        Some(2)
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store
+            .organise_header(&sibling_2.header, &mut batch)
+            .unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+
+    // An honest peer's page may end with the uncle, and a second peer may
+    // send the same page after the chain has moved.
+    let honest_page = [
+        share_1.block_hash(),
+        trusted_2.block_hash(),
+        sibling_2.block_hash(),
+    ];
+    assert_eq!(
+        store.header_sync_refusal(&honest_page, true),
+        HeaderSyncRefusal::None
+    );
+    assert_eq!(
+        store.header_sync_refusal(&honest_page, false),
+        HeaderSyncRefusal::None
+    );
+
+    // A share on top of the uncle is on the other branch, and so is its peer.
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store
+            .organise_header(&sibling_child_3.header, &mut batch)
+            .unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(
+        store.header_sync_refusal(
+            &[
+                share_1.block_hash(),
+                sibling_2.block_hash(),
+                sibling_child_3.block_hash(),
+            ],
+            true
+        ),
+        HeaderSyncRefusal::BranchRefused
+    );
+    assert_eq!(
+        store.header_sync_refusal(&[sibling_child_3.block_hash()], false),
+        HeaderSyncRefusal::BranchRefused
+    );
+}
+
+#[test]
 fn test_missing_ancestry_trusted_share_refusal_marks_header_sync_refused() {
     let base_time = 1_700_000_000u32;
     let unit = CompactTarget::from_consensus(0x1e04_0000);

@@ -188,8 +188,8 @@ A server MUST answer every `GetShareHeaders` with one `ShareHeaders`
    is the genesis header alone.
 2. **Walk.** Heights ascending from the start, up to and including
    `min(start + 600, top confirmed height)`; at each height every servable
-   share, in a fixed total order of their hashes (`lib/store/mod.rs:939`,
-   `get_blockhashes_from_height`; `:992`, `servable_blockhashes_sorted`).
+   share, in a fixed total order of their hashes (`lib/store/mod.rs:972`,
+   `get_blockhashes_from_height`; `:1025`, `servable_blockhashes_sorted`).
    There is no per-height cap. The reference order sorts the hashes as
    32-byte strings in internal byte order, byte 0 first (the derived `Ord`
    of `BlockHash`): neither numeric value order nor display order. The
@@ -280,6 +280,9 @@ The requester processes each page in order
   disconnect (`SwarmSend::PeerBranchRefused`, `lib/node/actor.rs:1087`),
   excludes it from block fetching, and asks the next non-refused peer
   immediately while behind (`actor.rs:1530`, `request_headers_from_next_peer`).
+  A second share at a trusted height is no such hit while its own parent is
+  not refused (`is_uncle_beside_trusted_share`): honest peers serve it as an
+  uncle of the trusted chain. A share on top of it is one.
   If organising pauses the node on a deep split
   (`DeepSplitStage::Stopped`), header sync emits `SwarmSend::DeepSplitStopped`,
   drains the block fetcher, and suppresses `candidate_changed` signaling.
@@ -1254,7 +1257,7 @@ What a compatible peer MUST do to interoperate:
 ### Settled
 
 - A server MUST serve headers up to its confirmed tip, as the reference
-  does (`lib/store/mod.rs:939`). Serving candidate headers above it is not
+  does (`lib/store/mod.rs:972`). Serving candidate headers above it is not
   defined, and a server SHOULD NOT; a peer whose bodies lag its headers
   therefore serves fewer headers than it holds.
 - A `ShareHeaders` page that fails a non-retryable check, or a fetched body

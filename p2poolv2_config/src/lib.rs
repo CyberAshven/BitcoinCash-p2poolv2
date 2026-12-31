@@ -511,12 +511,12 @@ impl fmt::Display for TrustedShare {
 /// every release.
 pub const BUILTIN_TRUSTED_SHARE_MAINNET: Option<BuiltInTrustedShare> = None;
 
-/// Verified confirmed chipnet share (height 73,044, over 8,640 shares below
-/// the tip on 2026-12-27; header time 2026-12-26 11:29:56 UTC).
+/// Verified confirmed chipnet share (height 107,595, over 8,640 shares below
+/// the tip on 2026-12-31; header time 2026-12-30 11:17:46 UTC).
 pub const BUILTIN_TRUSTED_SHARE_CHIPNET: Option<BuiltInTrustedShare> = Some(BuiltInTrustedShare {
-    height: 73_044,
-    hash: "5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff",
-    time: 1_798_284_596,
+    height: 107_595,
+    hash: "142f6156eab3e7189166a995581a1c2cb5af7ebe8656d21892b6dfb184d17d9b",
+    time: 1_798_629_466,
 });
 
 /// Scalenet reorgs back to height 10,000 periodically and has no permanent
