@@ -152,7 +152,9 @@ p2poolv2_coinbase_tag = { path = "p2poolv2_coinbase_tag" }
 p2poolv2_config = { path = "p2poolv2_config" }
 p2poolv2_api = { path = "p2poolv2_api" }
 p2poolv2_electrum = { path = "p2poolv2_electrum" }
-p2poolv2_lib = { path = "p2poolv2_lib", features = ["test-utils"] }
+# Without `test-utils`: what is written here also goes into the shipped node.
+# Crates whose tests need the helpers name the feature under dev-dependencies.
+p2poolv2_lib = { path = "p2poolv2_lib" }
 reqwest = { version = "0.13", default-features = false, features = ["json", "default-tls"] }
 mockall = "0.15"
 mockall_double = "0.3.1"

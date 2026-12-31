@@ -39,6 +39,7 @@ serde_json = { workspace = true }
 time = { workspace = true }
 
 [dev-dependencies]
+p2poolv2_lib = { workspace = true, features = ["test-utils"] }
 wiremock = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 tempfile = { workspace = true }
