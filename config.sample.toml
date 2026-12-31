@@ -148,7 +148,7 @@ dial_timeout_secs = 10
 # Optional trusted share hash ("HEIGHT:HASH") from a node run by somebody you
 # trust, not from the node you sync from. Applies alongside the share hash
 # built into the release.
-# trusted_share = "73044:5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff"
+# trusted_share = "107595:142f6156eab3e7189166a995581a1c2cb5af7ebe8656d21892b6dfb184d17d9b"
 
 [store]
 # The directory holding the store also holds the node key and

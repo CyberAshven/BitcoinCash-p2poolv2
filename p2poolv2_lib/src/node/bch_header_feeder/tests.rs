@@ -10,6 +10,7 @@ use crate::pool_difficulty::{AsertParent, PoolDifficulty};
 use crate::shares::bch_asert::tests::{MAINNET_PAIRS, chipnet_times_around_activation, header};
 use crate::shares::bch_asert::{BCH_POW_LIMIT_BITS, BchAsert};
 use crate::shares::bch_headers::tests::ten_minute_header;
+use crate::store::writer::StoreError;
 use crate::stratum::sv2::PoolTransactionCache;
 use crate::stratum::work::coinbase_tag::NodeCoinbaseTag;
 use crate::stratum::work::gbt::start_gbt;
@@ -160,6 +161,8 @@ struct Held {
     tip: Option<u32>,
     index_reads: usize,
     index_writes: usize,
+    /// The next write of the index is made and reported as failed.
+    index_write_fails: bool,
 }
 
 /// A mocked store backed by `held`, behaving as the RocksDB store does.
@@ -198,6 +201,9 @@ fn store_holding(held: Arc<Mutex<Held>>) -> ChainStoreHandle {
             held.index.extend(updates);
             held.tip = Some(tip);
             held.index_writes += 1;
+            if std::mem::take(&mut held.index_write_fails) {
+                return Err(StoreError::Database("reported as failed".to_string()));
+            }
             Ok(())
         });
     store
@@ -1517,6 +1523,32 @@ async fn a_best_block_that_falls_back_and_returns_leaves_no_gap() {
     assert_eq!(held.lock().unwrap().tip, Some(9));
     let returned = bchn(&chain[39], &at_heights(&chain)).await;
     let learned = feeder(&returned, &held).sync_once().await;
+
+    assert!(learned.is_ok(), "{learned:?}");
+    assert_eq!(held.lock().unwrap().index.len(), 40);
+}
+
+/// The index of a walk that stopped part way is written, and the write is
+/// reported as failed. The next round looks at the whole span, so the walk is
+/// gone on with.
+#[tokio::test]
+async fn an_index_write_reported_as_failed_leaves_no_gap() {
+    let chain = chain_from_first_block(40, 0);
+    let held = Arc::new(Mutex::new(Held::default()));
+    let earlier = bchn(&chain[9], &at_heights(&chain)[..10]).await;
+    assert_eq!(feeder(&earlier, &held).sync_once().await, Ok(10));
+    let stop = bchn(&chain[39], &at_heights(&chain)[20..]).await;
+    let mut stopped = feeder(&stop, &held);
+    stopped.store_chunk = 5;
+    let result = stopped.sync_once().await;
+    assert!(result.is_err(), "{result:?}");
+    held.lock().unwrap().index_write_fails = true;
+    let failed = stopped.sync_once().await.unwrap_err();
+    assert!(failed.contains("best-chain index"), "{failed}");
+    assert_eq!(held.lock().unwrap().tip, Some(39));
+
+    let all = bchn(&chain[39], &at_heights(&chain)).await;
+    let learned = feeder(&all, &held).sync_once().await;
 
     assert!(learned.is_ok(), "{learned:?}");
     assert_eq!(held.lock().unwrap().index.len(), 40);
