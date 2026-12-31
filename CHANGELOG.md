@@ -1203,10 +1203,10 @@ genesis re-pin.
 - A node that syncs no longer drops honest peers over an uncle at the height of
   a trusted share. The node refuses that uncle, and every honest peer serves it.
   When a page of headers ended with it, or held it and brought nothing new, the
-  node took the peer for one on a refused branch and asked it for nothing more
-  until the connection closed. In a first sync with two peers that hit the
-  slower one. A share on top of the uncle still counts against a peer. No
-  share-chain rule, message or store change.
+  node took the peer for one on a refused branch and asked it for no more
+  headers and shares until the connection closed. In a first sync with two
+  peers that hit the slower one. A share on top of the uncle still counts
+  against a peer. No share-chain rule, message or store change.
 - `/miner` and `/payouts` count payout addresses that lock with one script as
   one payee, as the coinbase does. A hand-made share can name a script under
   another network class; `/payouts` then listed the same address twice, each
