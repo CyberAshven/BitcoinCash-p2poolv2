@@ -12,11 +12,9 @@ use serde_json::{Value, json};
 use super::config::VaultPoint;
 use super::files::Journal;
 use super::test_utils::{
-    CATEGORY, CATEGORY_WIRE, CLAIM_TXID, ExpectedCall, FakeRpc, GENESIS, NEXT_STATE,
-    runtime_fixture,
+    CATEGORY, CLAIM_TXID, ExpectedCall, FakeRpc, GENESIS, NEXT_STATE, TIP, runtime_fixture,
 };
-use super::wins::parse_win;
-use crate::{hash256, legacy_claim_target_bits};
+use crate::{claim_target_bits, hash256};
 
 #[tokio::test(flavor = "current_thread")]
 async fn dry_run_builds_real_win_without_rpc_or_file_mutations() {
@@ -25,7 +23,7 @@ async fn dry_run_builds_real_win_without_rpc_or_file_mutations() {
     let before_journal = fs::read(&fixture.claimer.config.journal).unwrap();
     fixture
         .claimer
-        .claim_next(&fixture.vault, 330_015)
+        .claim_next(&fixture.vault, TIP)
         .await
         .unwrap();
     fixture.claimer.client.assert_finished();
@@ -41,6 +39,22 @@ async fn dry_run_builds_real_win_without_rpc_or_file_mutations() {
     assert!(fixture.claimer.journal.claimed.is_empty());
 }
 
+/// One tip before the claim's lock is final the win stays in the journal and
+/// nothing is sent; `accepted_broadcast_...` sends it from the next tip on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_win_waits_for_the_tip_from_which_its_lock_is_final() {
+    let mut fixture = runtime_fixture(FakeRpc::new(vec![]), false);
+    fixture
+        .claimer
+        .claim_next(&fixture.vault, TIP - 1)
+        .await
+        .unwrap();
+    fixture.claimer.client.assert_finished();
+    assert_eq!(fixture.claimer.journal.wins.len(), 1);
+    assert!(fixture.claimer.journal.pending.is_empty());
+    assert!(fixture.claimer.journal.claimed.is_empty());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn accepted_broadcast_persists_pending_first_then_updates_vault_and_token_state() {
     let mut fixture = runtime_fixture(FakeRpc::new(vec![]), false);
@@ -52,7 +66,7 @@ async fn accepted_broadcast_persists_pending_first_then_updates_vault_and_token_
     }]);
     fixture
         .claimer
-        .claim_next(&fixture.vault, 330_015)
+        .claim_next(&fixture.vault, TIP)
         .await
         .unwrap();
     fixture.claimer.client.assert_finished();
@@ -75,10 +89,7 @@ async fn accepted_broadcast_persists_pending_first_then_updates_vault_and_token_
     let tokens: Value =
         serde_json::from_slice(&fs::read(&fixture.claimer.config.token_file).unwrap()).unwrap();
     let expected_state_hash = hex::encode(hash256(&hex::decode(NEXT_STATE).unwrap()));
-    let expected_target = format!(
-        "{:08x}",
-        legacy_claim_target_bits(0x1d02_3ffd, 600, 4).unwrap()
-    );
+    let expected_target = format!("{:08x}", claim_target_bits(0x1d00_faa5, 6 * 60, 4).unwrap());
     assert_eq!(tokens["tokens"][0]["state_hash"], expected_state_hash);
     assert_eq!(tokens["tokens"][0]["target_bits"], expected_target);
     assert_eq!(tokens["tokens"][0]["other"], 123);
@@ -99,7 +110,7 @@ async fn rejected_claim_keeps_original_outpoint_and_follows_it_on_the_next_pass(
     }]);
     fixture
         .claimer
-        .claim_next(&fixture.vault, 330_015)
+        .claim_next(&fixture.vault, TIP)
         .await
         .unwrap();
     fixture.claimer.client.assert_finished();
@@ -115,21 +126,21 @@ async fn rejected_claim_keeps_original_outpoint_and_follows_it_on_the_next_pass(
         ExpectedCall {
             method: "getblockcount",
             parameters: vec![],
-            result: Ok(json!(330_015)),
+            result: Ok(json!(TIP)),
             persisted_pending: None,
         },
         ExpectedCall {
             method: "gettxout",
-            parameters: vec![json!(GENESIS), json!(3), json!(true)],
+            parameters: vec![json!(GENESIS), json!(0), json!(true)],
             result: Ok(json!({"value":0.02,
                 "scriptPubKey":{"hex":hex::encode(&fixture.claimer.covenant.locking_bytecode)},
                 "tokenData":{"category":CATEGORY,"amount":"525000000000000",
-                    "nft":{"capability":"mutable","commitment":"0300000011090500ffff001dba7d451a"}}})),
+                    "nft":{"capability":"mutable","commitment":"000000002e130600ffff001d"}}})),
             persisted_pending: None,
         },
         ExpectedCall {
             method: "getblockhash",
-            parameters: vec![json!(330_015)],
+            parameters: vec![json!(TIP)],
             result: Ok(json!("aa".repeat(32))),
             persisted_pending: None,
         },
@@ -153,7 +164,7 @@ async fn uncertain_send_resumes_and_replays_only_the_exact_verified_transaction(
     }]);
     fixture
         .claimer
-        .claim_next(&fixture.vault, 330_015)
+        .claim_next(&fixture.vault, TIP)
         .await
         .unwrap();
     fixture.claimer.client.assert_finished();
@@ -183,7 +194,7 @@ async fn uncertain_send_resumes_and_replays_only_the_exact_verified_transaction(
     ]);
     fixture
         .claimer
-        .recover_pending(Some(&fixture.vault), &[], 330_015)
+        .recover_pending(Some(&fixture.vault), &[], TIP)
         .await
         .unwrap();
     fixture.claimer.client.assert_finished();
@@ -207,7 +218,7 @@ async fn followed_pending_lineage_recovers_acceptance_without_transaction_index_
     fixture.claimer.journal.commitment = Some(NEXT_STATE.into());
     fixture
         .claimer
-        .recover_pending(None, &[CLAIM_TXID.into(), "bb".repeat(32)], 330_015)
+        .recover_pending(None, &[CLAIM_TXID.into(), "bb".repeat(32)], TIP)
         .await
         .unwrap();
     fixture.claimer.client.assert_finished();
@@ -223,14 +234,13 @@ async fn followed_pending_lineage_recovers_acceptance_without_transaction_index_
 #[tokio::test(flavor = "current_thread")]
 async fn oldest_valid_win_waits_for_its_delay_instead_of_being_leapfrogged() {
     let mut fixture = runtime_fixture(FakeRpc::new(vec![]), false);
-    let mut newer = parse_win(
-        include_bytes!("../../test_data/tsafa-live-win-second.jsonl"),
-        CATEGORY_WIRE,
-    )
-    .unwrap()
-    .unwrap();
+    // The same win with its category in capitals can be claimed as well, and
+    // it has another id.
+    let mut newer = fixture.win.clone();
+    newer.category.make_ascii_uppercase();
     newer.time = fixture.win.time + 1;
     assert_ne!(newer.id(), fixture.win.id());
+    assert!(fixture.claimer.build(&newer, &fixture.vault).is_ok());
     fixture
         .claimer
         .journal
@@ -240,7 +250,7 @@ async fn oldest_valid_win_waits_for_its_delay_instead_of_being_leapfrogged() {
     fixture.claimer.journal.wins.push(newer);
     fixture
         .claimer
-        .claim_next(&fixture.vault, 330_015)
+        .claim_next(&fixture.vault, TIP)
         .await
         .unwrap();
     fixture.claimer.client.assert_finished();
@@ -252,7 +262,7 @@ async fn oldest_valid_win_waits_for_its_delay_instead_of_being_leapfrogged() {
 #[test]
 fn stale_win_payload_and_delay_are_pruned_but_drop_identity_is_retained() {
     let mut fixture = runtime_fixture(FakeRpc::new(vec![]), false);
-    fixture.claimer.drop_stale_wins(330_015).unwrap();
+    fixture.claimer.drop_stale_wins(398_155).unwrap();
     assert!(fixture.claimer.journal.wins.is_empty());
     assert!(fixture.claimer.journal.delays.is_empty());
     assert_eq!(fixture.claimer.journal.dropped, vec![fixture.win.id()]);
@@ -264,11 +274,7 @@ async fn temporarily_underfunded_win_is_retained_until_the_vault_can_pay() {
     let mut fixture = runtime_fixture(FakeRpc::new(vec![]), false);
     let mut underfunded = fixture.vault.clone();
     underfunded.value = 800;
-    fixture
-        .claimer
-        .claim_next(&underfunded, 330_015)
-        .await
-        .unwrap();
+    fixture.claimer.claim_next(&underfunded, TIP).await.unwrap();
     assert_eq!(fixture.claimer.journal.wins.len(), 1);
     assert!(fixture.claimer.journal.dropped.is_empty());
     assert!(fixture.claimer.journal.pending.is_empty());
@@ -280,7 +286,7 @@ async fn temporarily_underfunded_win_is_retained_until_the_vault_can_pay() {
     }]);
     fixture
         .claimer
-        .claim_next(&fixture.vault, 330_015)
+        .claim_next(&fixture.vault, TIP)
         .await
         .unwrap();
     fixture.claimer.client.assert_finished();
@@ -314,7 +320,7 @@ async fn dry_run_reverifies_pending_claim_without_replay_or_persistent_changes()
     }]);
     fixture
         .claimer
-        .recover_pending(Some(&fixture.vault), &[], 330_015)
+        .recover_pending(Some(&fixture.vault), &[], TIP)
         .await
         .unwrap();
     fixture.claimer.client.assert_finished();

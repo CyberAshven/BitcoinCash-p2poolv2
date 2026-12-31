@@ -5,8 +5,8 @@ a token whose threads are mined by any SHA-256 work that meets the token's
 target, proved with the merge-mining common format v2 that BCH P2Pool and
 Pickaxe agreed (Pickaxe PR #70, `docs/merge-mining.md`, and
 [`docs/bch-auxpow.md`](../docs/bch-auxpow.md)). It is a reference
-covenant, not the author's token; tSAFA was deployed on chipnet below with
-an earlier covenant, from before chipnet's one-minute blocks. A focused
+covenant, not the author's token. It has run on chipnet as tSAFA since
+2026-12-31 ([deployment](#chipnet-tsafa-deployment)). A focused
 independent review found the ASERT-band and thread-count issues fixed
 below; a complete independent review remains open.
 
@@ -17,7 +17,7 @@ across four threads). The halvings are counted by the tokens claimed, so a
 thread nobody mines keeps its reward. A vault's satoshis pay its claims'
 fees and the dust of their token outputs, and anyone can add more with a
 [top-up](#top-ups); no other spend takes satoshis out of a vault. The
-2026-10-29 chipnet deployment kept the draft's market.
+retired chipnet deployment of 2026-10-29 kept the draft's market.
 
 The crate compiles the covenant and runs it in the Bitcoin Cash 2026 VM of
 [libauth-rs](https://github.com/mainnet-pat/libauth-rs), a Rust port of
@@ -41,7 +41,7 @@ cargo safa params deployment.json
 | `src/cli.rs`, `src/main.rs` | The `safa` command line; it never signs |
 | `src/claimer/` | Operator-side chain following, win journal and verified claim broadcasts |
 | `tests/` | The tests, all in libauth-rs's standard BCH 2026 VM |
-| `test_data/` | The tSAFA fixtures, the recorded command cases, and the record and live wins of the 2026-10-29 chipnet deployment |
+| `test_data/` | The tSAFA fixtures, the recorded command cases, and the records and live wins of the two chipnet deployments |
 
 ## Threads and their state
 
@@ -514,9 +514,10 @@ flags for an inspection pass.
 Mainnet uses the same command and code. Supply a mainnet `deployment.json`
 and corresponding vault, token file, recipients, node and fresh journal
 in the config; no chipnet deployment or outpoint is built into the claimer.
-The unchanged public live-win fixture `test_data/tsafa-live-win.jsonl`
-is exercised offline in nextest against the covenant deployed on chipnet on
-2026-10-29, read back from its recorded redeem script
+The unchanged win of the first claim on chipnet,
+`test_data/tsafa-live-win-2026-12-31.jsonl`, is replayed offline in nextest
+against the deployed covenant, read back from its recorded redeem script,
+and gives the transaction that is on the chain
 ([fixtures](#fixtures-and-the-covenants-bytes)).
 
 ## One-minute blocks (CHIP-2025-03)
@@ -571,7 +572,7 @@ What follows from compiling the pin in:
   Its target falls behind by 540 seconds a block, a factor of two every
   6.7 blocks on chipnet's one-hour half-life. `cargo safa` now compiles
   another covenant for the same parameters (another address), so it no
-  longer serves those vaults; chipnet needs a new deployment.
+  longer serves those vaults. The deployment of 2026-12-31 took their place.
 
 **The covenant does not learn the switch from the chain**, although a
 mainnet vault could then start before May 2027. The branch
@@ -662,9 +663,9 @@ halving keeps 210,000 ten-minute blocks' worth of ticks under CHIP-2025-03
 (BCHN merge request 2184). A token mined less often halves later, never
 sooner.
 
-The current covenant carries chipnet's pin, so a new chipnet deployment
-counts ticks from its first claim. A mainnet deployment waits for its
-switch block.
+The current covenant carries chipnet's pin, so the chipnet deployment of
+2026-12-31 counts ticks from its first claim. A mainnet deployment waits for
+its switch block.
 
 A thread still takes one claim per block: a height is never claimed
 twice. That rule is what stops a proof being replayed; the rate of claims
@@ -680,18 +681,19 @@ proof. Three kinds of fixture pin those bytes:
 | Fixture | What it is | When the covenant changes |
 |---|---|---|
 | `tsafa-chipnet-fixture.json`, `tsafa-chipnet-claim.json`, `tsafa-chipnet-claim-result.json`, `parity/cases.json` | Synthetic: a placeholder category, a proof mined in the test at an easy token target, and what the commands print | Regenerated offline: `cargo test -p p2poolv2_safa --test fixture -- --ignored regenerate_recorded_fixtures`, then review the difference |
-| `tsafa-chipnet-deployed-2026-10-29.json` | The record of the deployment made on chipnet that day: its parameters and redeem script | Never: it is history. The tests read the deployed covenant back from it |
-| `tsafa-live-win.jsonl`, `tsafa-live-win-second.jsonl` | Two wins the live pool mined for that deployment at height 330,015, at the real token difficulty | Cannot be regenerated: they need a pool mining a deployed token |
+| `tsafa-chipnet-deployed-2026-12-31.json` | The record of the deployment that runs on chipnet: its parameters and redeem script | Never: its vaults stay locked to this script. The tests read the deployed covenant back from it |
+| `tsafa-live-win-2026-12-31.jsonl` | The win of that deployment's first claim: thread 0, height 398,155, at the real token difficulty | Cannot be regenerated: it needs a pool mining the deployed token |
+| `tsafa-chipnet-deployed-2026-10-29.json`, `tsafa-live-win.jsonl` | The record of the retired deployment, and a win the live pool mined for it at height 330,015 | Never: they are history. The tests run the retired covenant on chipnet's blocks around the switch, and show that its win claims no vault of the covenant above |
 
-The tests that replay the live wins (`tests/claimer_win.rs`, the claimer's
-runtime tests) check the deployed covenant, not the one `safa.cash`
-compiles to now; one test shows the same win cannot claim a vault of the
-current covenant. On a new chipnet deployment, record its deployment file
-beside the old one and new live wins from its pool, with the constants the
-tests keep beside them (category, genesis txid, the claimed vault's state
-and the claim's txid), and point those tests at the new record. Until then
-no test replays a real win against the current covenant; whole claims on
-real chipnet blocks are covered with proofs mined in the tests.
+The tests that replay the live win (`tests/claimer_win.rs`, the claimer's
+runtime tests) read the deployed covenant from its record. The claim they
+build has the txid of the claim on the chain. A later change to `safa.cash`
+does not touch them, and it does not touch the vaults either: `cargo safa`
+then serves another address. On a new chipnet deployment, record its
+deployment file beside the old ones and new live wins from its pool, with
+the constants the tests keep beside them (category, genesis txid, the
+claimed vault's state and the claim's txid), and point those tests at the
+new record.
 
 The synthetic fixtures were what the retired Node tool printed, byte for
 byte. They now record what the Rust CLI prints; parity with the Node tool
@@ -699,37 +701,46 @@ ended with the covenant it compiled.
 
 ## Chipnet tSAFA deployment
 
-Deployed on 2026-10-29 with the owner's approval, with the covenant as it
-was then, which counts every block as ten minutes
-([one-minute blocks](#one-minute-blocks-chip-2025-03)) and keeps the
-draft's market. It is retired: the current tools refuse its
-`deployment.json`, and only the tests read it back from its record.
+tSAFA runs on chipnet since 2026-12-31, with the covenant of this directory
+and chipnet's one-minute switch pinned. It is a test token without value.
 `genesis` still refuses mainnet until the covenant has an independent
 review, mainnet's switch block is pinned and the owner approves.
 
 | | |
 |---|---|
-| Genesis txid | `8c5ecd6d4ce039490c233c9399cc1e591720218fd9712dc8c00edc172a06c471` (607 bytes, 609-satoshi fee) |
-| Category | `1e642d4ed9a0a44b3153a3f1fda841906eb1c9a2ce9daa2f85641ddd3e8700fe` |
-| Vaults | genesis outputs 0 to 3, threads 0 to 3, at `bchtest:rwhk4prfungulj3qwcdfcvf8khjk94nmw9t262mju2gevuae7n0qwnf98a02d` |
-| First state | start height 330,001, target bits `1d00ffff`, reference bits `1a457dba` (thread 0's commitment: `0000000011090500ffff001dba7d451a`) |
+| Genesis txid | `134a4d7f189d841f1104a9ff6838400e301c20638d7251eb75ca3bff98c9b7b9` (585 bytes, 593-satoshi fee), in block 398,127 |
+| Category | `6945227c0ca9329cf173fb2424af37d0ac884f03262e071fa1e5791ce540a783` |
+| Vaults | genesis outputs 0 to 3, threads 0 to 3, at `bchtest:rwapxylmr6gxqh8z65gpysrnrux2g2vr9gdekwg8n23kszf7vpdnxkhv8q40l` |
+| First state | start height 398,126, target bits `1d00ffff` (thread 0's commitment: `000000002e130600ffff001d`) |
+| Covenant | 1,394-byte redeem script, K 1,975, `lock_hash` `7ed57cc76673c556222810f4d5794d4a835443810aa79e5901f958904b8bc1e7`, recorded in `test_data/tsafa-chipnet-deployed-2026-12-31.json` |
 
 `deployment.json`:
 
 ```json
-{"network":"chipnet","threads":4,"virtual_sats":"84000000000","category":"1e642d4ed9a0a44b3153a3f1fda841906eb1c9a2ce9daa2f85641ddd3e8700fe"}
+{"network":"chipnet","threads":4,"supply_per_thread":"525000000000000","first_reward":"5000000000","category":"6945227c0ca9329cf173fb2424af37d0ac884f03262e071fa1e5791ce540a783"}
 ```
 
-Its covenant is recorded in
-`test_data/tsafa-chipnet-deployed-2026-10-29.json` (1,364-byte redeem
-script, K 1,944). The genesis was built with `cargo safa genesis`, signed by
-the owner's chipnet BCHN wallet and accepted by its `testmempoolaccept`
-before broadcast. The owner kept PHOTON's emission: each claim pays
-1/420,000 of its vault's remaining tokens, and its market priced shares
-against 84,000,000,000 virtual satoshis.
+What has moved its vaults so far:
 
-The rest of this section prepares the next chipnet deployment, with the
-current covenant.
+| Transaction | Thread | What | Coinbase height, lock height | In block |
+|---|---|---|---|---|
+| `a85e6e7ab92b834ec3a48ab377714410b134da94a21cdc6fdd1c43ca4d31e5a8` | 0 | First claim: 2,357 bytes, 2,448-satoshi fee; 4,900,500,000 units to the miner, 50,000,000 donation, 49,500,000 fee recipient | 398,155, 339,021 | 398,211 |
+
+**Retired: the deployment of 2026-10-29.** It has the covenant as it was
+then, which counts every block as ten minutes
+([one-minute blocks](#one-minute-blocks-chip-2025-03)) and keeps the
+draft's market: each claim pays 1/420,000 of its vault's remaining tokens,
+and shares are priced against 84,000,000,000 virtual satoshis. The current
+tools refuse its `deployment.json`; only the tests read it back from its
+record, `test_data/tsafa-chipnet-deployed-2026-10-29.json` (1,364-byte
+redeem script, K 1,944). Genesis
+`8c5ecd6d4ce039490c233c9399cc1e591720218fd9712dc8c00edc172a06c471`,
+category `1e642d4ed9a0a44b3153a3f1fda841906eb1c9a2ce9daa2f85641ddd3e8700fe`,
+vaults at
+`bchtest:rwhk4prfungulj3qwcdfcvf8khjk94nmw9t262mju2gevuae7n0qwnf98a02d`.
+
+The rest of this section holds the parameters of the running deployment and
+the steps that make another one.
 
 **Parameters.** 4 threads; 525,000,000,000,000 base units per
 thread (21,000,000 tSAFA at 8 decimals in all) and a first reward of
@@ -793,7 +804,7 @@ once to sign the genesis input in the owner's BCHN wallet. The covenant has
 no key, no admin and no minting baton; after genesis nobody holds any power
 over the vaults beyond the covenant's rules.
 
-**Steps for the owner** (BCHN chipnet RPC):
+**Steps for another deployment** (BCHN chipnet RPC):
 
 1. Make the output-0 UTXO with a self-send whose change goes second: `createrawtransaction '[]' '{"<own address>":0.081}'`, then `fundrawtransaction <hex> '{"changePosition":1}'` (take its `hex` field), `signrawtransactionwithwallet <hex>` (check `complete` is `true` and take its `hex` field), and `sendrawtransaction <hex>`. Confirm it in a block or mempool, then note the txid, output 0's `scriptPubKey.hex` from `gettxout <txid> 0`, a change address `scriptPubKey` from `getaddressinfo <change address>`, and the current tip height from `getblockcount`.
 2. Write `genesis.json`:
@@ -817,7 +828,7 @@ over the vaults beyond the covenant's rules.
 6. To merge-mine one thread on P2Pool, save the printed `deployment` object as `deployment.json` and run `cargo safa params deployment.json` to read `lock_hash`. Write `merge-tokens.json` with `{"tokens":[{"category":"<category reversed to wire byte order>","lock_hash":"<lock_hash>","state_hash":"<HASH256 of the chosen thread's commitment>","target_bits":"1d00ffff"}]}`. Do not paste the `token` object from `cargo safa leaf` verbatim into `merge-tokens.json`: `p2poolv2` rejects unknown fields (`unknown field payout_hash, expected one of category, lock_hash, state_hash, target_bits, max_height`).
 7. Configure `claimer.json` for that thread (`vault.vout` equal to the thread index, `payout_scripts` and `split_scripts` from `getaddressinfo <address>` field `scriptPubKey`, covering both `donation_address` and `fee_address`). Run `cargo safa claimer --once claimer.json` before starting mining so the claimer updates `target_bits` to `T_claim` for the next block height; `state_written` is emitted only when `state_hash` or `target_bits` actually changes. If constructing a manual top-up with BCHN's `signrawtransactionwithwallet`, include the vault's `tokenData` object in `prevtxs` for input 0.
 
-Operators can use the claimer above for pool wins. A live end-to-end rehearsal of `safa`, `p2poolv2`, `sv2_cpu_miner`, and `safa claimer` has been run on private BCHN MR 2184 regtest (recorded below); a live chipnet deployment and broadcast remain separate operator steps.
+Operators can use the claimer above for pool wins. A live end-to-end rehearsal of `safa`, `p2poolv2`, `sv2_cpu_miner`, and `safa claimer` has been run on private BCHN MR 2184 regtest (recorded below), and its first win and claim then on chipnet (the table above).
 
 ## Changes from the v1 variant
 
@@ -861,6 +872,6 @@ Live end-to-end rehearsal on private BCHN MR 2184 regtest (2026-12-26, unmodifie
   - Claimer restart mid-delay (`delay_seconds: [15, 15]`, win `1de6dc4a84faeace...` saved in journal with `pending: 0` and future ready timestamp before `SIGTERM`, restarted process broadcast once with no duplicate): `8dcba96c77299bd8e60cf2c6f4e1d90c0f269a80faac585690f8168699b1a067` (height 164, `524,980,000,000,000` tokens, `1,990,864` satoshis).
   - Separate thread-3 claimer (`vout: 3`) after switching `merge-tokens.json` to thread 3: dropped 4 earlier thread-2 wins from the shared wins log via VM checks, then claimed `fdc3f0139242e5d8f376cdf4f666bdf60011490019439dee3b861ec1d597703a` (height 166, `524,995,000,000,000` tokens, `1,995,216` satoshis), leaving thread 2 untouched at `524,980,000,000,000`.
 - Exact counts across the final run (ending at tip height 167): thread-2 claimer recorded `4` broadcasts, `0` rejections, `0` dropped wins, `0` skipped wins, journal `claimed: 4 / dropped: 0 / pending: 0`; thread-3 claimer recorded `1` broadcast, `0` rejections, `4` dropped wins (the earlier thread-2 wins), `0` skipped wins, journal `claimed: 1 / dropped: 4 / pending: 0`; `p2poolv2` logged `14` `Merge-mining 1 token(s)` load/reload lines. In the initial discovery pass before fixing the script event name (`broadcast` instead of `claim_sent`), thread 0 also completed 9 chained live claims (heights 138 to 154, ending at `b3fdeeebb385fb04b066e4ea5e172adcf5bc52144653cacffda2f443442daa56`, `524,955,000,000,000` tokens).
-- What the two test-only regtest adapters left untested: because `safa` intentionally refuses regtest without production-code changes, a loopback RPC proxy rewrote only `getblockchaininfo.chain` from `regtest` to `chip`, and a win-log bridge rewrote only header bytes `72..76` (`nBits`) from `0x207fffff` to `0x1d00ffff` and re-ground the 4-byte nonce to meet `target_bits`. Those adapters leave untested the unmodified live chipnet `chain == "chip"` check without a proxy, real chipnet block headers with `nBits <= 0x1d00ffff` from BCHN without rewriting `nBits`, and real chipnet P2P relay.
+- What the two test-only regtest adapters left untested: because `safa` intentionally refuses regtest without production-code changes, a loopback RPC proxy rewrote only `getblockchaininfo.chain` from `regtest` to `chip`, and a win-log bridge rewrote only header bytes `72..76` (`nBits`) from `0x207fffff` to `0x1d00ffff` and re-ground the 4-byte nonce to meet `target_bits`. Those adapters left untested the unmodified live chipnet `chain == "chip"` check without a proxy, real chipnet block headers with `nBits <= 0x1d00ffff` from BCHN without rewriting `nBits`, and real chipnet P2P relay. All three ran on chipnet on 2026-12-31, without adapters ([`REVIEW.md`](REVIEW.md#what-this-review-could-not-prove)).
 
 Historical **v1** evidence: on 2026-10-17 two isolated BCHN 29.2.0 nodes accepted P2Pool Job Declaration blocks carrying v1 SAFA work, and a v1 withdrawal (`d1d879194e1ca5df8a2dad35ebdf6436841b903a29ad6a3e484beb47d05c79be`, block `4aa8b6848906eba9df5d8293e08e00a047812f43b1003c569a3fdafbeda46d2e`) was rejected one block before its relative age matured and accepted after it; BCHN rejected a changed merkle sibling. The harness (`live-regtest.mjs`) and its fixture are in `tools/safa-auxpow` history at `34deb329`.

@@ -101,6 +101,10 @@ genesis re-pin.
   `GET /unknown_pool_blocks`, Prometheus metrics (`unknown_pool_blocks_recent`,
   `unknown_pool_blocks_total`, `unknown_pool_blocks_alarm`), and a dashboard
   banner. No share-chain rule, P2P message, or store format change.
+- tSAFA runs on chipnet since 2026-12-31 with the current SAFA covenant
+  (#402). `p2poolv2_safa/README.md` has its genesis, its parameters and its
+  claims. The tests replay the pool's win of the first claim and build the
+  transaction that is on the chain.
 
 ### Breaking
 
@@ -1077,8 +1081,8 @@ genesis re-pin.
 - A declared token job must pass the token-share ASERT band before BCHN
   checks it (`invalid-token-asert`, #37).
 - The SAFA covenant counts CHIP-2025-03 ticks for its band, claim lock and
-  target easing. Chipnet needs a new tSAFA deployment, and mainnet's
-  activation block is not pinned yet (#141).
+  target easing. Chipnet has a new tSAFA deployment with it (#402), and
+  mainnet's activation block is not pinned yet (#141).
 - Node-local one-minute changes: payout trees spend 60,000 ticks after their
   block, the found-block verifier counts 6,000, and `/hashrate` reports
   `block_interval_secs` (#136).
