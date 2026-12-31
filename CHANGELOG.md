@@ -1215,6 +1215,13 @@ genesis re-pin.
   node was restarted. A WalletConnect session on another network, or without
   the methods the node needs, is refused at the wallet too, not on the page
   alone.
+- A node that syncs no longer drops honest peers over an uncle at the height of
+  a trusted share. The node refuses that uncle, and every honest peer serves it.
+  When a page of headers ended with it, or held it and brought nothing new, the
+  node took the peer for one on a refused branch and asked it for no more
+  headers and shares until the connection closed. In a first sync with two
+  peers that hit the slower one. A share on top of the uncle still counts
+  against a peer. No share-chain rule, message or store change.
 - `/miner` and `/payouts` count payout addresses that lock with one script as
   one payee, as the coinbase does. A hand-made share can name a script under
   another network class; `/payouts` then listed the same address twice, each
@@ -1501,6 +1508,12 @@ genesis re-pin.
   again. The compose files for Docker and Umbrel set the limit to 65,536 files,
   as the systemd units do: Docker 29 and later give a container 1,024. No
   share-chain rule, message or store change.
+- The node's Docker image writes debug lines only when it is told to. It set
+  `RUST_LOG=debug`, which wins over `level` under `[logging]` in the config, so
+  a node started from the image alone wrote 3.0 GB to its console while it
+  synced 108,750 shares, and the same lines to its log file. The `level` of the config
+  counts now, `info` unless somebody changed it. `RUST_LOG` still wins where it
+  is set, as in `docker/.env.sample` and in the Umbrel packages.
 - `network.max_requests_per_second = 0` is refused when the config loads. It
   used to pass, and the per-peer rate limiter then panicked on the first
   peer connection (upstream `p2poolv2` #895).
