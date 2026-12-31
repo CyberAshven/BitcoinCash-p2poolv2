@@ -1224,6 +1224,12 @@ genesis re-pin.
   headers and shares until the connection closed. In a first sync with two
   peers that hit the slower one. A share on top of the uncle still counts
   against a peer. No share-chain rule, message or store change.
+- A node waits up to 65 seconds for a port that an outgoing connection of the
+  same computer holds, and no longer ends right after its start with `Address
+  already in use`. The default ports of the API (46884) and of the Electrum
+  server (50001) lie in the range from which Linux takes the ports of outgoing
+  connections. When another server listens on the port, the node still ends at
+  once.
 - `/miner` and `/payouts` count payout addresses that lock with one script as
   one payee, as the coinbase does. A hand-made share can name a script under
   another network class; `/payouts` then listed the same address twice, each
