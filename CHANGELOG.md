@@ -1480,6 +1480,12 @@ genesis re-pin.
   again. The compose files for Docker and Umbrel set the limit to 65,536 files,
   as the systemd units do: Docker 29 and later give a container 1,024. No
   share-chain rule, message or store change.
+- The node's Docker image writes debug lines only when it is told to. It set
+  `RUST_LOG=debug`, which wins over `level` under `[logging]` in the config, so
+  a node started from the image alone wrote 1.9 GB to its console while it
+  synced 108,750 shares, and as much to its log file. The `level` of the config
+  counts now, `info` unless somebody changed it. `RUST_LOG` still wins where it
+  is set, as in `docker/.env.sample` and in the Umbrel packages.
 - `network.max_requests_per_second = 0` is refused when the config loads. It
   used to pass, and the per-peer rate limiter then panicked on the first
   peer connection (upstream `p2poolv2` #895).
