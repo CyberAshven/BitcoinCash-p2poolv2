@@ -217,6 +217,8 @@ pub(crate) struct OutOfBand {
     pub(crate) service: OutOfBandHandle,
     pub(crate) notes: NotesHandle,
     pub(crate) income: Income,
+    /// The Tor proxy the wallets' relays are reached through, if any.
+    pub(crate) wallet_relay_proxy: Option<String>,
     pub(crate) wizard: crate::api::dashboard::out_of_band::wizard::Sessions,
     pub(crate) walletconnect: crate::api::dashboard::out_of_band::walletconnect::Sessions,
     pub(crate) cashconnect: crate::api::dashboard::out_of_band::cashconnect::Sessions,
@@ -228,12 +230,14 @@ impl From<OutOfBandHandles> for OutOfBand {
             max_inputs,
             service,
             notes,
+            wallet_relay_proxy,
         } = handles;
         Self {
             max_inputs,
             service,
             notes,
             income: Income::default(),
+            wallet_relay_proxy,
             wizard: Default::default(),
             walletconnect: Default::default(),
             cashconnect: Default::default(),

@@ -78,6 +78,8 @@ use crate::shares::bch_asert::{BchAsert, TickInfo};
 use crate::shares::bch_coinbase::BchCoinbase;
 #[cfg(test)]
 use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
+#[cfg(any(test, feature = "test-utils"))]
+use crate::shares::coinbase_limit::CoinbaseLimit;
 #[cfg(test)]
 use crate::shares::merge_mining::MergeMiningCommitment;
 use crate::shares::share_commitment::ShareCommitment;
@@ -194,23 +196,23 @@ use rand::{RngExt, rng};
 use std::collections::HashMap;
 #[cfg(test)]
 use std::collections::VecDeque;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use std::net::SocketAddr;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use std::time::Duration;
 #[cfg(test)]
 use template_distribution_sv2::{
     NewTemplateOwned, RequestTransactionDataSuccessOwned, SetNewPrevHashOwned,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use tokio::net::TcpListener;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use tokio::net::TcpStream;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use tokio::sync::mpsc;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use tokio::time::timeout;
 
 /// Reference-codec client for tests of the authenticated SV2 wire exchange.
@@ -509,9 +511,8 @@ impl TestSv2Server {
 }
 
 /// What a client asked a [`TestSocksProxy`] to connect to.
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SocksRequest {
+pub struct SocksRequest {
     /// The request's address type: 1 an IPv4 address, 3 a name, 4 an IPv6
     /// address.
     pub address_type: u8,
@@ -526,18 +527,16 @@ pub(crate) struct SocksRequest {
 /// router's. Whatever a `CONNECT` names, the proxy relays the connection to
 /// its `upstream`, as Tor carries an onion name to the service behind it;
 /// without an upstream it answers "connection refused".
-#[cfg(test)]
-pub(crate) struct TestSocksProxy {
+pub struct TestSocksProxy {
     /// `HOST:PORT` the proxy listens on.
     pub address: String,
     requests: mpsc::UnboundedReceiver<SocksRequest>,
 }
 
-#[cfg(test)]
 impl TestSocksProxy {
     /// Start the proxy. With `ask_username` it picks username/password
     /// authentication, as Tor does when a client offers it.
-    pub(crate) async fn start(upstream: Option<SocketAddr>, ask_username: bool) -> Self {
+    pub async fn start(upstream: Option<SocketAddr>, ask_username: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let (requests_tx, requests) = mpsc::unbounded_channel();
@@ -551,7 +550,7 @@ impl TestSocksProxy {
     }
 
     /// The next `CONNECT` a client sent.
-    pub(crate) async fn next_request(&mut self) -> SocksRequest {
+    pub async fn next_request(&mut self) -> SocksRequest {
         timeout(Duration::from_secs(5), self.requests.recv())
             .await
             .expect("no SOCKS5 request reached the test proxy")
@@ -983,6 +982,32 @@ pub fn test_bch_prepared_with_payee_count(payee_count: u32) -> Arc<PreparedNotif
     test_bch_prepared_with_weights(template, test_bch_payee_weights(payee_count))
 }
 
+/// [`test_bch_prepared_with_payee_count`] on a share chain at share rule
+/// `version`.
+#[cfg(test)]
+pub(crate) fn test_bch_prepared_at_version(
+    payee_count: u32,
+    version: u32,
+) -> Arc<PreparedNotifyParams> {
+    let template = test_bch_prepared().template().as_ref().clone();
+    Arc::new(
+        test_bch_prepared_builder(
+            BlockHash::from_byte_array([0x33; 32]),
+            template,
+            PplnsWeights::without_levels(test_bch_payee_weights(payee_count)),
+            (None, None),
+            (None, None),
+            None,
+        )
+        .share_version(crate::shares::share_version::ShareVersion {
+            version,
+            desired_version: crate::shares::share_version::MAX_SUPPORTED_SHARE_VERSION,
+        })
+        .build()
+        .unwrap(),
+    )
+}
+
 /// A token-share payout snapshot with enough payees to exercise a payout
 /// tree through both Stratum protocols and Job Declaration.
 #[cfg(any(test, feature = "test-utils"))]
@@ -1002,7 +1027,7 @@ pub fn test_bch_prepared_with_tree_payees(payee_count: u32) -> Arc<PreparedNotif
 
 /// Distinct equal-weight payees for coinbase size and tree fixtures.
 #[cfg(any(test, feature = "test-utils"))]
-fn test_bch_payee_weights(payee_count: u32) -> HashMap<PayoutAddress, u128> {
+pub(crate) fn test_bch_payee_weights(payee_count: u32) -> HashMap<PayoutAddress, u128> {
     let mut weights = HashMap::with_capacity(payee_count as usize);
     for payee_index in 0..payee_count {
         let mut key_hash = [0; 20];
@@ -1118,7 +1143,7 @@ fn test_bch_prepared_on(
 /// The builder behind the BCH payout snapshots, for a test that changes what
 /// they leave at a default.
 #[cfg(any(test, feature = "test-utils"))]
-fn test_bch_prepared_builder(
+pub(crate) fn test_bch_prepared_builder(
     anchor: BlockHash,
     template: BlockTemplate,
     weights: PplnsWeights,
@@ -2186,6 +2211,7 @@ fn build_test_weak_share_with(
         wanted_bits,
         band_cap: crate::shares::band::BAND_CAP_UNIT,
         payout_level: MIN_PAYOUT_LEVEL,
+        coinbase_limit: CoinbaseLimit::NONE,
         weak_ratio: weak.weak_ratio,
         weak_count: 0,
         weak_asking: 0,
@@ -2496,6 +2522,7 @@ pub fn create_test_commitment() -> ShareCommitment {
         wanted_bits: CompactTarget::default(),
         band_cap: 0,
         payout_level: 0,
+        coinbase_limit: CoinbaseLimit::NONE,
         weak_ratio: 0,
         weak_count: 0,
         weak_asking: 0,
@@ -2820,6 +2847,7 @@ pub fn build_block_from_work_components(path: &str, nsecs: u64) -> ShareBlock {
         wanted_bits: CompactTarget::default(),
         band_cap: 0,
         payout_level: 0,
+        coinbase_limit: CoinbaseLimit::NONE,
         weak_ratio: 0,
         weak_count: 0,
         weak_asking: 0,
@@ -2890,6 +2918,7 @@ pub fn build_block_from_work_components(path: &str, nsecs: u64) -> ShareBlock {
         wanted_bits: CompactTarget::default(),
         band_cap: 0,
         payout_level: 0,
+        coinbase_limit: CoinbaseLimit::NONE,
         weak_ratio: 0,
         weak_count: 0,
         weak_asking: 0,
@@ -2929,6 +2958,7 @@ pub struct TestShareBlockBuilder {
     cuts: TestShareCuts,
     band: Option<TestShareBand>,
     payout_level: u8,
+    coinbase_limit: CoinbaseLimit,
     weak_ratio: Option<u32>,
     weak_shares: Vec<crate::shares::weak::WeakShare>,
     weak_asking: u16,
@@ -3127,6 +3157,13 @@ impl TestShareBlockBuilder {
         self
     }
 
+    /// Commit this limit on the coinbase (`shares::coinbase_limit`) instead of
+    /// none. Only a Bitcoin Cash share of version 3 or newer may carry one.
+    pub fn coinbase_limit(mut self, coinbase_limit: CoinbaseLimit) -> Self {
+        self.coinbase_limit = coinbase_limit;
+        self
+    }
+
     /// Commit this weak ratio (`shares::weak`) instead of the default, the
     /// genesis ratio `R_MAX` on Bitcoin Cash, which stays where it is under a
     /// parent carrying no weak shares.
@@ -3200,7 +3237,7 @@ impl TestShareBlockBuilder {
             self.time,
             self.cuts,
             self.band,
-            self.payout_level,
+            (self.payout_level, self.coinbase_limit),
             TestShareWeak {
                 weak_ratio: self.weak_ratio,
                 weak_shares: self.weak_shares,
@@ -3332,14 +3369,14 @@ fn test_share_block(
     time: Option<u32>,
     cuts: TestShareCuts,
     band: Option<TestShareBand>,
-    payout_level: u8,
+    payout_terms: (u8, CoinbaseLimit),
     weak: TestShareWeak,
     share_version: ShareVersion,
 ) -> ShareBlock {
-    //* A Bitcoin share carries no payout level.
-    let payout_level = match share_owner {
-        ShareOwner::CashP2pkh(_) => payout_level,
-        _ => 0,
+    //* A Bitcoin share carries no payout level and no coinbase limit.
+    let (payout_level, coinbase_limit) = match share_owner {
+        ShareOwner::CashP2pkh(_) => payout_terms,
+        _ => (0, CoinbaseLimit::NONE),
     };
     let share_bits = bits.unwrap_or(CompactTarget::from_consensus(
         0x01e0377ae * work.unwrap_or(1),
@@ -3385,6 +3422,7 @@ fn test_share_block(
                 wanted_bits: share_band.wanted_bits,
                 band_cap: share_band.band_cap,
                 payout_level,
+                coinbase_limit,
                 weak_ratio,
                 weak_count,
                 weak_asking,
@@ -3467,6 +3505,7 @@ fn test_share_block(
         wanted_bits: share_band.wanted_bits,
         band_cap: share_band.band_cap,
         payout_level,
+        coinbase_limit,
         weak_ratio,
         weak_count,
         weak_asking,
@@ -3563,6 +3602,7 @@ impl TestShareHeaderBuilder {
             wanted_bits: CompactTarget::default(),
             band_cap: 0,
             payout_level: 0,
+            coinbase_limit: CoinbaseLimit::NONE,
             weak_ratio: 0,
             weak_count: 0,
             weak_asking: 0,

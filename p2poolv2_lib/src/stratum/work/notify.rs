@@ -2595,7 +2595,7 @@ mod tests {
             commitment.share_version,
             ShareVersion {
                 version: 2,
-                desired_version: 2,
+                desired_version: 3,
             }
         );
     }

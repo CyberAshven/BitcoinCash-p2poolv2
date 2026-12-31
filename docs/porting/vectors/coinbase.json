@@ -82,5 +82,145 @@
       "f0e0d0c0b0a090807060504030201000f1e1d1c1b1a191817161514131211101"
     ],
     "merkle_root_hex": "3841ac7001df1c3289a70f144bbfbac66bf987dd3377a0daa758cdcdc8f881e6"
+  },
+  "bch_coinbase_limits": {
+    "limit_bytes_by_code": [
+      null,
+      500,
+      625,
+      750,
+      875,
+      1000,
+      1250,
+      1500,
+      1750,
+      2000,
+      2500,
+      3000,
+      3500,
+      4000,
+      5000,
+      6000,
+      7000,
+      8000,
+      10000,
+      12000,
+      14000,
+      16000,
+      20000,
+      24000,
+      28000,
+      32000,
+      40000,
+      48000,
+      56000,
+      64000,
+      80000,
+      96000
+    ],
+    "level_bytes": [
+      {
+        "share_version": 3,
+        "payout_level": 1,
+        "coinbase_limit": 0,
+        "byte_hex": "01"
+      },
+      {
+        "share_version": 3,
+        "payout_level": 7,
+        "coinbase_limit": 0,
+        "byte_hex": "07"
+      },
+      {
+        "share_version": 3,
+        "payout_level": 5,
+        "coinbase_limit": 15,
+        "byte_hex": "7d"
+      },
+      {
+        "share_version": 3,
+        "payout_level": 1,
+        "coinbase_limit": 1,
+        "byte_hex": "09"
+      },
+      {
+        "share_version": 3,
+        "payout_level": 7,
+        "coinbase_limit": 31,
+        "byte_hex": "ff"
+      },
+      {
+        "share_version": 2,
+        "payout_level": 5,
+        "coinbase_limit": 0,
+        "byte_hex": "05"
+      }
+    ],
+    "refused_level_bytes": [
+      {
+        "share_version": 2,
+        "byte_hex": "7d",
+        "why": "a coinbase limit before share version 3"
+      },
+      {
+        "share_version": 1,
+        "byte_hex": "08",
+        "why": "a payout level above 7"
+      },
+      {
+        "share_version": 3,
+        "byte_hex": "78",
+        "why": "payout level 0"
+      },
+      {
+        "share_version": 3,
+        "byte_hex": "00",
+        "why": "payout level 0"
+      }
+    ],
+    "splits": [
+      {
+        "p2pkh_payees": 166,
+        "coinbase_limit": 15,
+        "token_share": false,
+        "coinbase_limit_bytes": 6000,
+        "direct": 166
+      },
+      {
+        "p2pkh_payees": 167,
+        "coinbase_limit": 15,
+        "token_share": false,
+        "coinbase_limit_bytes": 6000,
+        "direct": 165
+      },
+      {
+        "p2pkh_payees": 1000,
+        "coinbase_limit": 1,
+        "token_share": false,
+        "coinbase_limit_bytes": 500,
+        "direct": 3
+      },
+      {
+        "p2pkh_payees": 200,
+        "coinbase_limit": 9,
+        "token_share": true,
+        "coinbase_limit_bytes": 2000,
+        "direct": 48
+      },
+      {
+        "p2pkh_payees": 200,
+        "coinbase_limit": 15,
+        "token_share": true,
+        "coinbase_limit_bytes": 3072,
+        "direct": 79
+      },
+      {
+        "p2pkh_payees": 200,
+        "coinbase_limit": 0,
+        "token_share": false,
+        "coinbase_limit_bytes": 1000000,
+        "direct": 200
+      }
+    ]
   }
 }

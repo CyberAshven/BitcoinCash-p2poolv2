@@ -1,6 +1,16 @@
 # P2Poolv2 nginx config -- managed by Ansible
 
-limit_req_zone $binary_remote_addr zone=p2poolv2_api:10m rate={{ p2poolv2_nginx_rate_limit }};
+# One visitor is an IPv4 address or an IPv6 /64, which a single host can have
+# to itself. The address is in binary here, 4 or 16 bytes.
+map $binary_remote_addr $p2poolv2_visitor {
+    "~(?s)^(?<p2poolv2_net64>.{8}).{8}\z" $p2poolv2_net64;
+    default $binary_remote_addr;
+}
+
+# nginx keeps its zones over a reload and refuses the new config when one of them
+# has another key than before, so a zone with a new key gets a new name.
+limit_req_zone $p2poolv2_visitor zone=p2poolv2_requests:10m rate={{ p2poolv2_nginx_rate_limit }};
+limit_conn_zone $p2poolv2_visitor zone=p2poolv2_visitors:10m;
 
 # --- P2Poolv2 API and dashboard ---
 
@@ -12,8 +22,10 @@ server {
     }
 
     location / {
-        limit_req zone=p2poolv2_api burst={{ p2poolv2_nginx_rate_burst }} nodelay;
+        limit_req zone=p2poolv2_requests burst={{ p2poolv2_nginx_rate_burst }} nodelay;
         limit_req_status 429;
+        limit_conn p2poolv2_visitors {{ p2poolv2_nginx_connections_each }};
+        limit_conn_status 429;
         client_max_body_size {{ p2poolv2_nginx_max_body_size }};
 
         # The node takes whoever has its login for its operator, so a visitor's

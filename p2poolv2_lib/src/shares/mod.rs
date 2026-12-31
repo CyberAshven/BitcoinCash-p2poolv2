@@ -17,6 +17,7 @@ pub mod bch_sighash;
 pub mod bch_trade;
 pub mod canonical_compact;
 pub mod chain;
+pub mod coinbase_limit;
 pub mod coinbase_proof;
 pub(crate) mod compact_block;
 pub mod genesis;

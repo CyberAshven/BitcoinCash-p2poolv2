@@ -47,9 +47,9 @@ use super::SwarmSend;
 use super::address_filter;
 use super::dial_filter::without_p2p_suffix;
 use super::onion::OnionProxy;
+use super::relay_socket::connect;
 use super::yggdrasil::Yggdrasil;
 use crate::config::{BitcoinCashNetwork, Chain, NetworkConfig, PeerNetwork};
-use crate::stratum::sv2::socks5;
 use bitcoin::hashes::{Hash, sha256};
 use bitcoin::secp256k1::{self, Keypair, Message, Secp256k1, SecretKey, XOnlyPublicKey};
 use futures::{SinkExt, StreamExt, future::join_all};
@@ -62,9 +62,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::Uri;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::{debug, info, warn};
 
 /// NIP-78's addressable kind for application data.
@@ -104,9 +101,6 @@ const MAX_ADDRESSES_PER_EVENT: usize = 8;
 
 /// Timeout for one relay's whole exchange.
 const RELAY_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// Largest message read from a relay.
-const MAX_RELAY_MESSAGE_BYTES: usize = 256 * 1024;
 
 /// How far in the future an announcement's time may be, for clock skew.
 const MAX_CLOCK_SKEW_SECS: u64 = 10 * 60;
@@ -399,53 +393,6 @@ fn is_overlay_with_peer(address: &Multiaddr) -> bool {
     )
 }
 
-/// A relay's WebSocket connection, with a cap on what it may send. With a
-/// `proxy`, the connection goes through that SOCKS5 proxy, the relay's name
-/// unresolved, and TLS and the WebSocket handshake run over it.
-async fn connect(
-    relay: &str,
-    proxy: Option<&str>,
-) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    String,
-> {
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_RELAY_MESSAGE_BYTES))
-        .max_frame_size(Some(MAX_RELAY_MESSAGE_BYTES));
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let (socket, _) = match proxy {
-        None => tokio_tungstenite::connect_async_with_config(relay, Some(config), true).await,
-        Some(proxy) => {
-            let request = relay
-                .into_client_request()
-                .map_err(|error| format!("{relay}: {error}"))?;
-            let stream = socks5::connect(proxy, &relay_host_port(relay, request.uri())?)
-                .await
-                .map_err(|error| format!("{relay}: {error}"))?;
-            let _ = stream.set_nodelay(true);
-            tokio_tungstenite::client_async_tls_with_config(request, stream, Some(config), None)
-                .await
-        }
-    }
-    .map_err(|error| format!("{relay}: {error}"))?;
-    Ok(socket)
-}
-
-/// The `HOST:PORT` a relay's URL names, for the SOCKS5 proxy: its port, or
-/// 443 for `wss` and 80 for `ws`. An IPv6 host keeps its brackets.
-fn relay_host_port(relay: &str, uri: &Uri) -> Result<String, String> {
-    let host = uri.host().ok_or_else(|| format!("{relay}: no host name"))?;
-    let port = uri
-        .port_u16()
-        .or_else(|| match uri.scheme_str() {
-            Some("wss") => Some(443),
-            Some("ws") => Some(80),
-            _ => None,
-        })
-        .ok_or_else(|| format!("{relay}: not a ws:// or wss:// URL"))?;
-    Ok(format!("{host}:{port}"))
-}
-
 /// The announcements `relay` holds under `tag` from the last
 /// [`ANNOUNCEMENT_LIFETIME`], at most [`MAX_EVENTS_PER_RELAY`], asked
 /// through `proxy` when one is given.
@@ -456,7 +403,9 @@ pub(crate) async fn fetch_announcements(
     now: u64,
 ) -> Result<Vec<Event>, String> {
     let exchange = async {
-        let mut socket = connect(relay, proxy).await?;
+        let mut socket = connect(relay, proxy)
+            .await
+            .map_err(|error| format!("{relay}: {error}"))?;
         let subscription = format!("p2pool-{now}");
         let filter = serde_json::json!({
             "kinds": [APP_DATA_KIND],
@@ -517,7 +466,9 @@ pub(crate) async fn fetch_announcements(
 /// for the relay's `OK`.
 pub(crate) async fn publish(relay: &str, proxy: Option<&str>, event: &Event) -> Result<(), String> {
     let exchange = async {
-        let mut socket = connect(relay, proxy).await?;
+        let mut socket = connect(relay, proxy)
+            .await
+            .map_err(|error| format!("{relay}: {error}"))?;
         socket
             .send(WsMessage::Text(
                 serde_json::json!(["EVENT", event]).to_string().into(),

@@ -219,9 +219,8 @@ impl BitcoindRpcError {
         }
     }
 
-    /// Whether the node answered that it has no RPC of that name, as a node
-    /// without `getblocktemplatelight` (BCHD) or without `getblocktemplate`
-    /// (Knuth) does.
+    /// Whether the node answered that it has no RPC of that name, as BCHD does
+    /// for `getblocktemplatelight`.
     pub fn is_method_not_found(&self) -> bool {
         matches!(self, BitcoindRpcError::RpcError { code, .. } if *code == RPC_METHOD_NOT_FOUND)
     }

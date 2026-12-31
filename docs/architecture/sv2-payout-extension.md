@@ -265,7 +265,9 @@ pool, ending in solo mining.
 so one core message carries at most 65,535 bytes of outputs, about 1,900
 P2PKH payees. A no-token share pays every payee directly up to BCH's
 1,000,000-byte transaction limit
-([the coinbase limit](bch-hybrid-payouts.md#33-the-coinbase-limit-c)), so a
+([the coinbase limit](bch-hybrid-payouts.md#33-the-coinbase-limit-c)), or up
+to the limit its miner set with `max-coinbase=`
+([Miner options](../miner-options.md#coinbase-length)), so a
 larger set travels in chunks, as CHIP-2026-12 `0x5052` `0x07` sets out:
 
 - On a connection that negotiated `0x4C54` too, the node sends the

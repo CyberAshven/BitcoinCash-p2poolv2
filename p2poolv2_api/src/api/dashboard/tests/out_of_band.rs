@@ -94,6 +94,7 @@ pub(super) async fn build_state_with_offer(
         max_inputs: 40,
         service,
         notes: notes.handle,
+        wallet_relay_proxy: None,
     };
     Arc::get_mut(&mut state).unwrap().out_of_band = Some(handles.into());
     let (asked, requests) = mpsc::unbounded_channel();
