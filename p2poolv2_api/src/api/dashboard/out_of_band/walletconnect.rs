@@ -78,6 +78,9 @@ const SESSION_DELETE_TTL: u64 = 24 * 60 * 60;
 const UNREAD_MESSAGES: usize = 16;
 /// The code with which either side ends a session.
 const USER_DISCONNECTED: i64 = 6000;
+/// What a page shows while an earlier ticket uses the same wallet.
+const EARLIER_REQUEST: &str =
+    "The wallet still has an earlier request of yours. Answer that one first, then this one comes.";
 
 /// The connected WalletConnect session kept between tickets.
 #[derive(Debug, Clone)]
@@ -111,6 +114,8 @@ impl SavedSession {
 pub(crate) struct Sessions {
     jobs: StatusSessions,
     paired: Arc<Mutex<Option<SavedSession>>>,
+    /// Held by the ticket that uses the kept session.
+    in_use: Arc<Mutex<()>>,
 }
 
 impl Sessions {
@@ -180,6 +185,16 @@ struct PairingMaterial {
     sym_key: [u8; 32],
     topic: String,
     uri: String,
+}
+
+impl PairingMaterial {
+    /// What the page shows until a wallet takes the pairing.
+    fn status(&self) -> JobStatus {
+        JobStatus::Pairing {
+            uri: self.uri.clone(),
+            qr: wizard::qr_svg(&self.uri),
+        }
+    }
 }
 
 /// The relay settings for one WalletConnect session.
@@ -297,14 +312,7 @@ async fn spawn_session(
         ),
         None => {
             let material = pairing_material();
-            let qr = wizard::qr_svg(&material.uri);
-            (
-                JobStatus::Pairing {
-                    uri: material.uri.clone(),
-                    qr,
-                },
-                Some(material),
-            )
+            (material.status(), Some(material))
         }
     };
     let job = Arc::new(Mutex::new(Job::with_connector(
@@ -326,10 +334,15 @@ async fn spawn_session(
     let sessions = out_of_band.walletconnect.clone();
     let relay = RelayConfig::from_env(out_of_band.wallet_relay_proxy.clone());
     tokio::spawn(async move {
-        let outcome = run_session_on(
-            &job, saved, pairing, errand, &notes, &sessions, reuse, &relay,
-        )
-        .await;
+        let outcome = match saved {
+            Some(kept) => run_in_turn(&job, kept, errand, &notes, &sessions, &relay).await,
+            None => {
+                run_session_on(
+                    &job, None, pairing, errand, &notes, &sessions, reuse, &relay,
+                )
+                .await
+            }
+        };
         let status = outcome.unwrap_or_else(|reason| JobStatus::Failed { reason });
         job.lock().await.show(status);
     });
@@ -1169,6 +1182,36 @@ fn read_addresses(
         ));
     }
     Ok(addresses)
+}
+
+/// Do the `errand` with the wallet `kept` for the operator, after the tickets
+/// that came before it. The relay hands a message to one connection of a login
+/// only, so two at once would take each other's answers. Pairs again when the
+/// ticket before this one lost the wallet.
+async fn run_in_turn<P: wizard::Pool>(
+    job: &Arc<Mutex<Job>>,
+    kept: SavedSession,
+    errand: Errand,
+    notes: &P,
+    sessions: &Sessions,
+    relay: &RelayConfig,
+) -> Result<JobStatus, String> {
+    let _turn = match sessions.in_use.try_lock() {
+        Ok(turn) => turn,
+        Err(_) => {
+            job.lock().await.show(JobStatus::Waiting {
+                wallet: kept.wallet_name,
+                note: EARLIER_REQUEST.to_string(),
+            });
+            sessions.in_use.lock().await
+        }
+    };
+    let saved = sessions.saved().await;
+    let pairing = saved.is_none().then(pairing_material);
+    if let Some(pairing) = &pairing {
+        job.lock().await.show(pairing.status());
+    }
+    run_session_on(job, saved, pairing, errand, notes, sessions, true, relay).await
 }
 
 /// Run a session and return what its page shows at the end. The session is
@@ -2149,6 +2192,67 @@ mod tests {
         relay.abort();
         assert!(error.contains("Topic(NotParticipant)"), "{error}");
         assert!(sessions.saved().await.is_none());
+    }
+
+    /// The relay would hand the answer that the first ticket waits for to the
+    /// second one's connection.
+    #[tokio::test]
+    async fn a_second_ticket_waits_until_the_kept_wallet_is_free() {
+        let ticket = ticket();
+        let pool = FakePool {
+            key: ticket.hash,
+            txid: ticket.txid,
+            submitted: Mutex::new(None),
+        };
+        let saved = saved_session("a kept session", [0x4e; 32]);
+        let sessions = Sessions::default();
+        assert!(sessions.keep(&saved).await);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = relay_config(listener.local_addr().unwrap());
+        let job = job();
+        let first = sessions.in_use.lock().await;
+        let second = run_in_turn(&job, saved, errand(&ticket), &pool, &sessions, &relay);
+        tokio::pin!(second);
+        tokio::select! {
+            ended = &mut second => panic!("it did not wait: {ended:?}"),
+            _ = listener.accept() => panic!("it connects beside the first"),
+            () = tokio::time::sleep(Duration::from_millis(200)) => {}
+        }
+        assert!(matches!(
+            job.lock().await.status(),
+            JobStatus::Waiting { note, .. } if note == EARLIER_REQUEST
+        ));
+        drop(first);
+        tokio::select! {
+            ended = &mut second => panic!("it did not connect: {ended:?}"),
+            accepted = listener.accept() => assert!(accepted.is_ok()),
+        }
+    }
+
+    /// The ticket before it may have lost the wallet, which left or did not
+    /// answer.
+    #[tokio::test]
+    async fn a_ticket_pairs_again_when_the_kept_session_is_gone() {
+        let ticket = ticket();
+        let pool = FakePool {
+            key: ticket.hash,
+            txid: ticket.txid,
+            submitted: Mutex::new(None),
+        };
+        let gone = saved_session("a session that was kept", [0x4f; 32]);
+        let sessions = Sessions::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = relay_config(listener.local_addr().unwrap());
+        let job = job();
+        tokio::select! {
+            ended = run_in_turn(&job, gone, errand(&ticket), &pool, &sessions, &relay) =>
+                panic!("it gave up: {ended:?}"),
+            accepted = listener.accept() => assert!(accepted.is_ok()),
+        }
+        assert!(matches!(
+            job.lock().await.status(),
+            JobStatus::Pairing { uri, .. } if uri.starts_with("wc:")
+        ));
     }
 
     /// An operator may have two tickets open, each with a wallet of its own.

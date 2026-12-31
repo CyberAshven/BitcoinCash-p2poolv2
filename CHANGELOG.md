@@ -1264,7 +1264,9 @@ genesis re-pin.
   relay takes messages for a session only from the two that made it, and the
   node logged in as somebody new for every ticket, so the relay refused the
   second one (`Topic(NotParticipant)`). A pairing that the relay refuses is
-  dropped, and the next ticket pairs again.
+  dropped, and the next ticket pairs again. Two tickets at once go to the
+  wallet one after the other, because the relay hands an answer to the newest
+  connection alone; the page of the second says so.
 - The node confirms a message of the WalletConnect relay with the id as the
   relay sent it. It gave the relay's number back as text.
 - A wallet whose first shares are only minutes old is told when they count:

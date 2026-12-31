@@ -161,6 +161,21 @@ pub(super) fn silence() -> Body {
     Body::from_stream(tokio_stream::pending::<Result<Vec<u8>, std::io::Error>>())
 }
 
+/// What the service answers to a check of `payload` with this `fee`.
+fn quote_of(payload: &Payload, fee: u64) -> Quote {
+    let id = payload.id();
+    Quote {
+        id,
+        txids: vec![id],
+        size: payload.size(),
+        fee,
+        check_ms: 3,
+        bar: 90,
+        envelope_bar: 180,
+        envelope_burn: 85,
+    }
+}
+
 /// The header that carries [`LOGIN`].
 pub(super) fn credentials() -> String {
     let (user, password) = LOGIN;
@@ -289,17 +304,7 @@ async fn a_check_answers_with_the_quote_and_keeps_the_text() {
         let Some(OutOfBandCmd::Quote { payload, reply }) = requests.recv().await else {
             panic!("a check asked the service for something else");
         };
-        let quote = Quote {
-            id: payload.id(),
-            txids: vec![payload.id()],
-            size: payload.size(),
-            fee: 7,
-            check_ms: 3,
-            bar: 90,
-            envelope_bar: 180,
-            envelope_burn: 85,
-        };
-        reply.send(Ok(quote)).unwrap();
+        reply.send(Ok(quote_of(&payload, 7))).unwrap();
         payload.id()
     });
     // A line break in the middle of the hex does no harm.
@@ -561,6 +566,48 @@ async fn the_operator_wallet_connection_waits_for_the_share_count() {
     }
 }
 
+/// The relay would hand the answer to the first ticket to the connection of the
+/// second.
+#[tokio::test]
+async fn the_operators_wallet_gets_one_request_after_the_other() {
+    let ((state, mut requests, news, _folders), _silent_proxy) =
+        build_counted_state(None, Offer::default(), None).await;
+    news.tip.send_replace(Some(Tip {
+        next_height: 960_005,
+        reward: 312_500_000,
+        interval: Duration::from_secs(600),
+        largest_payload: 31_998_919,
+        commits: Vec::new(),
+    }));
+    let service = state.out_of_band.as_ref().unwrap();
+    while service.notes.status().await.unwrap().next_height == 0 {
+        tokio::task::yield_now().await;
+    }
+    service.walletconnect.keep_for_test().await;
+    tokio::spawn(async move {
+        while let Some(OutOfBandCmd::Quote { payload, reply }) = requests.recv().await {
+            reply.send(Ok(quote_of(&payload, 1_000))).unwrap();
+        }
+    });
+    let connect = async || {
+        let body = format!("transactions={TRANSACTION}&walletconnect=fast");
+        let (status, page, headers) = post_form(&state, WebOptions::default(), &[], body).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{page}");
+        headers[header::LOCATION].to_str().unwrap().to_string()
+    };
+    let (first, second) = (connect().await, connect().await);
+    let is_told_to_wait = async {
+        while !get(&state, &second).await.1.contains("an earlier request") {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), is_told_to_wait)
+        .await
+        .expect("the second ticket does not wait for the first");
+    let (_, page, _) = get(&state, &first).await;
+    assert!(page.contains("Reading its addresses"), "{page}");
+}
+
 /// The operator's own page signs the ticket in the miner's wallet; the node
 /// sends that signature to the pool with no key of its own.
 #[tokio::test]
@@ -582,16 +629,7 @@ async fn the_operators_wallet_signature_sends_the_ticket_to_the_service() {
     let id = payload.id();
     let size = payload.size();
     let fee = 1_000;
-    let quote = Quote {
-        id,
-        txids: vec![id],
-        size,
-        fee,
-        check_ms: 3,
-        bar: 90,
-        envelope_bar: 180,
-        envelope_burn: 85,
-    };
+    let quote = quote_of(&payload, fee);
     let expected = Claim {
         id,
         fee,
