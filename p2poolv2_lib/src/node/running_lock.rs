@@ -19,7 +19,7 @@
 //! process does, also after a crash. The `.lock` file stays behind, empty.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use tracing::warn;
 
@@ -63,12 +63,10 @@ pub(crate) fn hold(path: &Path) -> Result<Option<RunningLock>, HeldByAnotherNode
             return Ok(None);
         }
     };
-    // Named in full: `File` has its own `try_lock` since Rust 1.89, above
-    // the workspace's minimum.
-    match fs4::FileExt::try_lock(&file) {
+    match file.try_lock() {
         Ok(()) => Ok(Some(RunningLock { _file: file })),
-        Err(fs4::TryLockError::WouldBlock) => Err(HeldByAnotherNode),
-        Err(fs4::TryLockError::Error(error)) => {
+        Err(TryLockError::WouldBlock) => Err(HeldByAnotherNode),
+        Err(TryLockError::Error(error)) => {
             warn!(
                 "Cannot lock {} ({error}); starting without the check that no other node uses {}",
                 lock_path.display(),

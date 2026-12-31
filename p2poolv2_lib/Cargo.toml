@@ -38,7 +38,6 @@ futures = { workspace = true }
 hickory-resolver = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-config = { workspace = true }
 serde = { workspace = true }
 hex = { workspace = true }
 hmac = { workspace = true }
@@ -53,10 +52,6 @@ tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 # Picks the TLS crypto provider the relay connections use; the workspace
 # enables two, so rustls needs one chosen, as in the terminal UI.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
-# Holds the node key file locked while the node runs (node::node_key), so two
-# nodes never share one identity. Wraps rustix and windows-sys, both already
-# in the tree.
-fs4 = "1.1"
 bitcoin = { workspace = true }
 p2poolv2_wallet = { workspace = true }
 bitcoinconsensus = { workspace = true }
@@ -65,7 +60,6 @@ k256 = { workspace = true }
 base64 = { workspace = true }
 tower = { workspace = true, features = ["util", "limit"] }
 tokio-util = { workspace = true }
-tokio-stream = { workspace = true }
 tracing-appender = { workspace = true }
 bitcoindrpc = { path = "../bitcoindrpc" }
 p2poolv2_config = { path = "../p2poolv2_config" }
@@ -91,16 +85,13 @@ p2poolv2_config = { path = "../p2poolv2_config", features = ["test-utils"] }
 # against the SAFA tool's.
 p2poolv2_safa = { path = "../p2poolv2_safa" }
 tempfile.workspace = true
-proptest.workspace = true
 test-log = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 rand = { workspace = true }
 wiremock = { workspace = true }
 mockall.workspace = true
 mockall_double.workspace = true
-temp-env = { workspace = true }
 tokio-test.workspace = true
-criterion.workspace = true
 rcgen = { workspace = true }
 
 [[bench]]
