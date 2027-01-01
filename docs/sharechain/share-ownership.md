@@ -19,9 +19,9 @@ January 2027, upstream at commit `b71e2b48`.
   only when the maintainer agrees to it.
 - **A share is not made into a token.** Beside a share that its key still owns,
   a token can prove neither that the share is real nor that it is the only
-  claim to it, and it is still there when the share has expired. It is the only
-  claim when the share is given to a contract for good, but then the miner does
-  not own the share any more.
+  claim to it, and it is still there when the share has expired. It can be the
+  only claim only when no key can move the share any more, and then the miner
+  does not own it.
 
 ## What there is
 
@@ -32,7 +32,7 @@ January 2027, upstream at commit `b71e2b48`.
 | How does it move? | By a share transaction that the key signs. The right goes from input `i` to output `i` | [Share transactions](transactions.md) |
 | How is it sold? | By an atomic swap for BCH: one contract on both chains, under one secret | [The trade](../atomic-swap/bch-share-trading.md#the-trade-step-by-step) |
 | When does it expire? | The right earns while its share is in the window, three Bitcoin Cash blocks of work. The units can be spent until 121,063 shares after their root, about 14 days | [Spending outputs](spending-outputs.md#what-expiry-means-on-bitcoin-cash) |
-| How is it redeemed? | There is nothing to redeem. From 100 shares after it on, the blocks the pool finds pay the holder of the right. Amounts below the payout level are drawn by lot | [Payout levels](../payouts/coinbase.md#payout-levels) |
+| How is it redeemed? | There is nothing to redeem. From 100 shares after it on, the blocks the pool finds pay the miner's payout address, or the new holder once the right has moved. Amounts below the payout level are drawn by lot | [Payout levels](../payouts/coinbase.md#payout-levels) |
 
 Upstream's model is the root of this one, and its pages are ported here with
 the differences marked ([port map](../upstream-port-map.md)). There a share
@@ -95,18 +95,18 @@ Beside a share that its key still owns, the tie to the share chain is missing:
   a pool with 10% of the hashrate and 5 hours at 1%, with the one-minute blocks
   that mainnet gets on 15 May 2027 and ten times as long before ([PPLNS
   accounting](pplns-accounting.md#maturity-the-window-and-the-trading-window)).
-  After that the share can still be moved for about 14 days, and the token for
-  ever.
+  After that the share can still be moved until it is about 14 days old, and
+  the token for ever.
 - **What does it cost?** A pool mines 8,640 shares a day. An output with a
   32-byte commitment has to hold 747 satoshis, three times its 101 bytes and
   the 148 of an input, before any fee. All miners together earn 450 BCH a day,
   so an average share is worth about 52,000 satoshis in a pool with 1% of the
   hashrate, 5,200 at 0.1% and 520 at 0.01%.
 
-A token can be the only claim to a share that was given to a contract for good,
-when that contract pays whoever holds the token. The share chain has no rule
-that pays a contract, and a miner who used it would no longer own the share.
-One design with an NFT was written here in December 2026 and taken out again
+A token can be the only claim when the share's payout address is a contract
+that pays whoever holds the token, and no key can move the share any more. The
+rules allow that, but then the miner does not own the share. One such design
+with an NFT was written here in December 2026 and taken out again
 ([#353](https://github.com/CyberAshven/BitcoinCash-p2poolv2/pull/353)), because
 miners would have given up the ownership of their shares for it.
 
@@ -185,16 +185,17 @@ holds many is paid like a miner with as much work.
 **Consensus.** A signed line is one more way to unlock an output that exists
 already. It would come by vote, as a share version of its own, and every older
 share stays valid. A node that does not know it refuses such a share, so all
-nodes have to update before the vote is through. Tokens would make the validity
-of a share depend on transactions of another chain, which nothing does today.
+nodes have to update before the vote is through. A token beside a share that
+its key still owns would make the validity of a share depend on transactions of
+another chain, which nothing does today.
 
 ## Still open
 
 - The maintainer's yes or no to the rule in #441.
 - OPTN and Paytaca with a real wallet, before that rule is switched on.
 - A page on which the connected wallet moves shares, for the visitors of a
-  public node too. Today a command writes the line, and only a node's own login
-  hands in the transaction.
+  public node too. In #441 a command writes the line, and only a node's own
+  login hands in the transaction.
 - The BCH half of a sale out of the wallet, without a key for the program.
 - Paying a sold share to a contract.
 - A place where sellers and buyers meet. None is designed.
