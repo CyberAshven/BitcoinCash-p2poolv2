@@ -1313,10 +1313,12 @@ genesis re-pin.
   up. It went on showing a link that did nothing after the user had declined it.
 - Every CashConnect pairing of an operator has a key of its own. All their links
   named the same one, and such a link holds no secret. So somebody who had read
-  that key at the relay could pair before the operator's wallet did.
-- A CashConnect wallet hears when a connection is over. It went on showing
-  P2Poolv2 as connected. The operator's pairing stays when the user refuses one
-  request, as it does with the other two.
+  that key at the relay could pair before the operator's wallet did. One message
+  of theirs with a time ahead also made the node ignore the operator's wallet
+  until that time.
+- A CashConnect wallet hears when a ticket ends its connection. It went on
+  showing P2Poolv2 as connected. The operator's pairing stays when the user
+  refuses one request, as it does with the other two.
 - Two tickets of an operator over one WizardConnect pairing no longer get in
   each other's way. Two requests of the same second had the same number, so one
   of them failed, and a ticket that ended later could keep a pairing that the

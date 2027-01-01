@@ -172,6 +172,9 @@ impl Connector {
 pub(crate) enum JobStatus {
     /// Show `uri` and its QR; waiting for a wallet to scan it.
     Pairing { uri: String, qr: String },
+    /// A wallet has taken the link, which is good for one try, and its user has
+    /// not accepted the connection yet.
+    Asked,
     /// The wallet connected and its addresses are being read.
     Connecting { wallet: String },
     /// The wallet is being asked to sign the line with `address`.
@@ -227,6 +230,7 @@ impl Job {
         matches!(
             self.status,
             JobStatus::Pairing { .. }
+                | JobStatus::Asked
                 | JobStatus::Connecting { .. }
                 | JobStatus::Signing { .. }
                 | JobStatus::Waiting { .. }
@@ -395,6 +399,10 @@ pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> 
                     p { (job.connector.pairing_hint()) }
                     p { a href=(uri) { (uri) } }
                     div { (Html::from_already_escaped(qr.clone())) }
+                    p.form-note { "Waiting for the wallet to connect..." }
+                }
+                JobStatus::Asked => {
+                    p { "Accept the connection in the wallet. If you have declined it, go back and connect again: a link is good for one try." }
                     p.form-note { "Waiting for the wallet to connect..." }
                 }
                 JobStatus::Connecting { wallet } => {
@@ -728,18 +736,20 @@ mod tests {
     /// Its user may have left the browser to answer in the wallet.
     #[tokio::test(start_paused = true)]
     async fn a_session_with_a_wallet_keeps_its_place() {
-        let sessions = Sessions::default();
-        for index in 0..VISITOR_SESSIONS {
-            let signing = job(JobStatus::Signing {
-                wallet: "wallet".to_string(),
-                address: "address".to_string(),
-            });
-            let token = format!("signing-{index}");
-            let started = sessions.start(token, signing, false, pending());
-            assert!(started.await.is_ok());
+        let signing = JobStatus::Signing {
+            wallet: "wallet".to_string(),
+            address: "address".to_string(),
+        };
+        for status in [JobStatus::Asked, signing] {
+            let sessions = Sessions::default();
+            for index in 0..VISITOR_SESSIONS {
+                let (token, job) = (format!("wallet-{index}"), job(status.clone()));
+                let started = sessions.start(token, job, false, pending());
+                assert!(started.await.is_ok());
+            }
+            tokio::time::advance(UNSEEN_WAIT).await;
+            assert!(!pair(&sessions, "new", false).await);
         }
-        tokio::time::advance(UNSEEN_WAIT).await;
-        assert!(!pair(&sessions, "new", false).await);
     }
 
     #[tokio::test(start_paused = true)]

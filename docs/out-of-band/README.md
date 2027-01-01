@@ -463,15 +463,17 @@ node holds no transactions and the service is off.
   operator's pairing stays in memory for later tickets, also when the wallet
   refuses one of them, until the node stops, the relay refuses the pairing, or
   the wallet ends it, does not answer or owns no shares here. A WalletConnect
-  or CashConnect pairing ends after a week at the latest. Several tickets
-  over one WalletConnect pairing go to the wallet one after the other, and one
-  that has waited for 25 minutes gives up. WizardConnect wallets use two relays,
-  and the node takes the second when it cannot reach the first. Of each kind
-  the node keeps 64 connections at once, eight of them for the operator's tickets;
-  when no place is left, one makes room whose page has shown how it ended, or
-  else one that no wallet has answered and whose page nobody has looked at for a
-  minute, and last one that ended more than a minute ago and whose page nobody
-  has looked at since. A node that hides its IP address reaches the wallets'
+  or CashConnect pairing ends after a week at the latest. A CashConnect wallet
+  is not told of that end, nor that the node has stopped, and shows the
+  connection until its user removes it. Several tickets over one WalletConnect
+  pairing go to the wallet one after the other, and one that has waited for 25
+  minutes gives up. WizardConnect wallets use two relays, and the node takes
+  the second when it cannot reach the first. Of each kind the node keeps 64
+  connections at once, eight of them for the operator's tickets; when no place
+  is left, one makes room whose page has shown how it ended, or else one that
+  no wallet has answered and whose page nobody has looked at for a minute, and
+  last one that ended more than a minute ago and whose page nobody has looked
+  at since. A node that hides its IP address reaches the wallets'
   relays through Tor ([P2P network](../p2p-network.md#onion-peers)). The form for
   a miner's login on the help page connects a wallet the same way, asks for its
   addresses and no signature, and ends the connection
