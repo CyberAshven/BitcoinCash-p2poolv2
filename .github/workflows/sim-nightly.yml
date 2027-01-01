@@ -305,22 +305,26 @@ jobs:
             -t kth-regtest-node kth-src 2>&1 | tee "$log" || status=$?
           if [ "$status" -ne 0 ]; then
             if grep -q 'packages\.kth\.cash' "$log"; then
-              echo "Knuth's package server packages.kth.cash did not answer while building the Knuth node image, and the image was not in the GitHub cache."
+              message="Knuth's package server packages.kth.cash did not answer while building the Knuth node image, and the image was not in the GitHub cache. The Knuth regtest tests are skipped in this run."
+              echo "$message"
               {
                 echo "### Knuth node image not built"
                 echo ""
-                echo "Knuth's package server packages.kth.cash did not answer while building the Knuth node image, and the image was not in the GitHub cache."
+                echo "$message"
                 echo ""
                 echo '```'
                 grep -m 3 'packages\.kth\.cash' "$log" || true
                 echo '```'
               } >> "$GITHUB_STEP_SUMMARY"
-              echo "::error title=Knuth package server unavailable::Knuth's package server packages.kth.cash did not answer while building the Knuth node image, and the image was not in the GitHub cache."
+              echo "::warning title=Knuth package server unavailable::$message"
+              echo "built=false" >> "$GITHUB_OUTPUT"
+              exit 0
             fi
             exit "$status"
           fi
           docker run --rm --network none kth-regtest-node --version
           docker save kth-regtest-node | gzip > "$RUNNER_TEMP/kth-regtest-node.tar.gz"
+          echo "built=true" >> "$GITHUB_OUTPUT"
 
       - name: Load the cached Knuth node image
         if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit == 'true'
@@ -330,14 +334,14 @@ jobs:
           docker run --rm --network none kth-regtest-node --version
 
       - name: Save the Knuth node image
-        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit != 'true'
+        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit != 'true' && steps.kth-build.outputs.built == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/kth-regtest-node.tar.gz
           key: kth-regtest-node-linux-amd64-e48d8496-8b8745b-v1
 
       - name: Start Knuth regtest
-        if: matrix.node == 'knuth'
+        if: matrix.node == 'knuth' && (steps.kth-image.outputs.cache-hit == 'true' || steps.kth-build.outputs.built == 'true')
         env:
           KTH_IMAGE: kth-regtest-node
         run: |
@@ -403,6 +407,7 @@ jobs:
       # The ignored tests all mine on the same node, so nextest must serialize them.
       # Each test reads the node's tip, so one failure does not stop the others.
       - name: Run the payout tree and per-share donation tests against ${{ matrix.label }}
+        if: matrix.node != 'knuth' || steps.kth-image.outputs.cache-hit == 'true' || steps.kth-build.outputs.built == 'true'
         env:
           P2POOL_TEST_NODE_RPC_URL: http://127.0.0.1:18443
           P2POOL_TEST_NODE_RPC_USER: p2pool
@@ -438,10 +443,10 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bchn-full-block"
           bitcoind -regtest -daemon -server=1 -listen=0 -disablewallet=1 \
-            -datadir="$RUNNER_TEMP/bchn-full-block" -rpcport=18445 \
+            -datadir="$RUNNER_TEMP/bchn-full-block" -rpcport=28445 \
             -acceptnonstdtxn=0 \
             -rpcuser=p2pool -rpcpassword=p2pool
-          timeout 60s bitcoin-cli -regtest -datadir="$RUNNER_TEMP/bchn-full-block" -rpcport=18445 \
+          timeout 60s bitcoin-cli -regtest -datadir="$RUNNER_TEMP/bchn-full-block" -rpcport=28445 \
             -rpcuser=p2pool -rpcpassword=p2pool -rpcwait getblockchaininfo
 
       # Optimised: a debug build is too slow for the ten seconds a check of a
@@ -449,7 +454,7 @@ jobs:
       - name: Run the full 32 MB block test against BCHN
         if: matrix.node == 'bchn'
         env:
-          P2POOL_TEST_NODE_RPC_URL: http://127.0.0.1:18445
+          P2POOL_TEST_NODE_RPC_URL: http://127.0.0.1:28445
           P2POOL_TEST_NODE_RPC_USER: p2pool
           P2POOL_TEST_NODE_RPC_PASSWORD: p2pool
           RUST_BACKTRACE: '1'
@@ -463,7 +468,7 @@ jobs:
         if: always() && matrix.node == 'bchn'
         run: |
           if [ -f "$RUNNER_TEMP/bchn-full-block/regtest/bitcoind.pid" ]; then
-            bitcoin-cli -regtest -datadir="$RUNNER_TEMP/bchn-full-block" -rpcport=18445 \
+            bitcoin-cli -regtest -datadir="$RUNNER_TEMP/bchn-full-block" -rpcport=28445 \
               -rpcuser=p2pool -rpcpassword=p2pool stop
           fi
 

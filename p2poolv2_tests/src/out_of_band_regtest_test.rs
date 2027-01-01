@@ -1985,20 +1985,25 @@ fn data_spend(coin: OutPoint, value: u64, data: usize, fee: u64) -> Transaction 
 /// the 1,000,000 bytes a transaction may have.
 const MOST_COINS_OF_A_BLOCK: usize = 29_000;
 
-/// Whether a block reward of `reward` satoshis is enough for
-/// [`takes_the_place_of_the_cheapest`]: each [`paid_in_one_block`] call
-/// splits the reward into `coins` equal coins, and the dearest public
-/// transaction pays `data` plus up to 999 satoshis of fee, which
-/// [`data_spend`] subtracts from its coin.
+/// The largest fee one of `coins` public transactions pays when the first
+/// of them is at an index that is a multiple of 1,000, as each chunk in
+/// [`takes_the_place_of_the_cheapest`] is.
+fn largest_public_fee(data: usize, coins: usize) -> u64 {
+    (data + coins.min(1_000).saturating_sub(1)) as u64
+}
+
+/// Whether a block reward of `reward` satoshis, split into `coins` equal
+/// coins, is enough for the public transactions: the dearest pays
+/// [`largest_public_fee`], which [`data_spend`] subtracts from its coin.
 fn reward_covers_public_fees(reward: u64, data: usize, coins: usize) -> bool {
-    let largest_fee = (data + coins.min(1_000).saturating_sub(1)) as u64;
-    coins == 0 || reward / coins as u64 >= largest_fee
+    coins == 0 || reward / coins as u64 >= largest_public_fee(data, coins)
 }
 
 #[test]
 fn reward_covers_public_fees_at_its_exact_limit() {
     // The 32 MB block test splits a block into 29,000 coins whose fees reach
     // 119 + 999 satoshis: 32,422,000 satoshis is exactly enough.
+    assert_eq!(largest_public_fee(119, MOST_COINS_OF_A_BLOCK), 1_118);
     assert!(!reward_covers_public_fees(
         32_421_999,
         119,
@@ -2016,6 +2021,7 @@ fn reward_covers_public_fees_at_its_exact_limit() {
     ));
     // The small block test splits it into three coins whose fees reach
     // 60,000 + 2 satoshis: 180,006 satoshis is exactly enough.
+    assert_eq!(largest_public_fee(60_000, 3), 60_002);
     assert!(!reward_covers_public_fees(180_005, 60_000, 3));
     assert!(reward_covers_public_fees(180_006, 60_000, 3));
 }
@@ -2045,12 +2051,18 @@ async fn takes_the_place_of_the_cheapest(
         reward_covers_public_fees(held_value, data, coins),
         "the block reward of {held_value} satoshis is too small for the public fees this test pays: {coins} coins per block gives each coin {} satoshis, below the fee of {} satoshis one of them pays",
         held_value / coins as u64,
-        data + coins.min(1_000) - 1,
+        largest_public_fee(data, coins),
     );
     let mut public: Vec<(Transaction, u64)> = Vec::with_capacity(count);
     while public.len() < count {
         let coins = (count - public.len()).min(MOST_COINS_OF_A_BLOCK);
         let (coins, value) = paid_in_one_block(&node, vec![anyone_can_spend(); coins]).await;
+        assert!(
+            value >= largest_public_fee(data, coins.len()),
+            "the block reward is too small for the public fees this test pays: {} coins give each coin {value} satoshis, below the fee of {} satoshis one of them pays",
+            coins.len(),
+            largest_public_fee(data, coins.len()),
+        );
         for coin in coins {
             // A satoshi for each byte of data, and up to 999 more.
             let fee = (data + public.len() % 1_000) as u64;
