@@ -317,11 +317,12 @@ async fn handle_connection<ShutdownSignal>(
 /// Answer each of `messages`, and return whether the connection goes on.
 ///
 /// The answer to one message is written before the next message is handled.
-/// A short request can have an answer of every payee's output, so a client
-/// gets its answers as fast as it reads them, and the node holds one of them
-/// at a time for each connection.
-///
 /// An error closes the connection; what was answered before it has been sent.
+///
+/// When an answer cannot be written, because the client is gone or the node
+/// stops, the connection ends, but the messages behind it are still handled
+/// without an answer: a share or a solution among them may be a block. Only a
+/// request for a job token is left out, as nobody would receive the token.
 #[allow(clippy::too_many_arguments)]
 async fn answer_in_turn<ShutdownSignal>(
     connection: &mut Sv2Connection,
@@ -333,7 +334,13 @@ async fn answer_in_turn<ShutdownSignal>(
     writer: &mut (impl AsyncWrite + Unpin),
     shutdown: &mut watch::Receiver<ShutdownSignal>,
 ) -> Result<bool, String> {
+    let mut writable = true;
     for message in messages {
+        let asks_for_token = message.extension_type == 0
+            && message.message_type == MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN;
+        if !writable && asks_for_token {
+            continue;
+        }
         let frames = handle_messages(
             connection,
             channels.as_deref_mut(),
@@ -342,16 +349,14 @@ async fn answer_in_turn<ShutdownSignal>(
             vec![message],
         )
         .await?;
-        if !write_frames(frames, noise.as_deref_mut(), writer, shutdown).await {
-            return Ok(false);
-        }
+        writable = writable && write_frames(frames, noise.as_deref_mut(), writer, shutdown).await;
         // A `SetupConnection.Error`, or a refusal for want of `0x4C54`,
         // ends the connection once it is written.
         if connection.is_closing() {
             return Ok(false);
         }
     }
-    Ok(true)
+    Ok(writable)
 }
 
 /// Write `frames` in order, encrypted on a connection with `noise`, and

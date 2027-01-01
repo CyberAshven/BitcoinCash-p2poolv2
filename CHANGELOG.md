@@ -1291,7 +1291,8 @@ genesis re-pin.
   registry's lock, and the answer to one message is written before the
   connection's next message is handled. When 4,096 job tokens are given out,
   a further client gets one and the connection that holds the most gives one
-  up, instead of the further client's connection being closed.
+  up. Transactions for a declaration whose token is gone are answered with
+  `DeclareMiningJob.Error`, and the connection stays open.
 - `cargo safa claimer` works beside a BCHD node, as the pool does. It refused
   one at the start, because BCHD calls the networks `mainnet` and `chipnet`
   where BCHN and Knuth say `main` and `chip`, and it would have stopped at the

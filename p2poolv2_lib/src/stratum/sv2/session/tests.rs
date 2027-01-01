@@ -2639,9 +2639,9 @@ fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
 }
 
 /// The last free place in the registry is given without dropping a token;
-/// the next token takes a place of the connection that holds the most, and
-/// the connection that asked for it keeps the one it has. The registry does
-/// not grow past its bound.
+/// the next token takes the oldest place of the connections that hold the
+/// most, and the connection that asked for it keeps the one it has. The
+/// registry does not grow past its bound.
 #[test]
 fn a_token_past_the_registry_bound_takes_a_place_of_the_busiest_connection() {
     let shared = registry();
@@ -2650,10 +2650,11 @@ fn a_token_past_the_registry_bound_takes_a_place_of_the_busiest_connection() {
     let freed = shared
         .lock()
         .unwrap()
-        .drop_oldest_token(shorter.session_id)
+        .drop_oldest_token(|giver| giver == shorter.session_id)
         .is_some();
     assert!(freed);
-    let busiest = connections.last().unwrap().session_id;
+    let oldest = connections[0].session_id;
+    let newest = connections.last().unwrap().session_id;
     let mut asking = job_declaration_connection(&shared, 0);
     negotiate_large_templates(&mut asking);
 
@@ -2662,7 +2663,7 @@ fn a_token_past_the_registry_bound_takes_a_place_of_the_busiest_connection() {
     {
         let registry = shared.lock().unwrap();
         assert_eq!(registry.tokens.len(), MAX_JOB_TOKENS);
-        assert_eq!(registry.session_tokens(busiest), MAX_SESSION_JOB_TOKENS);
+        assert_eq!(registry.session_tokens(oldest), MAX_SESSION_JOB_TOKENS);
     }
 
     let second = allocate_token(&mut asking, 2);
@@ -2670,7 +2671,8 @@ fn a_token_past_the_registry_bound_takes_a_place_of_the_busiest_connection() {
     {
         let registry = shared.lock().unwrap();
         assert_eq!(registry.tokens.len(), MAX_JOB_TOKENS);
-        assert_eq!(registry.session_tokens(busiest), MAX_SESSION_JOB_TOKENS - 1);
+        assert_eq!(registry.session_tokens(oldest), MAX_SESSION_JOB_TOKENS - 1);
+        assert_eq!(registry.session_tokens(newest), MAX_SESSION_JOB_TOKENS);
         assert_eq!(
             registry.session_tokens(shorter.session_id),
             MAX_SESSION_JOB_TOKENS - 1
@@ -2679,8 +2681,154 @@ fn a_token_past_the_registry_bound_takes_a_place_of_the_busiest_connection() {
         assert!(registry.open_token(&second).is_some());
     }
 
-    // The connection that lost a place is served like any other.
+    // A connection with a place less than the others gets its next token too.
     allocate_token(&mut shorter, 99);
+    assert_eq!(
+        shared.lock().unwrap().session_tokens(shorter.session_id),
+        MAX_SESSION_JOB_TOKENS
+    );
+    assert_eq!(shared.lock().unwrap().tokens.len(), MAX_JOB_TOKENS);
+}
+
+/// In a full registry where every connection holds one token, the newest
+/// connection keeps both tokens it asks for, one after the other. The two
+/// oldest tokens make room.
+#[test]
+fn the_newest_connection_keeps_two_tokens_when_all_hold_one() {
+    let shared = registry();
+    let mut connections = Vec::with_capacity(MAX_JOB_TOKENS);
+    let mut tokens = Vec::with_capacity(MAX_JOB_TOKENS);
+    for _ in 0..MAX_JOB_TOKENS {
+        let mut connection = job_declaration_connection(&shared, 0);
+        negotiate_large_templates(&mut connection);
+        tokens.push(allocate_token(&mut connection, 1));
+        connections.push(connection);
+    }
+    let mut asking = job_declaration_connection(&shared, 0);
+    negotiate_large_templates(&mut asking);
+
+    let first = allocate_token(&mut asking, 1);
+    let second = allocate_token(&mut asking, 2);
+
+    let registry = shared.lock().unwrap();
+    assert_eq!(registry.tokens.len(), MAX_JOB_TOKENS);
+    assert!(registry.open_token(&first).is_some());
+    assert!(registry.open_token(&second).is_some());
+    assert!(registry.open_token(&tokens[0]).is_none());
+    assert!(registry.open_token(&tokens[1]).is_none());
+    assert!(registry.open_token(&tokens[2]).is_some());
+}
+
+/// A full registry and the connection in it that holds the most, with no
+/// open token: its oldest waits for `transaction` as declaration 9, and the
+/// others are ready. The other connections are returned to keep their tokens.
+fn full_registry_with_a_waiting_declaration(
+    transaction: &Transaction,
+) -> (
+    Arc<Mutex<JobRegistry>>,
+    Sv2Connection,
+    Vec<u8>,
+    Vec<Sv2Connection>,
+) {
+    let shared = registry();
+    let mut giver = job_declaration_connection(&shared, 1);
+    negotiate_large_templates(&mut giver);
+    let waiting = allocate_token(&mut giver, 0);
+    let wtxid = transaction.compute_wtxid().to_byte_array();
+    accept_message(
+        &mut giver,
+        DeclareMiningJob {
+            request_id: 9,
+            mining_job_token: B0255::new(&waiting).unwrap(),
+            version: 1,
+            coinbase_tx_prefix: B064K::new(&pushed_coinbase_prefix()).unwrap(),
+            coinbase_tx_suffix: B064K::new(&empty_commitment_suffix()).unwrap(),
+            wtxid_list: Seq064K::new(vec![U256::new(wtxid.as_slice()).unwrap()]).unwrap(),
+            excess_data: B064K::new(&[]).unwrap(),
+        },
+        MESSAGE_TYPE_DECLARE_MINING_JOB,
+    );
+    for lock_time in 1..MAX_SESSION_JOB_TOKENS as u32 {
+        let token = allocate_token(&mut giver, lock_time);
+        declare_ready(&mut giver, &token, &transaction_with_lock(lock_time));
+    }
+    let mut others = Vec::with_capacity(MAX_SESSION_JOB_TOKENS);
+    let mut left = MAX_JOB_TOKENS - MAX_SESSION_JOB_TOKENS;
+    while left > 0 {
+        let mut connection = job_declaration_connection(&shared, 1);
+        negotiate_large_templates(&mut connection);
+        let count = left.min(MAX_SESSION_JOB_TOKENS - 1);
+        for request_id in 0..count as u32 {
+            allocate_token(&mut connection, request_id);
+        }
+        left -= count;
+        others.push(connection);
+    }
+    assert_eq!(shared.lock().unwrap().tokens.len(), MAX_JOB_TOKENS);
+    (shared, giver, waiting, others)
+}
+
+/// Send the transaction that declaration 9 waits for.
+fn reveal_ninth(
+    connection: &mut Sv2Connection,
+    transaction: &Transaction,
+) -> Result<Vec<Vec<u8>>, String> {
+    let serialized = serialize(transaction);
+    let frame = encode_message(
+        ProvideMissingTransactionsSuccess {
+            request_id: 9,
+            transaction_list: Seq064K::new(vec![B016M::new(serialized.as_slice()).unwrap()])
+                .unwrap(),
+        },
+        MESSAGE_TYPE_PROVIDE_MISSING_TRANSACTIONS_SUCCESS,
+    )
+    .unwrap();
+    connection.accept(&frame)
+}
+
+/// The token of a pending declaration makes room for another connection's.
+/// The transactions that then arrive for it get `DeclareMiningJob.Error`,
+/// once, and the connection keeps its other tokens.
+#[test]
+fn transactions_for_a_token_another_connection_took_get_an_error() {
+    let unrevealed = transaction_with_lock(1_000);
+    let (shared, mut giver, waiting, mut others) =
+        full_registry_with_a_waiting_declaration(&unrevealed);
+
+    allocate_token(&mut others[0], 200);
+
+    assert!(!shared.lock().unwrap().tokens.contains_key(&waiting));
+    let refused = reveal_ninth(&mut giver, &unrevealed).unwrap();
+    assert_eq!(
+        declare_refusal(&refused[0]).0,
+        ERROR_CODE_DECLARE_MINING_JOB_INVALID_MINING_JOB_TOKEN
+    );
+    assert_eq!(
+        shared.lock().unwrap().session_tokens(giver.session_id),
+        MAX_SESSION_JOB_TOKENS - 1
+    );
+    assert_eq!(
+        reveal_ninth(&mut giver, &unrevealed).unwrap_err(),
+        "transactions arrived with no open declaration"
+    );
+}
+
+/// The same when the connection makes another declaration before the
+/// transactions arrive, which clears the pending ones without a token.
+#[test]
+fn a_later_declaration_keeps_the_error_for_a_token_another_connection_took() {
+    let unrevealed = transaction_with_lock(1_000);
+    let (shared, mut giver, _, mut others) = full_registry_with_a_waiting_declaration(&unrevealed);
+    allocate_token(&mut others[0], 200);
+    let token = allocate_token(&mut giver, 201);
+
+    declare_ready(&mut giver, &token, &transaction_with_lock(201));
+
+    let refused = reveal_ninth(&mut giver, &unrevealed).unwrap();
+    assert_eq!(
+        declare_refusal(&refused[0]).0,
+        ERROR_CODE_DECLARE_MINING_JOB_INVALID_MINING_JOB_TOKEN
+    );
     assert_eq!(shared.lock().unwrap().tokens.len(), MAX_JOB_TOKENS);
 }
 
