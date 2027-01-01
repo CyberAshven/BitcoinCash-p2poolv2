@@ -78,6 +78,7 @@ values below are what the P2Poolv2 node uses, for comparison.
 | Connections | `max_connections`, default 90% of the file descriptor limit, shared by every Stratum V2 connection | `lib/stratum/server.rs` |
 | Stratum V2 | At most 32 channels per connection, 32 jobs per channel, 10 s Noise handshake | `lib/stratum/sv2/mining.rs`, `lib/stratum/sv2/noise.rs` |
 | Stratum V2 idle connections | Closed after 900 s without work, counted from connecting and then from the last work message: a share submission, a custom job, a Job Declaration message, or a message of the `0x5052` or `0x4C54` extension. Setting up, the extensions negotiation and opening, updating or closing channels are not work | `IDLE_TIMEOUT` and `is_work`, `lib/stratum/sv2/server.rs` |
+| Stratum V2 clients that do not read | Closed when a message that the node sends is not taken within 30 s; the messages that came in the same read as the one being answered are still handled | `WRITE_TIMEOUT` and `answer_in_turn`, `lib/stratum/sv2/server.rs` |
 | Submit rate limit, miner bans | None | Not implemented |
 
 The reference node takes miners over Stratum V2 only. Its Stratum V1 code
