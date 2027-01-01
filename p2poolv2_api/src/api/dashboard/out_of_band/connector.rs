@@ -15,6 +15,7 @@ use crate::api::error::ApiError;
 use crate::api::server::WebOptions;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
+use futures::SinkExt;
 use maud::{Html, html};
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::node::relay_socket::{self, RelaySocket};
@@ -26,6 +27,7 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, timeout};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::warn;
 
 /// The CAIP-2 chain id for `network`, as the wallet connectors carry it.
@@ -69,6 +71,9 @@ pub(super) fn token() -> String {
 /// several seconds.
 const RELAY_WAIT: Duration = Duration::from_secs(30);
 
+/// How long a relay may take to take a message.
+const SEND_WAIT: Duration = Duration::from_secs(15);
+
 /// A relay where a wallet and this node meet, and the Tor proxy this node
 /// reaches it through, if any.
 #[derive(Debug, Clone)]
@@ -93,6 +98,15 @@ impl WalletRelay {
             "this node's Tor proxy did not connect to it".to_string()
         })
     }
+}
+
+/// Send `text` to the relay behind `socket`. One that stops reading is given
+/// up.
+pub(super) async fn send(socket: &mut RelaySocket, text: String) -> Result<(), String> {
+    timeout(SEND_WAIT, socket.send(WsMessage::Text(text.into())))
+        .await
+        .map_err(|_| format!("it did not read for {} s", SEND_WAIT.as_secs()))?
+        .map_err(|error| error.to_string())
 }
 
 /// The relay a test runs on `address`, reached directly.
@@ -634,6 +648,30 @@ mod tests {
         tokio::time::advance(UNSEEN_WAIT).await;
         assert!(!pair(&sessions, "visitor", false).await);
         assert!(pair(&sessions, "operator", true).await);
+    }
+
+    /// It would hold the connection, and its place, for as long as it likes.
+    #[tokio::test]
+    async fn a_relay_that_stops_reading_is_given_up() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = relay_at(listener.local_addr().unwrap());
+        let silent = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            pending::<()>().await;
+            drop(socket);
+        });
+        let mut socket = relay.connect().await.unwrap();
+        tokio::time::pause();
+        let message = "m".repeat(1 << 20);
+        let mut sent = Ok(());
+        let mut taken = 0;
+        while sent.is_ok() && taken < 100 {
+            sent = send(&mut socket, message.clone()).await;
+            taken += 1;
+        }
+        silent.abort();
+        assert_eq!(sent.err().as_deref(), Some("it did not read for 15 s"));
     }
 
     #[test]

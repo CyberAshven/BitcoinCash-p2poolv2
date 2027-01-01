@@ -220,6 +220,10 @@ async fn visitor_wallet_connector_sessions_are_created_and_fail_without_a_relay(
     let job = out_of_band.wizard.get(&token).await.unwrap();
     assert!(matches!(job.status(), JobStatus::Pairing { uri, .. } if uri.starts_with("wiz:")));
     assert_eq!(proxy.next_request().await, asked_for("relay.riften.net"));
+    assert_eq!(
+        proxy.next_request().await,
+        asked_for("relay.cauldron.quest")
+    );
 
     let token = walletconnect::start_visitor_for_test(&out_of_band, network)
         .await
