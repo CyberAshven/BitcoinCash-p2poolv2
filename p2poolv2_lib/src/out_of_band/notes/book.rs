@@ -147,6 +147,11 @@ const MAX_SHUNNED: usize = 1_000;
 /// a peer was away, or before this node knew who has work, comes this way.
 pub const ASK_EVERY: Duration = Duration::from_secs(10 * 60);
 
+/// Keys without work whose announcements this node remembers, to ask their
+/// peer for its notes once more when the next count gives the key work. As
+/// many as one peer sends notes in one message.
+const MAX_WORKLESS_KEYS: usize = MAX_NOTES_PER_MESSAGE;
+
 /// How many blocks ahead this node signs its own notes: ten fewer than
 /// others take, since their tip may be behind this node's.
 pub const OWN_NOTE_BLOCKS: u32 = MAX_EXPIRY_AHEAD - 10;
@@ -690,6 +695,9 @@ pub struct NoteBook {
     outcomes: HashMap<Txid, (Result<Submitted, Refused>, u32)>,
     /// The ids each peer sent that no known commit names yet.
     early: HashMap<PeerId, Vec<Txid>>,
+    /// The peer to ask again about each key whose note came before its
+    /// work was counted, one entry for each key.
+    workless: VecDeque<(KeyHash, PeerId)>,
     arrivals: u64,
     /// The announced payload the service is checking.
     checking: Option<Txid>,
@@ -727,6 +735,7 @@ impl NoteBook {
             refused: HashMap::new(),
             outcomes: HashMap::new(),
             early: HashMap::new(),
+            workless: VecDeque::with_capacity(MAX_WORKLESS_KEYS),
             arrivals: 0,
             checking: None,
             asked: None,
@@ -939,12 +948,23 @@ impl NoteBook {
             .collect()
     }
 
-    /// The share chain's work moved on.
+    /// The share chain's work moved on. Keys that had no work yet and whose
+    /// notes were dropped for that are looked at once more: their peer is
+    /// asked for its notes if the key now has work, and forgotten otherwise.
     pub fn on_work(&mut self, work: ShareWork, now: Instant) {
         let was_ready = self.is_ready();
         self.work = work;
-        if !was_ready && self.is_ready() {
+        let became_ready = !was_ready && self.is_ready();
+        if became_ready {
             self.ask_every_peer(now);
+        }
+        let remembered = std::mem::take(&mut self.workless);
+        let mut asked_peers: Vec<PeerId> = Vec::new();
+        for (key, peer) in remembered {
+            if !became_ready && self.work.worth(&key) > 0 && !asked_peers.contains(&peer) {
+                self.ask(peer, now);
+                asked_peers.push(peer);
+            }
         }
     }
 
@@ -1219,7 +1239,13 @@ impl NoteBook {
             // Either way the peer has the bytes.
             takes_note = entry.has_room_for(&key);
         }
-        if self.key_allowance(&key, now).left() == 0 {
+        let allowance = self.key_allowance(&key, now);
+        if allowance.weekly == 0 {
+            debug!("Note for {} by a key with no work yet", claim.id);
+            self.remember_workless(key, peer);
+            return;
+        }
+        if allowance.left() == 0 {
             debug!("Note for {} by a key with nothing left", claim.id);
             return;
         }
@@ -1329,6 +1355,19 @@ impl NoteBook {
     fn key_allowance(&mut self, key: &KeyHash, now: Instant) -> Allowance {
         let worth = self.work.worth(key);
         self.ledger.allowance(key, worth, now)
+    }
+
+    /// Remember `peer` as the one to ask again about `key`, whose note came
+    /// before its work was counted. One key has one entry; past
+    /// [`MAX_WORKLESS_KEYS`] the oldest goes.
+    fn remember_workless(&mut self, key: KeyHash, peer: PeerId) {
+        if self.workless.iter().any(|(known, _)| *known == key) {
+            return;
+        }
+        while self.workless.len() >= MAX_WORKLESS_KEYS {
+            self.workless.pop_front();
+        }
+        self.workless.push_back((key, peer));
     }
 
     /// Whether other nodes take a note by `key` now, as far as this node
