@@ -254,10 +254,6 @@ notice another that does not.
   what they earned, less a small network fee in the tree, and so are you.
 - A number below 500, an empty or unreadable one refuses the channel with
   `invalid-max-coinbase`.
-- It works from share version 3 on, which the share chain's miners vote in
-  ([Share versions](sharechain/validation.md#share-versions-follow-a-vote)).
-  Until then you get the whole coinbase, and the node logs one warning when it
-  is longer than your limit.
 - A Bitcoin node refuses an identity that carries it.
 
 | Device | `max-coinbase=` | Known from |

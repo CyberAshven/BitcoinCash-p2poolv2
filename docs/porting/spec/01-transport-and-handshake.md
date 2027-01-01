@@ -149,7 +149,7 @@ all four hashes and tags); it MUST NOT use the Bitcoin Cash genesis block hash.
 
 ### 2.4 Rule tag and message tag
 
-The rule tag is 26 segments joined by `/`, in this order
+The rule tag is 29 segments joined by `/`, in this order
 (`share_chain_rule_tag`, `lib/node/behaviour/request_response.rs:69`-`79`).
 Each segment is built from the constants of its rule, so a rule change
 changes the string.
@@ -171,10 +171,10 @@ changes the string.
 | 13 | `sigchecks3000-1452` | `bch_sig_checks_rule_tag()` | `lib/shares/validation/mod.rs:296` |
 | 14 | `no-segwit` | `BCH_NO_SEGWIT_RULE_TAG` | `lib/shares/validation/mod.rs:305` |
 | 15 | `weight-work` | `BCH_WORK_WEIGHT_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:551` |
-| 16 | `mm2-roots-asert8-ticks` | `BCH_MERGE_MINING_RULE_TAG` | `lib/shares/merge_mining.rs:45` |
+| 16 | `mm2-roots-asert8-ticks-prev` | `BCH_MERGE_MINING_RULE_TAG` | `lib/shares/merge_mining.rs:45` |
 | 17 | `version-vote` | `BCH_SHARE_VERSION_RULE_TAG` | `lib/shares/share_version.rs:88` |
 | 18 | `bch-prev-1off-ticks` | `BCH_CURRENT_CHAIN_RULE_TAG` | `lib/shares/bch_headers.rs:65` |
-| 19 | `main-chain-half` | `BCH_MAIN_CHAIN_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:568` |
+| 19 | `main-chain-majority` | `BCH_MAIN_CHAIN_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:568` |
 | 20 | `genesis-unpaid` | `BCH_GENESIS_UNPAID_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:574` |
 | 21 | `band-c64` | `BCH_BAND_RULE_TAG` | `lib/shares/band.rs:61` |
 | 22 | `levels-546x2-k1` | `BCH_PAYOUT_LEVELS_RULE_TAG` | `lib/accounting/payout/payout_levels.rs:50` |
@@ -182,6 +182,9 @@ changes the string.
 | 24 | `own-work` | `BCH_OWN_WORK_RULE_TAG` | `lib/store/organise/organise_header.rs:21` |
 | 25 | `found-block-on-chain` | `BCH_FOUND_BLOCK_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:582` |
 | 26 | `donation-any-address` | `BCH_DONATION_ANY_ADDRESS_RULE_TAG` | `lib/shares/validation/mod.rs:267` |
+| 27 | `canonical-targets` | `BCH_CANONICAL_TARGETS_RULE_TAG` | `lib/shares/canonical_compact.rs:33` |
+| 28 | `coinbase-limit` | `BCH_COINBASE_LIMIT_RULE_TAG` | `lib/shares/coinbase_limit.rs:30` |
+| 29 | `signed-lines` | `BCH_SIGNED_LINES_RULE_TAG` | `lib/shares/bch_message_spend.rs:73` |
 
 The four computed segments (5, 11, 12, 13) evaluate to the values shown at
 this commit; `test_bitcoin_cash_protocol_string_carries_the_payout_rule`
@@ -219,11 +222,11 @@ neither offers nor accepts `<prefix>/1.0.0` as a request-response protocol.
 A compatible peer MUST offer and accept `<prefix>/1.1.0`, and MUST use the
 1.1.0 message layouts of [02](02-wire-messages.md).
 
-The chipnet prologue at this commit, 499 bytes (genesis tag from section
+The chipnet prologue at this commit, 554 bytes (genesis tag from section
 2.3, the rest from the test at `lib/node/behaviour/request_response.rs:571`):
 
 ```text
-/p2pool/test/ebfe6801/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/messages-by-handshake/1.0.0
+/p2pool/test/ebfe6801/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks-prev/version-vote/bch-prev-1off-ticks/main-chain-majority/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/messages-by-handshake/1.0.0
 ```
 
 The request-response string is the same with `/1.1.0` at the end, and the
@@ -242,11 +245,12 @@ Kademlia string the same with `/kad/1.0.0`
   the remote's value and does not compare it
   (`lib/node/mod.rs:1542`-`1545`, `handle_identify_event`); the Noise
   prologue is the check.
-- Each rule change so far has been a flag day: a new segment, a new string,
-  and a fresh store ([rule-history.md](../../sharechain/rule-history.md)).
-  A later rule change may instead come by the share-version vote
-  ([05](05-validation.md), V7): it keeps the string, and nodes on both
-  versions keep peering while the vote runs.
+- Until mainnet starts, each rule change is a flag day: a new segment, a new
+  string, and a fresh store
+  ([rule-history.md](../../sharechain/rule-history.md)). From then on a rule
+  change comes by the share-version vote ([05](05-validation.md), V7): it
+  keeps the string, and nodes on both versions keep peering while the vote
+  runs.
 - Message changes do not change the string: nodes agree on messages through
   the message version in their handshake (section 6.1).
 

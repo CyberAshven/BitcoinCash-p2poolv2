@@ -65,9 +65,9 @@ input:
 
 A target of 0 can never be met. It still flows through the rules: work
 (1.4) treats it as the hardest target, and the band (section 3) refuses a
-share whose `bits` decode to it. From share version 2 on the band check also
-refuses every form this decoder reads differently from BCHN, in `bits` and
-in `wanted_bits`, as not canonical (1.5).
+share whose `bits` decode to it. The band check also refuses every form this
+decoder reads differently from BCHN, in `bits` and in `wanted_bits`, as not
+canonical (1.5).
 
 ### 1.3 Compact encode
 
@@ -120,19 +120,15 @@ in each place:
 | A weak share's `bits` equals its `asert_bits` | compact `u32` equality | `validate_weak_share_header_for_target`, `lib/shares/validation/weak_shares.rs:500` |
 | Is a share mined at its minimum (`is_at_minimum`) | compact `u32` equality | `lib/shares/weak.rs:323` |
 | Band bounds, `wanted_bits` signals | decoded 256-bit targets | section 3 |
-| `bits` and `wanted_bits` are canonical, from share version 2 on | decode, encode again, compare as `u32` | `is_canonical_compact`, `lib/shares/canonical_compact.rs:38`; section 3.3 |
+| `bits` and `wanted_bits` are canonical | decode, encode again, compare as `u32` | `is_canonical_compact`, `lib/shares/canonical_compact.rs:38`; section 3.3 |
 | Weak target, asking | exact 256-bit targets, never compact | section 4 |
 | Proof of work | decoded target | 1.1 |
 
 Because of the first row, `asert_bits` is always a canonical encoder output,
-and so is every anchor ASERT reads. In a share that follows version 1,
-`bits` and `wanted_bits` are only compared by value, so a non-canonical form
-with the same value (`0x1d004000` decodes to the same target as
-`0x1c400000`) passes the band. It is not "at the minimum", though, under the
-second and third rows.
-
-In a share that follows version 2 or newer, `bits` and `wanted_bits` MUST
-each be canonical:
+and so is every anchor ASERT reads. Compared by value alone, a non-canonical
+`bits` with the same value (`0x1d004000` decodes to the same target as
+`0x1c400000`) would pass the band and yet not be "at the minimum" under the
+second and third rows. So `bits` and `wanted_bits` MUST each be canonical:
 
 ```text
 is_canonical(c: u32) -> bool:
@@ -435,16 +431,14 @@ run in this order, and the first failure decides the error:
 
 | # | Condition that MUST hold | Error |
 |---|---|---|
-| 0 | From share version 2 on: `is_canonical(bits)`, then `is_canonical(wanted_bits)` (1.5) | `NonCanonicalBits`, `NonCanonicalWantedBits` |
+| 0 | `is_canonical(bits)`, then `is_canonical(wanted_bits)` (1.5) | `NonCanonicalBits`, `NonCanonicalWantedBits` |
 | 1 | `weak_ratio == next_weak_ratio(parent.weak_ratio, parent.weak_count, parent.weak_asking)` (4.3) | `WeakRatio` |
 | 2 | `band_cap == next_band_cap(parent)` | `BandCap` |
 | 3 | `decode(bits) <= decode(asert_bits)` | `EasierThanMinimum` |
 | 4 | `decode(bits) * band_cap >= decode(asert_bits) * 1024`, in u512, using the share's own `band_cap` | `HarderThanCap` |
 
-The version is the one in the share's own header, so a node that syncs the
-chain after the switch judges older shares as they were judged then. Beyond
-its form `wanted_bits` is never checked against anything. It only feeds the
-next share's cap (3.2) and the asking signal (4.4).
+Beyond its form `wanted_bits` is never checked against anything. It only
+feeds the next share's cap (3.2) and the asking signal (4.4).
 
 ### 3.4 Job targets (node policy, not consensus)
 
@@ -771,16 +765,10 @@ These are asserted in `lib/shares/bch_asert/tests.rs`.
 
 ### Settled
 
-- Compact forms BCHN would refuse (`0x01800000`, exponents above 34) in
-  `bits` and `wanted_bits`: a share that follows version 2 or newer MUST be
-  refused for them (3.3). In a share that follows version 1 a port MUST
-  decode them as in 1.2 and accept them. There a share whose `bits` equals its minimum by value but not by
-  encoding passes the band but is not "at the minimum" (1.5). A port MUST
-  write canonical forms; `asert_bits` always is (2.5).
-- `wanted_bits` with the sign bit set, in a share that follows version 1,
-  decodes to target 0, counts as wanting `C_MAX`, and moves the next cap up
-  by the largest step. A port MUST apply it so. A share that follows version
-  2 or newer MUST be refused for it.
+- Compact forms BCHN would refuse (`0x01800000`, exponents above 34, the
+  sign bit set) in `bits` and `wanted_bits`: a share MUST be refused for
+  them, as for every form that is not canonical (3.3). A port MUST write
+  canonical forms; `asert_bits` always is (2.5).
 - No rule bounds the ASERT interval `td` beyond the median-time-past and
   future-time limits of [05](05-validation.md). A port MUST NOT add one; a
   share dated before its parent may lower the target by more than one
@@ -790,9 +778,7 @@ These are asserted in `lib/shares/bch_asert/tests.rs`.
   [difficulty.json](../vectors/difficulty.json). The intermediate ASERT
   columns of 2.6 (exponent, shifts, rem, factor) are informative; the
   Result column is authoritative.
-- The block nBits ASERT of a token share needs no pinned switch from share
-  version 2 on: the interval comes from the known header of the block the
-  share builds on ([05](05-validation.md) A11 and V9). Shares that follow
-  version 1 are also checked by the pins at the header gate, and mainnet's
-  one-minute switch (median time past 1810382400, 2027-05-15) has none, so
-  a version 1 token share built after it is refused.
+- The block nBits ASERT of a token share needs no pinned switch to
+  one-minute blocks (on mainnet median time past 1810382400, 2027-05-15):
+  the interval comes from the known header of the block the share builds on
+  ([05](05-validation.md) V9).

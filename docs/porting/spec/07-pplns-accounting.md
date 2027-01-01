@@ -72,7 +72,7 @@ the uncles a valid header names.
 
 Rule tags in the protocol string that name these rules: `weight-work`
 (`BCH_WORK_WEIGHT_RULE_TAG`, `pplns_window.rs:502`), `cuts-per-share`
-(`:509`), `main-chain-half` (`:519`), `genesis-unpaid` (`:525`),
+(`:509`), `main-chain-majority` (`:519`), `genesis-unpaid` (`:525`),
 `found-block-on-chain` (`:533`), `levels-546x2-k1`
 (`BCH_PAYOUT_LEVELS_RULE_TAG`, `lib/accounting/payout/payout_levels.rs:50`)
 and `payout-holder` (`BCH_PAYOUT_HOLDER_RULE_TAG`,
@@ -294,8 +294,8 @@ coinbase is defined by `build_sharechain_coinbase_for_witness_root`
 
 A Bitcoin Cash block pays the work that was done on its own chain, give or
 take one block, and while that is less than half of the window's work, also
-the work on the window's main chain, which from share version 2 on must hold
-more than half of it (`paid_bch_prevs`,
+the work on the window's main chain, when that is more than half of it
+(`paid_bch_prevs`,
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs:1897`;
 `lib/accounting/payout/sharechain_pplns/bch_eligibility.rs`). This applies
 when header rules apply and the paying prev is not all zeros; otherwise
@@ -329,12 +329,9 @@ when header rules apply and the paying prev is not all zeros; otherwise
    the t with the most work on it; on a tie, the t at the greater height;
    then the t whose 32 hash bytes, in internal (wire) order, compare
    smaller byte by byte. Walk it as in step 2, with the same failures. Let
-   `main` be the work at the prevs it pays (step 3). When the paying share
-   follows version 1, add those prevs to the paid set. When it follows
-   version 2 or newer, add them only if `2 * main > total` (saturating);
-   otherwise no main chain is paid, and step 5 does not count it either
-   (`pplns_window.rs:1979`). The version is the paying share's own; the
-   versions of the shares in the window do not matter.
+   `main` be the work at the prevs it pays (step 3). Add those prevs to the
+   paid set only if `2 * main > total` (saturating); otherwise no main chain
+   is paid, and step 5 does not count it either (`pplns_window.rs:1979`).
 5. A share or uncle is an unpaid finder when its Bitcoin Cash header hash
    meets the nBits Bitcoin Cash requires of a block on its prev (or its own
    bits where nBits is not checked), and neither the paying chain nor the
@@ -357,9 +354,9 @@ If the window walked at least one share and the total weight after
 section 7 is 0, the window signals `PaysNoEntry` (`require_paid`,
 `pplns_window.rs:822`). With step 4 that happens when the window holds
 genesis alone (share height 1), when every share and uncle on a paid prev is
-an unpaid finder with no weak group beside them, or, from share version 2
-on, when no work is on the paying chain and no chain holds more than half of
-the window's work. In that case,
+an unpaid finder with no weak group beside them, or when no work is on the
+paying chain and no chain holds more than half of the window's work. In that
+case,
 payouts use `paying_share_alone_weights` (`pplns_window.rs:1041`): one
 credit of weight `DIFFICULTY_SCALE` split by `ShareCuts` between `S`'s own
 payout address and its own `donation` and `fee`, aggregated by script with
@@ -594,20 +591,19 @@ Checked by name by `test_bch_main_chain_fallback_matches_the_porting_vector`
 (`pplns_window.rs`). Five regtest shares `s0..s4` with `s0` on the all-zero
 hash (genesis), `s1..s3` on fork `f3` (`f2 -> c1 -> c0`), and `s4` on `c2`
 (`c1 -> c0`), paid by a block on `c2` of difficulty 2. The paying chain
-holds 2 of 8 non-genesis window work (less than half), so section 6 step 4
-adds main chain `f3` (work 6): `s1..s4` each earn weight `20` and `50,000`
+holds 2 of 8 non-genesis window work (less than half) and main chain `f3` 6
+(more than half), so section 6 step 4 adds `f3`: `s1..s4` each earn weight `20` and `50,000`
 satoshis of a `200,000`-satoshi coinbase, while `s0` stays unpaid.
 
-### 13.3 Main chain by share version (`bch_main_chain_by_share_version`)
+### 13.3 A main chain needs more than half (`bch_main_chain_majority`)
 
-Checked by name by
-`test_bch_main_chain_by_share_version_matches_the_porting_vector`
+Checked by name by `test_bch_main_chain_majority_matches_the_porting_vector`
 (`pplns_window.rs`). One regtest window split over three chains, `c3`
 (`c2 -> c1`), `f3` (`f2 -> c1`) and `g3` (`g2 -> c1`), paid by a block on
 `c3`. At anchor `t4` the paying chain holds 1 of 4 equal shares, `f3` 2 and
-`g3` 1: a paying share of version 1 pays three payees, one of version 2 only
-the payee on `c3`, since 2 of 4 is not more than half. At anchor `t5` `f3`
-holds 3 of 5 and both versions pay the same four payees.
+`g3` 1: `f3` is the main chain, but 2 of 4 is not more than half, so the
+window pays only the payee on `c3`. At anchor `t5` `f3` holds 3 of 5, and the
+window pays four payees.
 
 ### 13.4 Paying share alone (`bch_paying_share_alone`)
 

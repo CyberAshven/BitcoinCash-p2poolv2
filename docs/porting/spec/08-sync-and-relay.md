@@ -255,7 +255,7 @@ The requester processes each page in order
    (`lib/node/response_worker.rs:104`). The sync retry (section 4.6) asks
    again later.
 6. Store each header's branch, then for each header in page order check
-   its uncles and, from share version 2 on, its version against the vote
+   its uncles and its version against the vote
    ([05-validation.md](05-validation.md) H9) and organise it into
    the candidate chain (`share_headers.rs:360`, `organise_headers`). A
    failure stops the page there; headers before it stay organised.
@@ -445,7 +445,7 @@ relay (sections 9 and 10), goes through the same path
      needs it; otherwise drop it (section 8);
    - otherwise run the header checks that need the parent: ASERT minimum,
      difficulty band, timestamps, uncle rules, the Bitcoin Cash prev is
-     a known header, and from version 2 on the share-version vote (`:598`,
+     a known header, and the share-version vote (`:598`,
      `validate_header_before_storing`; `:618`, `validate_bch_prev_known`). Failure drops the body without a verdict;
    - store the body and organise its header in one write, relay it if
      section 7 allows, ask for the missing parents of its carried weak

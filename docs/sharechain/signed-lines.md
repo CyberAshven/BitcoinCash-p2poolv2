@@ -1,19 +1,14 @@
 # Moving shares by signing a line of text
 
-> **From share version 4 on.** Every upgraded node asks for that version, and
-> the [vote](validation.md#share-versions-follow-a-vote) switches the chain about
-> three days after nearly all of its work comes from such nodes. Below version 4
-> a share with such a transaction is invalid, as it always was.
-
 A share belongs to a key of the miner's own Bitcoin Cash wallet. To give the
 share away or to sell it, that key signs a
 [share transaction](transactions.md), and no wallet does that: wallets sign
 Bitcoin Cash transactions. So the miner has to take the key out of the wallet
 ([Trading shares for BCH](../atomic-swap/bch-share-trading.md#tools)).
 
-Many wallets sign a line of text, though. From share version 4 on, a share
-may carry a transaction whose owner signed one line that says in plain words
-what the transaction does. Whatever signature was valid before stays valid.
+Many wallets sign a line of text, though. So a share may also carry a
+transaction whose owner signed one line that says in plain words what the
+transaction does. A transaction signed with the key itself works as well.
 
 ## The lines
 
@@ -70,11 +65,11 @@ first output has to pay a share address too.
 
 `<signature>` has 65 bytes and `<secret>` 32. `<contract>` is the redeem script
 of the [trade contract](../atomic-swap/bch-share-trading.md#the-contract), byte
-for byte, with a refund height from 17 to 499,999,999. None of these scripts was
-valid before, so none can be read two ways, and a transaction in any other form
-is checked as in the versions before.
+for byte, with a refund height from 17 to 499,999,999. None of these scripts is
+valid under the [other rules](transactions.md#rules), so none can be read two
+ways, and a transaction in any other form is checked by those alone.
 
-In a share of version 4 or newer it is valid when all of this holds:
+It is valid when all of this holds:
 
 1. Every other input has an empty unlocking script, and no input has a witness.
 2. It has as many outputs as inputs. All outputs spent have one locking script,
@@ -97,8 +92,7 @@ SigCheck for each input ([Share transactions](transactions.md#rules)).
 input `i` spends, where any other transaction gives all its outputs the
 [lowest one](spending-outputs.md#merging-outputs). The transaction alone decides
 which of the two it is: it is signed as a line and has as many outputs as
-inputs. The version of the share around it does not count, so an output has one
-root height wherever it is read.
+inputs. So an output has one root height wherever it is read.
 
 **The digest** in the line is SHA256d of the genesis share's hash (32 bytes, as
 hashed), the fork id that transaction signatures use (0, four bytes, little
@@ -132,13 +126,11 @@ have the seller lock shares in a contract whose way back goes to somebody else.
 
 ## What it does not protect from
 
-- **A signature of a text can move shares** from version 4 on. Who signs a text
-  without reading it can lose shares, as with a transaction. A line that moves
-  shares goes on after the genesis tag with `give`, `lock`, `claim` or `take
-  back`. The lines that the [out-of-band service](../out-of-band/README.md) asks
-  for go on with `my shares` there and move nothing. Its pages name the four
-  words also before the switch, because a line signed by then moves shares as
-  soon as the chain is at version 4.
+- **A signature of a text can move shares.** Who signs a text without reading
+  it can lose shares, as with a transaction. A line that moves shares goes on
+  after the genesis tag with `give`, `lock`, `claim` or `take back`. The lines
+  that the [out-of-band service](../out-of-band/README.md) asks for go on with
+  `my shares` there and move nothing, and its pages name the four words.
 - **The words do not say what a share is worth.** They name neither the work
   behind it nor whether it still carries its payout right. An output made with a
   transaction signature goes by the lowest height that went in, and may carry no

@@ -116,17 +116,14 @@ the prefix is not encoded.
 
 ### 2.3 Payout level and coinbase limit
 
-One `u8` holds both. In a share of version 1 or 2 it is the payout level
-alone. From share version 3 on (`BCH_SHARE_VERSION_3`,
-`lib/shares/share_version.rs`) the level is its low three bits and the code of
-the coinbase limit its five high bits:
+One `u8` holds both: the level is its low three bits, the code of the
+coinbase limit its five high bits.
 `byte = payout_level | coinbase_limit << 3` (`payout_level_byte` and
 `read_payout_level_byte`, `lib/shares/coinbase_limit.rs`).
 
 `payout_level` is `k`, from `MIN_PAYOUT_LEVEL = 1` to
 `MAX_PAYOUT_LEVEL = 7` (`p2poolv2_config/src/lib.rs:111` and `:104`). A header
-outside that range does not decode, nor does one of version 1 or 2 whose byte
-is above 7 (`checked_payout_level`,
+with level 0 does not decode, whatever its limit (`checked_payout_level`,
 `lib/shares/share_block/mod.rs:644`). Level `k` stands for
 `546 * 2^k` satoshis (`level_amount`,
 `lib/accounting/payout/payout_levels.rs:65`); how it is paid is in
@@ -149,8 +146,7 @@ is above 7 (`checked_payout_level`,
 | 25 to 28 | 32,000, 40,000, 48,000, 56,000 |
 | 29 to 31 | 64,000, 80,000, 96,000 |
 
-Every code is valid in any share of version 3 or newer. What it does to the
-coinbase is in [06](06-coinbase-and-commitments.md) sections 4.2 and 11.
+Every code is valid in any share. What it does to the coinbase is in [06](06-coinbase-and-commitments.md) sections 4.2 and 11.
 
 ### 2.4 Payout cuts
 
@@ -190,12 +186,12 @@ line 84).
 | 3 | var | payout address | `miner_bitcoin_address` | Section 2.1. Where the miner's coinbase share is paid |
 | 4 | 0 or 1 | `u8` | header form tag | Absent on a plain header. `0x21` (`DECLARED_BCH_HEADER_TAG`, line 55): a declared coinbase follows field 31. `0x23` (`POOL_TOKEN_ROOT_BCH_HEADER_TAG`, line 61): a token root follows field 31. A writer emits `0x21` when it has a declared coinbase, else `0x23` when it has a token root (line 427) |
 | 5 | 22 | share owner | `miner_address` | Section 2.2, starting with `0x20`. After a `0x21` or `0x23` tag the owner MUST be a cash owner (line 492) |
-| 6 | 4 | `u32` | `share_version.version` | Rule version the share follows. A chain starts at 1 (`BCH_SHARE_VERSION`, `lib/shares/share_version.rs:48`); a vote can move it to 2 (`BCH_SHARE_VERSION_2`), from there to 3 (`BCH_SHARE_VERSION_3`) and then to 4 (`BCH_SHARE_VERSION_4`; [05](05-validation.md) section 7.2, V7) |
-| 7 | 4 | `u32` | `share_version.desired_version` | Newest version the share's node implements, its vote. 4 today (`MAX_SUPPORTED_SHARE_VERSION`) |
-| 8 | 4 | `compact` | `wanted_bits` | Target the share's node wanted; a signal only, but a canonical compact target from share version 2 on (section [04](04-difficulty.md#3-difficulty-band)) |
+| 6 | 4 | `u32` | `share_version.version` | Rule version the share follows. A chain starts at 1 (`BCH_SHARE_VERSION`, `lib/shares/share_version.rs:48`), which is every rule of this specification. After the mainnet start a vote can move it to the next one ([05](05-validation.md) section 7.2, V7) |
+| 7 | 4 | `u32` | `share_version.desired_version` | Newest version the share's node implements, its vote. 1 today (`MAX_SUPPORTED_SHARE_VERSION`) |
+| 8 | 4 | `compact` | `wanted_bits` | Target the share's node wanted; a signal only, but a canonical compact target (section [04](04-difficulty.md#3-difficulty-band)) |
 | 9 | 4 | `u32` | `band_cap` | Band cap `C` in units of 1/1024 |
 | 10 | 4 | `compact` | `asert_bits` | The share's minimum target `T_asert` |
-| 11 | 1 | `u8` | `payout_level`, `coinbase_limit` | Level 1 to 7 in the low three bits; from share version 3 on the coinbase limit's code, 0 to 31, in the five above (section 2.3) |
+| 11 | 1 | `u8` | `payout_level`, `coinbase_limit` | Level 1 to 7 in the low three bits, the coinbase limit's code, 0 to 31, in the five above (section 2.3) |
 | 12 | 4 | `u32` | `weak_ratio` | Weak ratio `R` in units of 1/1024 |
 | 13 | 2 | `u16` | `weak_count` | Weak shares the body carries. Decode error above `WEAK_CAP = 640` or when `weak_count_allowed` fails (lines 524 and 533) |
 | 14 | 2 | `u16` | `weak_asking` | Carried weak shares that ask. Decode error above `weak_count` (line 528) |
@@ -659,10 +655,7 @@ production nodes.
   the share's whole credit stays with its payee (`cuts_of`,
   `lib/accounting/payout/sharechain_pplns/pplns_window.rs:1724`). A port
   MUST do the same.
-- `bits` and `wanted_bits` in non-canonical compact form: in a share that
-  follows version 1 a port MUST accept them, compare them by decoded value
-  where [04](04-difficulty.md) compares targets, and by exact `u32` where
-  it compares encodings. In a share that follows version 2 or newer a port
-  MUST refuse them, at the band check ([04](04-difficulty.md) section 3.3).
-  The header still decodes: the refusal is a validation outcome, not a
-  decoding error. A port MUST write canonical forms in every version.
+- `bits` and `wanted_bits` in non-canonical compact form: a port MUST refuse
+  them, at the band check ([04](04-difficulty.md) section 3.3). The header
+  still decodes: the refusal is a validation outcome, not a decoding error.
+  A port MUST write canonical forms.

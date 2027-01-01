@@ -116,8 +116,8 @@ cb_branch`, `h ≤ 16`, `d ≤ 25`, nothing trailing). The covenant:
    cubic, the ratio of the anchor block's 600-tick interval to the header's,
    then the clamps), the header's time standing in for its parent's:
    - the parent's ticks and the header's interval come from the network's
-     switch to shorter blocks, pinned to the block it follows as P2Pool's
-     header gate pins it (`TickSchedule` in `p2poolv2_lib`): a block has 600
+     switch to shorter blocks, pinned to the block it follows as
+     `TickSchedule` in `p2poolv2_lib` pins it: a block has 600
      ticks up to the switch block and the switch's interval after it, and a
      header is one of the shorter blocks once its parent is the switch block
      or a later one. Chipnet: after block 332,450, 60 ticks, so a one-minute
@@ -292,13 +292,13 @@ and makes the script 18 bytes smaller than the no-market linear covenant
   a switch pinned, and the covenant deployed on 2026-10-29 run on the same
   blocks: it refuses every one after 332,451 that is not a
   minimum-difficulty block.
-- **Against P2Pool's header gate** (`p2poolv2_lib`,
+- **Against P2Pool's header check** (`p2poolv2_lib`,
   `shares/bch_asert/tests.rs`): the compiled Function 7 in the VM, the Rust
   model and `BchAsert::check_header_bits` without a known parent give one
   verdict around both edges of both networks' bands, on those 22 chipnet
   blocks dated from two hours before to two hours after their own time, and
   on a mainnet with a switch pinned in both; and the covenant's parameters
-  are the gate's, pinned switch included. The covenant's lock heights, run
+  are P2Pool's, pinned switch included. The covenant's lock heights, run
   in the VM, are checked against the schedule's own rule for when a lock
   height is final.
 - **Claims and attacks** (`tests/claims.rs`): whole claims with and without
@@ -531,11 +531,10 @@ target ten times easier. Chipnet switched after block 332,450 (2026-11-15);
 mainnet switches at median time past 1,810,382,400 (2027-05-15 12:00 UTC).
 
 A covenant sees one header, so it cannot work out a median time past. It
-is compiled with the switch pinned to its block, the same pin P2Pool's
-header gate uses for a share that follows share version 1, and its band
-is the gate's, number for number (`p2poolv2_lib` compares them in the VM).
-From share version 2 on P2Pool takes the ticks from the known block a token
-share builds on instead. Both count the same ticks while the covenant's pin
+is compiled with the switch pinned to its block, as P2Pool's `TickSchedule`
+pins it, and its band is P2Pool's, number for number (`p2poolv2_lib`
+compares them in the VM). A token share is checked with the ticks of the
+known block it builds on. Both count the same ticks while the covenant's pin
 is the block the network switched after, so a token share P2Pool accepts then
 passes the covenant's band. A covenant compiled without the pin refuses such
 a share after the switch.
@@ -549,14 +548,14 @@ What follows from compiling the pin in:
   (`ref × 1.1`) did not admit a tenfold easier target either. A covenant has
   to be deployed
   after the network's switch block is known and pinned.
-- **Mainnet has no pin yet**, here or in P2Pool's gate, because its switch
+- **Mainnet has no pin yet**, here or in P2Pool, because its switch
   block does not exist yet. A mainnet covenant compiled today counts every
   block as ten minutes and stops accepting claims at the switch. `genesis`
   refuses mainnet. Pinning the block takes a new covenant here and the same
   pin in P2Pool, in one change; a test fails if one side pins a switch the
-  other does not. In P2Pool the pin changes the verdict only on token shares
-  of share version 1, which makes it a share-chain rule change while a chain
-  still follows that version.
+  other does not. P2Pool's shares go by the known headers, and the pin only
+  answers for the oldest ones of a new store
+  ([one-minute blocks](../docs/sharechain/current-chain.md#one-minute-blocks)).
 - **The 2026-10-29 chipnet deployment** has the covenant from before:
   every block ten minutes. It accepts chipnet's real blocks up to 332,451
   and, after that, only minimum-difficulty blocks (nBits `1d00ffff`):

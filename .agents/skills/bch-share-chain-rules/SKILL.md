@@ -50,26 +50,39 @@ the same agreement even when no share-chain rule moves.
 
 ## How it ships
 
-The correct rule is preferred over a compatibility shim. There are two
-ways to switch:
+The correct rule is preferred over a compatibility shim. Which way a rule
+change goes depends on one thing, whether the mainnet share chain has started
+(the maintainer's decision of 2027-01-01):
 
-1. **The share-version vote**, the default (`shares/share_version.rs`). The
-   new rules become share version `n + 1`, `MAX_SUPPORTED_SHARE_VERSION`
-   rises, and the old rules stay for shares of the old version. Nodes on
-   both versions keep peering while the vote runs, so the rule tag does not
-   change (`RULE_TAG_BY_SHARE_VERSION` pins it per version). A share
-   switches only when 60% of the work in the vote span, about three days
-   below its parent, desires the new version; a node produces it at 95%.
-   Operators vote by upgrading; the upgrade watch (`node/upgrade_watch.rs`,
-   `/share_version`, the dashboard banner) tells the ones who have not.
-2. **A flag day**, an exception the maintainer approves case by case: a new
-   rule tag segment in the protocol string, so old and new nodes no longer
-   negotiate, and every node upgrades together. It fits a change the vote
-   cannot carry, such as a share encoding old nodes cannot read, or a rule
-   that matters only in a new chain's first hours (the vote cannot switch
-   before three days). A new P2P message is neither: it raises
-   `BCH_MESSAGE_VERSION` (`node/messages.rs`) and goes only to peers whose
-   handshake gave that version.
+1. **Until mainnet starts, a flag day.** The new rule goes into share version
+   1 and the old one leaves the code. It gets a new rule tag segment in the
+   protocol string, so old and new nodes no longer negotiate, every node
+   upgrades together, and chipnet starts its share chain anew. Keep no old
+   rule for compatibility: there is no chain that needs it, and mainnet is to
+   start with the rules chipnet runs, under the same number.
+2. **From the mainnet start on, the share-version vote**
+   (`shares/share_version.rs`), on chipnet first and on mainnet later under
+   the same number. The new rules become share version `n + 1`,
+   `MAX_SUPPORTED_SHARE_VERSION` rises, and the old rules stay for shares of
+   the old version. Nodes on both versions keep peering while the vote runs,
+   so the rule tag does not change (`RULE_TAG_BY_SHARE_VERSION` pins it per
+   version). A share switches only when 60% of the work in the vote span,
+   about three days below its parent, desires the new version; a node produces
+   it at 95%. Operators vote by upgrading; the upgrade watch
+   (`node/upgrade_watch.rs`, `/share_version`, the dashboard banner) tells the
+   ones who have not. A flag day is then an exception the maintainer approves
+   case by case, for a change the vote cannot carry, such as a share encoding
+   old nodes cannot read.
+
+A new P2P message is neither: it raises `BCH_MESSAGE_VERSION`
+(`node/messages.rs`) and goes only to peers whose handshake gave that version.
+
+A rule that differs by share version has to reach every place that builds or
+judges a share, with the version of the right share: the window of the paying
+block, the prepared jobs, the key that credits a weak share, the token check,
+the share transaction pool, and both receivers, which check the vote before
+they store or relay. #349, #432 and #452 each did that, and #457 took it out
+again, so their diffs list the places.
 
 For a flag day:
 
@@ -84,6 +97,12 @@ For a flag day:
   `store/mod.rs` rises, with a dated line in its doc comment, and the
   `OutdatedStore` message says what changed. Old stores are then refused
   at start-up and the chain is synced from scratch.
+- Everything pinned to the old chain goes. `BUILTIN_TRUSTED_SHARE_CHIPNET`
+  becomes `None` and `CHIPNET_SHARE_CHAIN_STARTED` the new date
+  (`p2poolv2_config/src/lib.rs`): with the old share built in, every node
+  stops at its height, days after the start. A test compares the share's
+  `store_format` with `STORE_FORMAT_VERSION`. The upgrade notes tell operators
+  to take their own `[network] trusted_share` out.
 - Chipnet and mainnet keep the same rules.
 - The upgrade notes tell operators to delete only the store directory:
   `payout_trees/` beside it carries the payout trees still waiting into the

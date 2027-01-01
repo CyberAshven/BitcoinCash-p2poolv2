@@ -74,9 +74,10 @@ the hidden branch. Three defenses address this (#374):
   for pool blocks whose share this node does not hold, and alarms from two
   unknown blocks within 14 days.
 - **Trusted share checkpoints (#378):** chipnet releases carry a built-in
-  share hash (mainnet will add one after launch; scalenet and regtest have
-  `None`; the release workflow refuses a built-in hash older than 7 days),
-  and operators on any network can set `[network] trusted_share = "HEIGHT:HASH"`
+  share hash (none in the first 7 days after its share chain starts anew;
+  mainnet will add one after launch; scalenet and regtest have `None`; the
+  release workflow refuses a built-in hash older than 7 days), and operators
+  on any network can set `[network] trusted_share = "HEIGHT:HASH"`
   from a node they trust. It protects new nodes, old-tip nodes, and young
   chains without skipping validation.
 - **Deep-split stop (#379):** a node that is behind (`!is_current()`), sees

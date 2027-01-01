@@ -1,5 +1,5 @@
 {
-  "source_commit": "5e6be0b6",
+  "source_commit": "03b041c4",
   "description": "End-to-end Bitcoin Cash PPLNS window vector for docs/porting/spec/07-pplns-accounting.md: five share headers in, the window, the credited weights, the payee weights and levels, the payout level draw and the coinbase amounts out. Computed by the reference implementation (PplnsWindow::update, get_weights_from_start_hash and build_pplns_outputs, the calls a validator makes) and checked by name in accounting::payout::sharechain_pplns::pplns_window::tests::test_bch_window_end_to_end_matches_the_porting_vector (p2poolv2_lib/src/accounting/payout/sharechain_pplns/pplns_window.rs), so this file cannot drift from the code.",
   "field_notes": {
     "_hex fields": "Lowercase hex of the bytes as serialized. Block hashes are in internal byte order (as written in a header's prev_share_blockhash), not the reversed RPC display order.",

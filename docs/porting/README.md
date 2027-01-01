@@ -160,15 +160,18 @@ how each kind reaches the network. There are three kinds:
 - **A flag day.** The rule tag in the protocol string
   ([01](spec/01-transport-and-handshake.md) section 2) changes, so a peer
   still on the old rules fails the handshake with every upgraded node
-  instead of forking silently. Every rule change up to `sharechain-spec-3`
-  went this way.
-- **The share-version vote.** A rule ships as share version `n + 1` and
-  the protocol string stays the same. Old and new nodes keep peering while
-  the vote runs; shares switch once 60% of the work about three days back
-  desires the new version, and upgraded nodes start producing it at 95%.
-  Operators vote by upgrading, nothing else: a node's vote is the newest
-  version its binary implements. Share versions 2 (`sharechain-spec-4`), 3
-  (`sharechain-spec-7`) and 4 (`sharechain-spec-8`) go this way.
+  instead of forking silently. Until mainnet starts every rule change goes
+  this way: the rule becomes part of share version 1, and chipnet starts its
+  share chain anew.
+- **The share-version vote.** From the mainnet start on, a rule ships as
+  share version `n + 1` and the protocol string stays the same, on chipnet
+  first and on mainnet later under the same number. Old and new nodes keep
+  peering while the vote runs; shares switch once 60% of the work about three
+  days back desires the new version, and upgraded nodes start producing it at
+  95%. Operators vote by upgrading, nothing else: a node's vote is the newest
+  version its binary implements. `sharechain-spec-4`, `-7` and `-8` were
+  written as share versions 2, 3 and 4 for this vote; `sharechain-spec-9`
+  made their rules part of version 1.
 - **A message version.** A new P2P message raises the message version in
   the handshake ([02](spec/02-wire-messages.md) section 6.9a), and a node
   sends it only to peers that read it. Old and new nodes keep peering for

@@ -235,8 +235,8 @@ go to the tree, even when a later, smaller output would fit the bytes left.
 one-byte output count (51), the largest scriptSig (100), two more
 output-count bytes past 253 outputs (2), the CTMM record (53), the tree
 output (44), the largest padding (74) and the commitment (43).
-`coinbase_limit` is the share's limit from section 11: its kind's, or from
-share version 3 on the one its header sets when that is lower.
+`coinbase_limit` is the share's limit from section 11: its kind's, or the one
+its header sets when that is lower.
 
 Direct outputs are paid as they are, even below the dust threshold:
 Bitcoin Cash consensus accepts any coinbase output value. A payee whose
@@ -466,7 +466,7 @@ items. Field meanings are in [03-share-format.md](03-share-format.md).
 | 9 | `share_witness_root` | 32 bytes | same |
 | 10 | share version | `22`, version u32, desired version u32 | `append_share_version`, `lib/shares/share_commitment.rs:166`; `lib/shares/share_version.rs:141` |
 | 11 | band | `24`, `wanted_bits` u32, `band_cap` u32, `asert_bits` u32 | `append_band`, `lib/shares/share_commitment.rs:179` |
-| 12 | payout level | `25`, one u8: the level, and from share version 3 on the coinbase limit above it, the header's byte ([03](03-share-format.md) section 2.3) | `append_payout_level`, `lib/shares/share_commitment.rs:203` |
+| 12 | payout level | `25`, one u8: the level, and the coinbase limit above it, the header's byte ([03](03-share-format.md) section 2.3) | `append_payout_level`, `lib/shares/share_commitment.rs:203` |
 | 13 | weak shares | `26`, `weak_ratio` u32, `weak_count` u16, `weak_asking` u16, `weak_root` 32 bytes | `append_weak_shares`, `lib/shares/share_commitment.rs:220` |
 | 14 | declared coinbase, only if present | `21`, then the `BchCoinbase` encoding (section 3.2) | `lib/shares/share_commitment.rs:547-550` |
 | 15 | pool-built token root, only if present | `23`, then root (32), `h` (u8), salt (u32) | `append_pool_merge_mining`, `lib/shares/share_commitment.rs:148` |
@@ -562,7 +562,7 @@ whole transaction (`validate_bitcoin_payout`,
 
 1. Compute the window weights anchored at `prev_share_blockhash`, for the
    paying block given by the share's Bitcoin Cash header (its `bits` and
-   `prev_blockhash`) and the share's version ([07-pplns-accounting.md](07-pplns-accounting.md)).
+   `prev_blockhash`; [07-pplns-accounting.md](07-pplns-accounting.md)).
 2. `value` = the sum of the carried coinbase's output values.
 3. Compute the payees, the direct/tree split and the tree for `value`,
    at the share's coinbase limit (section 11).
@@ -735,7 +735,7 @@ hash, and the proof is taken from the coinbase.
 | `bch_share_commitment` | a Bitcoin Cash P2PKH owner with one uncle, a P2PKH donation (100), a P2SH32 fee (50), a band, payout level 3 and two carried weak shares | the 334-byte preimage and its SHA256 `93e397a2...81e802b5` | `bch_share_commitment_preimage_and_hash_match_the_porting_vector`, `lib/shares/share_commitment.rs:1364` |
 | `bch_worked_layout_coinbase` | section 12 | the 239-byte coinbase, scriptSig, CTMM output, padding 11, prefix 192, txid | `test_bch_worked_layout_coinbase_matches_the_porting_vector`, `lib/stratum/work/coinbase.rs:1807` |
 | `bch_worked_layout_coinbase_proof` | that coinbase, share witness root 0, a made-up 2-entry branch | midstate, the 72-byte proof encoding, the txid the proof resumes to, merkle root `3841ac70...c8f881e6` | `bch_coinbase_proof_of_the_worked_layout_matches_the_porting_vector`, `lib/shares/coinbase_proof.rs:579` |
-| `bch_coinbase_limits` | every code of the header's coinbase limit; level bytes of share versions 1, 2 and 3; payee counts | the limit in bytes, the header byte, the bytes a decoder must refuse, and how many payees are paid directly | `coinbase_limit_vector_*`, `lib/shares/coinbase_limit/tests.rs` |
+| `bch_coinbase_limits` | every code of the header's coinbase limit; level bytes with and without one; payee counts | the limit in bytes, the header byte, the bytes a decoder must refuse, and how many payees are paid directly | `coinbase_limit_vector_*`, `lib/shares/coinbase_limit/tests.rs` |
 
 The commitment preimage of `bch_share_commitment`, by field of the table
 in section 7 (fields 14 and 15 are absent):
