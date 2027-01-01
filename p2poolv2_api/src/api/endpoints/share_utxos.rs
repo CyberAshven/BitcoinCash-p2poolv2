@@ -39,6 +39,7 @@ use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
 use p2poolv2_lib::store::transaction_store::PrevoutCheck;
 use p2poolv2_lib::store::writer::StoreError;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Query parameters of `GET /share_utxos`: either `address` or `outpoint`.
@@ -107,6 +108,27 @@ pub struct ShareOutput {
     pub payout_right: Option<PayoutRight>,
 }
 
+impl ShareOutput {
+    /// Why its holder cannot give the share away in the share at
+    /// `next_height`, if so.
+    pub(crate) fn obstacle(&self, next_height: u32) -> Option<&'static str> {
+        let is_too_new = self
+            .first_spendable_height
+            .is_some_and(|first| first > next_height);
+        if self.spent {
+            Some("spent")
+        } else if self.htlc_locked {
+            Some("locked for a sale")
+        } else if is_too_new {
+            Some("too new")
+        } else if !self.spendable {
+            Some("expired")
+        } else {
+            None
+        }
+    }
+}
+
 /// The payout right of one share.
 #[derive(Serialize)]
 pub struct PayoutRight {
@@ -133,12 +155,17 @@ pub struct PayoutRight {
 }
 
 /// What a request looks for.
-enum Lookup {
+pub(crate) enum Lookup {
     /// The payout rights of `holder`, from `newest_height` down.
     Holder {
         holder: ShareOwner,
         newest_height: u32,
         limit: usize,
+    },
+    /// The payout rights of `holder` on these outputs, in their order.
+    Chosen {
+        holder: ShareOwner,
+        outpoints: Vec<OutPoint>,
     },
     /// One output.
     Output(OutPoint),
@@ -190,18 +217,7 @@ pub(crate) async fn share_utxos(
         ApiError::NotFound("Only a Bitcoin Cash node has payout rights".to_string())
     })?;
     let lookup = Lookup::from_query(&query, share_network)?;
-    let window_source = state.pplns_window.as_ref().ok_or_else(|| {
-        ApiError::NotFound("This node does not pay from the share chain PPLNS window".to_string())
-    })?;
-
-    let chain_store_handle = state.chain_store_handle.clone();
-    let tip = run_store_read(&state.store_reads, move || {
-        confirmed_tip(&chain_store_handle)
-    })
-    .await?;
-    let rights = window_source
-        .share_rights_at(tip, &state.chain_store_handle)
-        .await?;
+    let rights = rights_at_tip(&state).await?;
 
     let chain_store_handle = state.chain_store_handle.clone();
     let app_config = state.app_config.clone();
@@ -211,7 +227,37 @@ pub(crate) async fn share_utxos(
     .await
 }
 
-fn read_error(error: StoreError) -> ApiError {
+/// Who holds the payout right of each share, at the confirmed tip.
+pub(crate) async fn rights_at_tip(state: &AppState) -> Result<Arc<ShareRightsSnapshot>, ApiError> {
+    let window_source = state.pplns_window.as_ref().ok_or_else(|| {
+        ApiError::NotFound("This node does not pay from the share chain PPLNS window".to_string())
+    })?;
+    let chain_store_handle = state.chain_store_handle.clone();
+    let tip = run_store_read(&state.store_reads, move || {
+        confirmed_tip(&chain_store_handle)
+    })
+    .await?;
+    window_source
+        .share_rights_at(tip, &state.chain_store_handle)
+        .await
+}
+
+/// What [`share_utxos`] answers to `lookup`, for a page of the dashboard, with
+/// the `rights` of [`rights_at_tip`].
+pub(crate) async fn listing(
+    state: &AppState,
+    rights: Arc<ShareRightsSnapshot>,
+    lookup: Lookup,
+) -> Result<ShareUtxosResponse, ApiError> {
+    let chain_store_handle = state.chain_store_handle.clone();
+    let app_config = state.app_config.clone();
+    run_store_read(&state.store_reads, move || {
+        answer_at(&rights, &lookup, &chain_store_handle, &app_config)
+    })
+    .await
+}
+
+pub(crate) fn read_error(error: StoreError) -> ApiError {
     ApiError::ServerError(format!("Failed to read the share chain: {error}"))
 }
 
@@ -295,6 +341,27 @@ fn look_up(
                 .map(|right| output_at(right.outpoint, Some(right))?.ok_or_else(chain_changed))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok((held.len(), outputs))
+        }
+        Lookup::Chosen { holder, outpoints } => {
+            let wanted: HashSet<&OutPoint> = outpoints.iter().collect();
+            let held: HashMap<&OutPoint, &ShareRightRecord> = rights
+                .records
+                .iter()
+                .filter(|right| right.holder == *holder && wanted.contains(&right.outpoint))
+                .map(|right| (&right.outpoint, right))
+                .collect();
+            let outputs = outpoints
+                .iter()
+                .map(|outpoint| {
+                    let right = held.get(outpoint).ok_or_else(|| {
+                        ApiError::BadRequest(format!(
+                            "The output {outpoint} holds no share of this address"
+                        ))
+                    })?;
+                    output_at(*outpoint, Some(right))?.ok_or_else(chain_changed)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((outputs.len(), outputs))
         }
         Lookup::Output(outpoint) => {
             let right = rights
@@ -665,6 +732,87 @@ mod tests {
         assert_eq!(up_to_it["outputs"][0]["spendable"], false);
         assert_eq!(below_it["total"], 2);
         assert_eq!(below_it["outputs"], json!([]));
+    }
+
+    /// The page that gives shares away asks for the ones its visitor ticked
+    /// and names them in the line in that order.
+    #[tokio::test]
+    async fn test_chosen_shares_come_in_the_order_asked_for() {
+        let (state, shares, _temp_dir) = build_test_state().await;
+        let rights = rights_at_tip(&state).await.unwrap();
+        let chosen = Lookup::Chosen {
+            holder: ShareOwner::CashP2pkh(MINER),
+            outpoints: vec![coinbase_outpoint(&shares[2]), coinbase_outpoint(&shares[4])],
+        };
+
+        let listed = listing(&state, rights, chosen).await.unwrap();
+
+        let heights: Vec<u32> = listed
+            .outputs
+            .iter()
+            .filter_map(|output| output.payout_right.as_ref())
+            .map(|right| right.share_height)
+            .collect();
+        assert_eq!(heights, vec![2, 4]);
+        assert_eq!(listed.total, 2);
+        assert_eq!(listed.chain_tip_height, 4);
+    }
+
+    /// Share 3 is the seller's, and the rest of the sale in share 2 holds
+    /// units without a payout right.
+    #[tokio::test]
+    async fn test_a_share_of_somebody_else_cannot_be_chosen() {
+        let (state, shares, _temp_dir) = build_test_state().await;
+        let of_the_seller = OutPoint::new(shares[4].transactions[1].compute_txid(), 0);
+        let without_a_right = OutPoint::new(shares[2].transactions[1].compute_txid(), 1);
+
+        let refused = refusal_of_choice(&state, MINER, of_the_seller).await;
+        assert!(refused.contains(&of_the_seller.to_string()), "{refused}");
+        let refused = refusal_of_choice(&state, SELLER, without_a_right).await;
+        assert!(refused.contains(&without_a_right.to_string()), "{refused}");
+    }
+
+    /// Why `key` cannot choose the output at `outpoint`.
+    async fn refusal_of_choice(state: &AppState, key: [u8; 20], outpoint: OutPoint) -> String {
+        let rights = rights_at_tip(state).await.unwrap();
+        let chosen = Lookup::Chosen {
+            holder: ShareOwner::CashP2pkh(key),
+            outpoints: vec![outpoint],
+        };
+        match listing(state, rights, chosen).await {
+            Err(ApiError::BadRequest(reason)) => reason,
+            other => panic!("not refused: {:?}", other.map(|listed| listed.total)),
+        }
+    }
+
+    /// Why each share of the fixture cannot be given away now, in the words of
+    /// the page that lists them.
+    #[tokio::test]
+    async fn test_what_keeps_a_share_from_moving() {
+        let (state, _shares, _temp_dir) = build_test_state().await;
+        let rights = rights_at_tip(&state).await.unwrap();
+        let held_by = |key| Lookup::Holder {
+            holder: ShareOwner::CashP2pkh(key),
+            newest_height: u32::MAX,
+            limit: 10,
+        };
+        let miners = listing(&state, Arc::clone(&rights), held_by(MINER))
+            .await
+            .unwrap();
+        let sellers = listing(&state, Arc::clone(&rights), held_by(SELLER))
+            .await
+            .unwrap();
+        let buyers = listing(&state, rights, held_by(BUYER)).await.unwrap();
+
+        assert_eq!(miners.outputs[0].obstacle(5), Some("too new"));
+        assert_eq!(miners.outputs[1].obstacle(5), Some("spent"));
+        assert_eq!(sellers.outputs[0].obstacle(5), Some("locked for a sale"));
+        assert_eq!(buyers.outputs[0].obstacle(5), None);
+        let expired = ShareOutput {
+            spendable: false,
+            ..buyers.outputs.into_iter().next().unwrap()
+        };
+        assert_eq!(expired.obstacle(5), Some("expired"));
     }
 
     /// The store confirms shares before the window caches them. Who asks in

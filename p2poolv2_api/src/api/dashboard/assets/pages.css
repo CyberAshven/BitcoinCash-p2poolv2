@@ -1556,7 +1556,7 @@ tr.uncle-row {
   color: var(--pico-muted-color);
 }
 .transaction-form textarea,
-.transaction-form input {
+.transaction-form input:not([type="checkbox"]) {
   font-family: var(--pico-font-family-monospace);
   font-size: 0.75rem;
   line-height: 1.4;
@@ -1565,7 +1565,7 @@ tr.uncle-row {
   margin: 0.2rem 0 0;
   word-break: break-all;
 }
-.transaction-form input {
+.transaction-form input:not([type="checkbox"]) {
   margin-bottom: 0.7rem;
 }
 .transaction button,

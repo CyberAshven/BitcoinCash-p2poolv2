@@ -220,7 +220,7 @@ fn tiles(view: &TransactionView, extra_fees: &ExtraFees) -> Html {
 }
 
 /// "1 transaction", "2 transactions".
-fn count_of(count: u64, thing: &str) -> String {
+pub(super) fn count_of(count: u64, thing: &str) -> String {
     let plural = if count == 1 { "" } else { "s" };
     format!("{} {thing}{plural}", fmt_count(count))
 }
@@ -316,7 +316,7 @@ fn look_again(view: &TransactionView, id: &Txid) -> Html {
 }
 
 /// One line that says how it went, and what follows from it.
-fn verdict(class: &str, title: &str, text: Html) -> Html {
+pub(super) fn verdict(class: &str, title: &str, text: Html) -> Html {
     html! {
         div class=(format!("verdict {class}")) role="status" { strong { (title) } " " (text) }
     }
@@ -657,8 +657,8 @@ fn sent_answer(view: &TransactionView, way: Option<Way>, submitted: &Submitted) 
     }
 }
 
-/// What the service says, as a sentence of its own.
-fn sentence(reason: &str) -> String {
+/// A reason as a sentence of its own.
+pub(super) fn sentence(reason: &str) -> String {
     let mut letters = reason.chars();
     let first = letters.next().map(|letter| letter.to_ascii_uppercase());
     let end = if reason.ends_with('.') { "" } else { "." };

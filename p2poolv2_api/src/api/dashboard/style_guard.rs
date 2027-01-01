@@ -34,6 +34,7 @@
 use super::assets;
 use super::chart::ChartBlock;
 use super::history::Sample;
+use super::pages::give_shares::tests::give_share_pages;
 use super::pages::out_of_band::tests::{extra_fees, transaction_pages};
 use super::pages::{
     self, BlockView, BlocksView, FoundBlockRow, MinerRow, MinerView, MinersView, Overview, Paging,
@@ -769,6 +770,7 @@ fn every_page() -> String {
         })
         .into_string(),
         transaction_pages().concat(),
+        give_share_pages().concat(),
         help_page(None),
         help_page(Some(&ShareAddressForm {
             owner: WALLET_ADDRESS.to_string(),

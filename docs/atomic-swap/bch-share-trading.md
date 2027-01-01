@@ -143,8 +143,9 @@ inclusion are node policy, not share-chain rules.
 - **Limits:** 1,000 transactions and 4 MiB, each at most 50 KiB
   (`MAX_POOL_TRANSACTIONS`, `MAX_POOL_BYTES`, `MAX_POOL_TRANSACTION_SIZE`);
   a transaction expires 3 hours after arrival. Peers' new transactions are
-  admitted at 10 a second on average, bursts of 100, across all peers; the
-  API is not limited.
+  admitted at 10 a second on average, bursts of 100, across all peers, and
+  those from the dashboard's page at 1 a second, bursts of 20, across all
+  visitors; the API is not limited.
 - **Priority:** the fee is the share units burned, inputs less outputs, and
   nobody receives it. Priority is fee per byte, compared exactly as a
   fraction, then arrival. A new transaction that does not fit evicts the
@@ -196,6 +197,10 @@ The node answers `{"txid": ..., "status": "accepted"}` (or
 node answers 503. The endpoint needs the API login even when the dashboard
 is public. When the pool is full, rebuild with a higher `--fee-rate` (share
 units per byte, 0 by default).
+
+Only a gift, signed as a line of text in the owner's wallet, can go in without
+that login: on the dashboard's page "Give shares away"
+([Moving shares by signing a line of text](../sharechain/signed-lines.md#making-one)).
 
 ### Why a priority, not a fee rule
 

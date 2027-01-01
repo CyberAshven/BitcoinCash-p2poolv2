@@ -196,17 +196,27 @@ impl NodeHandle {
         self.weak_pool.as_ref().map(WeakPool::stats)
     }
 
-    /// Hand a signed share transaction to this node's pool, which checks it
-    /// against the confirmed share chain, relays it to peers and mines it.
+    /// Hand a signed share transaction from `source` to this node's pool,
+    /// which checks it against the confirmed share chain, relays it to peers
+    /// and mines it.
     pub fn submit_share_transaction(
         &self,
         transaction: bitcoin::Transaction,
+        source: TransactionSource,
     ) -> Result<SubmitOutcome, ShareTransactionSubmitError> {
         let pool = self
             .share_transaction_pool
             .as_ref()
             .ok_or(ShareTransactionSubmitError::NoPool)?;
-        Ok(pool.submit(transaction, TransactionSource::Local)?)
+        Ok(pool.submit(transaction, source)?)
+    }
+
+    /// Whether the share transaction `txid` waits in this node's pool for a
+    /// share to carry it.
+    pub fn holds_share_transaction(&self, txid: &bitcoin::Txid) -> bool {
+        self.share_transaction_pool
+            .as_ref()
+            .is_some_and(|pool| pool.contains(txid))
     }
 
     /// Get a list of connected peers

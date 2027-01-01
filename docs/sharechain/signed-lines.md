@@ -171,7 +171,14 @@ line, and with the wallet's signature the transaction
 node. A share is named by its output, its units and its root height, which
 `GET /share_utxos` gives as `outpoint`, `units` and `coinbase_root_height`.
 `p2poolv2_cli transactions submit` hands the finished transaction to a node,
-with that node's login. There is no page for it yet.
+with that node's login.
+
+To give shares away there is also a page on every node's dashboard, "Give shares
+away" (`/dashboard/give`, [API](../../p2poolv2_api/README.md#get-dashboard)). It
+lists the shares of an address, writes the line for those that are ticked, and
+takes the wallet's signature. Then it hands the transaction to the node's own
+pool. A public node asks no login for it, since the signature is all that moves a
+share. Locks, claims and ways back are made with the command.
 
 The Bitcoin Cash half of a sale still takes a key in a file, for `bch-trade
 claim` and `bch-trade refund` with `--chain bch`. The key of a fresh address is
