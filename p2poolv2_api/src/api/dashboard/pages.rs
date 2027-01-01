@@ -13,6 +13,7 @@
 //! tips.
 //! Every value is escaped by maud.
 
+pub(crate) mod give_shares;
 mod miner_settings;
 pub(crate) mod node_status;
 pub(crate) mod out_of_band;
@@ -2512,6 +2513,7 @@ pub(crate) fn miner(view: &MinerView) -> Html {
         let coinbase_value = report.coinbase_value? as f64;
         Some((payout_fraction * coinbase_value) as u64)
     };
+    let owns_shares = report.address_type == "share" && badge_network(&view.site.badge).is_some();
     let body = html! {
         //* A reload would take away what one types.
         @if view.loading.reload.is_none() { div.panel { (lookup_form(&report.address)) } }
@@ -2625,6 +2627,9 @@ pub(crate) fn miner(view: &MinerView) -> Html {
                     }
                 }
                 (pager(&base, view.paging))
+            }
+            @if owns_shares {
+                div.panel-more { a href=(give_shares::give_href(&report.address)) { (give_shares::TITLE) " →" } }
             }
         }
     };
@@ -2946,7 +2951,10 @@ fn help_page(
                     li { a href="/dashboard/miners" { "Miners" } ": the miners on this node and their workers." }
                     li { a href="/dashboard/payouts" { "Payouts" } ": whom the pool's next block pays, and how much." }
                     li { a href="/dashboard/peers" { "Peers" } ": the peers connected to this node, longest uptime first." }
-                    li { a href=(super::out_of_band::PAGE) { (out_of_band::TITLE) } ": hand the pool's miners a transaction that nodes do not pass on." }
+                    li { a href=(super::out_of_band::PAGE) { (out_of_band::TITLE) } ": send a transaction that nodes do not pass on to the miners of the pool." }
+                    @if badge_network(&site.badge).is_some() {
+                        li { a href=(super::give_shares::PAGE) { (give_shares::TITLE) } ": move shares to another address with a signature from your wallet." }
+                    }
                     li { "Search: an address opens its miner, a hash its share or block." }
                 }
             }

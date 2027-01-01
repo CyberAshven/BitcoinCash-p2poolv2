@@ -101,6 +101,13 @@ genesis re-pin.
     before you sign it. The pages that show a line to sign for an out-of-band
     transaction name the words of the lines that move shares.
   - `docs/porting/` has the rule and its vectors as `sharechain-spec-8`.
+- "Give shares away", a page of the dashboard (`/dashboard/give`, part of #175):
+  tick shares, name who gets them, sign the line that the node writes in your own
+  wallet, and paste the signature. It runs no script and never sees a key. The
+  miner page and the help lead to it. On a public node it needs no login, because
+  the signature is all that moves a share; visitors together may send one
+  transaction a second, 20 at once. It works from share version 4 on and only
+  lists the shares before that. A wallet cannot be connected to it yet.
 - The WASM dashboard polls its overview panels on the 30-second timer and
   its visible chart tab on a 60-second timer, so hidden chart resources are
   not fetched. `/sharechain` is polled only on the Sharechain tab,

@@ -64,6 +64,10 @@ pub const MAX_SHARE_TRANSACTIONS: usize = TXS_COUNT_LIMIT as usize - 1;
 pub const PEER_TRANSACTIONS_PER_SECOND: u64 = 10;
 /// Most transactions the pool admits from peers in one burst.
 pub const PEER_TRANSACTION_BURST: u64 = 100;
+/// Average transactions a second the pool admits from visitors, all together.
+pub const VISITOR_TRANSACTIONS_PER_SECOND: u64 = 1;
+/// Most transactions the pool admits from visitors in one burst.
+pub const VISITOR_TRANSACTION_BURST: u64 = 20;
 /// Accepted transactions waiting for the node actor to relay them.
 pub const RELAY_CHANNEL_CAPACITY: usize = 256;
 /// Most shares between the confirmed tip and a mining base whose spends
@@ -75,6 +79,9 @@ const MAX_BRANCH_WALK: usize = 100;
 pub enum TransactionSource {
     /// This node's own API or CLI. Not rate limited.
     Local,
+    /// A page of this node's dashboard, which a public node opens to anyone.
+    /// Rate limited.
+    Visitor,
     /// A peer relayed it. Rate limited, and not relayed back to it.
     Peer(PeerId),
 }
@@ -148,7 +155,7 @@ pub enum PoolRejection {
     NotFinal { height: u32, error: BchScriptError },
     #[error("transaction executes {sig_checks} SigChecks, over the {limit} a transaction may")]
     TooManySigChecks { sig_checks: usize, limit: usize },
-    #[error("too many transactions from peers; try again later")]
+    #[error("too many transactions at once; try again later")]
     RateLimited,
     #[error(
         "the pool is full and this transaction does not outbid the ones it would evict, \
@@ -282,6 +289,7 @@ struct PoolState {
     /// Confirmed transactions, newest first.
     recently_confirmed: VecDeque<PoolEntry>,
     peer_tokens: TokenBucket,
+    visitor_tokens: TokenBucket,
 }
 
 impl PoolState {
@@ -299,6 +307,11 @@ impl PoolState {
             peer_tokens: TokenBucket::full(
                 PEER_TRANSACTIONS_PER_SECOND,
                 PEER_TRANSACTION_BURST,
+                now_millis,
+            ),
+            visitor_tokens: TokenBucket::full(
+                VISITOR_TRANSACTIONS_PER_SECOND,
+                VISITOR_TRANSACTION_BURST,
                 now_millis,
             ),
         }
@@ -492,10 +505,12 @@ impl ShareTransactionPool {
     /// (`Priority`: share units burned per byte, then arrival), and refuses
     /// it with `PoolRejection::PoolFull` otherwise.
     ///
-    /// Transactions from peers are rate limited, except copies of one the
-    /// pool already has, which several peers relay. A transaction already in
-    /// the pool is reported as such and not relayed again, which is what ends
-    /// a relay.
+    /// Transactions from peers and from visitors are rate limited, each
+    /// apart from the other, except what one look at the pool settles: copies
+    /// of a transaction it already has, which several peers relay, and second
+    /// spends, or one share would do to use up what the others may send. A
+    /// transaction already in the pool is reported as such and not relayed
+    /// again, which is what ends a relay.
     pub fn submit(
         &self,
         transaction: Transaction,
@@ -507,16 +522,19 @@ impl ShareTransactionPool {
             if state.contains(&txid) {
                 return Ok(SubmitOutcome::AlreadyInPool(txid));
             }
-            if let TransactionSource::Peer(_) = source
-                && !state.peer_tokens.try_take(now_millis())
-            {
-                return Err(PoolRejection::RateLimited);
-            }
             if let Some((outpoint, conflicting)) = state.conflict(&transaction) {
                 return Err(PoolRejection::Conflict {
                     outpoint,
                     txid: conflicting,
                 });
+            }
+            let tokens = match source {
+                TransactionSource::Local => None,
+                TransactionSource::Visitor => Some(&mut state.visitor_tokens),
+                TransactionSource::Peer(_) => Some(&mut state.peer_tokens),
+            };
+            if tokens.is_some_and(|tokens| !tokens.try_take(now_millis())) {
+                return Err(PoolRejection::RateLimited);
             }
         }
         let size = check_transaction_shape(&transaction)?;
@@ -558,7 +576,7 @@ impl ShareTransactionPool {
         let relay = RelayTransaction {
             transaction,
             source: match source {
-                TransactionSource::Local => None,
+                TransactionSource::Local | TransactionSource::Visitor => None,
                 TransactionSource::Peer(peer) => Some(peer),
             },
         };
@@ -1399,6 +1417,88 @@ mod tests {
         assert!(!bucket.try_take(0));
         assert!(bucket.try_take(1_000 / PEER_TRANSACTIONS_PER_SECOND));
         assert!(!bucket.try_take(1_000 / PEER_TRANSACTIONS_PER_SECOND));
+    }
+
+    #[test]
+    fn the_visitors_rate_limit_refuses_past_the_burst_and_refills_with_time() {
+        let mut bucket = PoolState::new(PoolLimits::default(), 0).visitor_tokens;
+        let admitted_in_burst = (0..VISITOR_TRANSACTION_BURST + 5)
+            .filter(|_| bucket.try_take(0))
+            .count() as u64;
+
+        assert_eq!(admitted_in_burst, VISITOR_TRANSACTION_BURST);
+        assert!(!bucket.try_take(1_000 / VISITOR_TRANSACTIONS_PER_SECOND - 1));
+        assert!(bucket.try_take(1_000 / VISITOR_TRANSACTIONS_PER_SECOND));
+        assert!(!bucket.try_take(1_000 / VISITOR_TRANSACTIONS_PER_SECOND));
+    }
+
+    /// Anyone can send from the page of a public node. Whoever sends too much
+    /// there keeps neither the peers nor the node's own API waiting.
+    #[tokio::test]
+    async fn visitors_use_up_nobody_elses_rate_limit() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let (pool, _relay_rx) = ShareTransactionPool::new(chain_store_handle);
+        let is_rate_limited = |value: u64, source: TransactionSource| {
+            let transaction = test_funding_transaction(outpoint(1), value);
+            matches!(
+                pool.submit(transaction, source),
+                Err(PoolRejection::RateLimited)
+            )
+        };
+
+        let admitted = (0..10 * VISITOR_TRANSACTION_BURST)
+            .take_while(|value| !is_rate_limited(*value, TransactionSource::Visitor))
+            .count() as u64;
+
+        assert!((VISITOR_TRANSACTION_BURST..10 * VISITOR_TRANSACTION_BURST).contains(&admitted));
+        assert!(!is_rate_limited(
+            1_000,
+            TransactionSource::Peer(PeerId::random())
+        ));
+        assert!(!is_rate_limited(1_001, TransactionSource::Local));
+    }
+
+    /// One share, given to a new address each time, would otherwise be enough
+    /// to keep everybody else from using the page of a public node.
+    #[tokio::test]
+    async fn a_second_spend_uses_up_no_rate_limit() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_chain_owned_from(
+            &chain_store_handle,
+            ShareOwner::CashP2pkh(seller().pubkey_hash()),
+            100,
+        )
+        .await;
+        let (pool, _relay_rx) = ShareTransactionPool::new(chain_store_handle);
+        let lock = |amount| pool.submit(lock_of(&blocks[1], amount), TransactionSource::Visitor);
+        lock(40_000_000).unwrap();
+
+        let is_a_conflict =
+            |more: u64| matches!(lock(40_000_000 + more), Err(PoolRejection::Conflict { .. }));
+
+        assert!((1..=10 * VISITOR_TRANSACTION_BURST).all(is_a_conflict));
+    }
+
+    /// A visitor is no peer that has the transaction already, so every peer
+    /// gets it.
+    #[tokio::test]
+    async fn a_visitors_transaction_goes_to_every_peer() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_chain_owned_from(
+            &chain_store_handle,
+            ShareOwner::CashP2pkh(seller().pubkey_hash()),
+            100,
+        )
+        .await;
+        let (pool, mut relay_rx) = ShareTransactionPool::new(chain_store_handle);
+        let lock = lock_of(&blocks[1], 40_000_000);
+
+        pool.submit(lock.clone(), TransactionSource::Visitor)
+            .unwrap();
+
+        let relay = relay_rx.try_recv().unwrap();
+        assert_eq!(relay.transaction, lock);
+        assert_eq!(relay.source, None);
     }
 
     #[test]

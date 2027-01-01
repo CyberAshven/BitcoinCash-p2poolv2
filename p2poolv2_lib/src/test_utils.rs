@@ -1965,16 +1965,31 @@ pub async fn build_confirmed_test_chain(
 
 /// Set up `genesis_for_tests` and confirm `length` shares above it, the first
 /// owned by `first_share_owner` and the rest by the builder's default owner.
-///
-/// The first share's coinbase output, one share unit, becomes spendable once
-/// the chain is `BCH_COINBASE_MATURITY` shares above it. Each share carries
-/// its coinbase alone and a distinct time. Returns the blocks indexed by
-/// height, genesis at 0.
+/// See `build_confirmed_chain_owned_by`.
 #[cfg(any(test, feature = "test-utils"))]
 pub async fn build_confirmed_chain_owned_from(
     chain_store_handle: &ChainStoreHandle,
     first_share_owner: ShareOwner,
     length: usize,
+) -> Vec<ShareBlock> {
+    build_confirmed_chain_owned_by(chain_store_handle, length, |height| {
+        (height == 1).then_some(first_share_owner)
+    })
+    .await
+}
+
+/// Set up `genesis_for_tests` and confirm `length` shares above it, each owned
+/// by the `owner_of` its height, or by the builder's default owner.
+///
+/// A share's coinbase output, one share unit, becomes spendable once the chain
+/// is `BCH_COINBASE_MATURITY` shares above it. Each share carries its coinbase
+/// alone and a distinct time. Returns the blocks indexed by height, genesis at
+/// 0.
+#[cfg(any(test, feature = "test-utils"))]
+pub async fn build_confirmed_chain_owned_by(
+    chain_store_handle: &ChainStoreHandle,
+    length: usize,
+    owner_of: impl Fn(usize) -> Option<ShareOwner>,
 ) -> Vec<ShareBlock> {
     let genesis = genesis_for_tests();
     chain_store_handle
@@ -1987,9 +2002,9 @@ pub async fn build_confirmed_chain_owned_from(
         let builder = TestShareBlockBuilder::new()
             .prev_share_blockhash(blocks[height - 1].block_hash().to_string())
             .time(1_700_000_000 + height as u32);
-        let builder = match height {
-            1 => builder.share_owner(first_share_owner),
-            _ => builder,
+        let builder = match owner_of(height) {
+            Some(owner) => builder.share_owner(owner),
+            None => builder,
         };
         let block = builder.build();
         confirm_test_block(chain_store_handle, &block).await;

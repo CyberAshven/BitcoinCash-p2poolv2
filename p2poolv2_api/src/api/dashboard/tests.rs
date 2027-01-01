@@ -2683,6 +2683,7 @@ async fn the_genesis_share_page_links_to_no_parent() {
 }
 
 mod browser;
+mod give_shares;
 mod login;
 pub(super) mod out_of_band;
 mod visitors;

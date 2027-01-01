@@ -44,7 +44,7 @@ new owner was planned there and not built when the pages were ported.
 | | Own wallet [signs a line](signed-lines.md) | Upstream's command-line wallet | A token beside each share |
 |---|---|---|---|
 | The key | stays in the wallet when shares move. The BCH half of a sale still takes one | is given to the program for each session | stays in the wallet |
-| What it takes | a command that writes the line and sees no key, and a node with its login | the program and a node | a wallet that knows tokens |
+| What it takes | a node's page, or a command that writes the line. Neither sees a key | the program and a node | a wallet that knows tokens |
 | Trust beyond the node that mines | none | in the computer that is given the key | in an issuer, or in a proof that Bitcoin Cash cannot check |
 | Two claims to one share | ruled out by the share chain | ruled out by the share chain | possible |
 | After 121,063 shares | the share chain refuses the output | the share chain refuses the output | the token is still there |
@@ -193,9 +193,10 @@ another chain, which nothing does today.
 ## Still open
 
 - OPTN and Paytaca with a real wallet.
-- A page on which the connected wallet moves shares, for the visitors of a
-  public node too. Today a command writes the line, and only a node's own login
-  hands in the transaction.
+- Connecting a wallet to the page "Give shares away". Today the line is copied
+  into the wallet and the signature back.
+- A page for the other three lines, which a sale needs. Today a command writes
+  them, and only a node's own login hands in the transaction.
 - The BCH half of a sale out of the wallet, without a key for the program.
 - Paying a sold share to a contract.
 - A place where sellers and buyers meet. None is designed.

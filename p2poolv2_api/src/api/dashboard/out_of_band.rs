@@ -180,6 +180,7 @@ pub(crate) fn form_route() -> Router<Arc<DashboardState>> {
         .layer(CsrfLayer::new().with_rejection_response(refuse_other_site))
 }
 
+/// What a form gets that another website sent.
 pub(crate) fn refuse_other_site(_error: ProtectionError) -> Response {
     (
         StatusCode::FORBIDDEN,

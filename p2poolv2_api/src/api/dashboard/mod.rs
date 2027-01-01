@@ -19,6 +19,7 @@
 pub(crate) mod assets;
 pub(crate) mod chart;
 mod donut;
+pub(crate) mod give_shares;
 pub(crate) mod history;
 pub(crate) mod miner_settings;
 pub(crate) mod out_of_band;
@@ -150,6 +151,7 @@ pub(crate) fn router(
         .merge(help_route())
         .merge(out_of_band::visit::page_route())
         .merge(out_of_band::login::connect_route())
+        .merge(give_shares::page_route())
         .layer(map_response(add_page_headers))
         .with_state(Arc::new(DashboardState {
             app,

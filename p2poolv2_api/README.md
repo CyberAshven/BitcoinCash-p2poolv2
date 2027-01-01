@@ -128,6 +128,27 @@ with out-of-band transactions, and a form that sends one (`docs/out-of-band/`).
 
 The overview opens with the node's status ([GET /node_status](#get-node_status)).
 
+`/dashboard/give` is "Give shares away", on a Bitcoin Cash node: it moves shares
+to another address with a line of text signed in the owner's wallet
+(`docs/sharechain/signed-lines.md`). Whoever reads the dashboard may use it,
+because that signature is all that moves a share.
+
+- **The list:** `?from=<address>` shows the shares of an address that can move,
+  the newest first and 100 on a page. `newest=<height>` starts lower, and `all=1`
+  ticks every box. A link can tick no single share and never says who gets them,
+  because whoever made it could have chosen both.
+- **The form** posts `from`, `to` and one `share=<txid>:<vout>` for each share,
+  and gets the line to sign. With the wallet's `signature` (base64) too, the
+  transaction goes to this node's pool, and the answer leads to `?sent=<txid>`,
+  which says what became of it. A 400 says what to change. The node takes 16 KiB
+  at most, and nothing that another website sends (403).
+- **Before share version 4** the page shows the shares and writes no line.
+- **Its own limit:** visitors together send one transaction a second on average
+  and 20 at once. That holds back neither peers nor `POST /share_transaction`.
+  What the pool refuses because the share is in another waiting transaction does
+  not count. Somebody who moves more than ten shares of their own to and fro all
+  the time can still use the limit up; others then send from another node's page.
+
 The Help page (`/dashboard/help`) builds the settings for a miner
 (`docs/connecting-a-miner.md`). Its form is a `POST` to the same address, so
 no address a miner types ends up in a URL or a proxy's log. The node keeps

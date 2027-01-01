@@ -37,6 +37,7 @@ use super::assets;
 use super::chart::ChartBlock;
 use super::history::Sample;
 use super::miner_settings::Choices;
+use super::pages::give_shares::tests::give_share_pages;
 use super::pages::out_of_band::tests::{extra_fees, transaction_pages};
 use super::pages::payments::PaidView;
 use super::pages::{
@@ -964,6 +965,7 @@ fn every_page() -> String {
         })
         .into_string(),
         transaction_pages().concat(),
+        give_share_pages().concat(),
         pages::help(&site(), "pool.example.org", None).into_string(),
         pages::help(&site_with_share_owner(), "pool.example.org", None).into_string(),
         pages::help_with_settings(
