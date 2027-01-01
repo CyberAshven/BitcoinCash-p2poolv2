@@ -17,8 +17,8 @@
 //! answer from its relay inbox when the user opens it.
 
 use super::connector::{
-    Connector, Job, JobStatus, Sessions as StatusSessions, WalletRelay, chain_id, random_bytes,
-    send, status_page_for, token, unix_now, wanted_network_class,
+    Connector, ICON_URL, Job, JobStatus, Sessions as StatusSessions, WalletRelay, chain_id,
+    random_bytes, send, status_page_for, token, unix_now, wanted_network_class,
 };
 use super::login::{self, HELP};
 use super::wizard::{self, Errand, Stop};
@@ -85,8 +85,6 @@ const USER_DISCONNECTED: i64 = 6000;
 const PASSING_ERRORS: [i64; 2] = [3001, -32603];
 /// How long the relay may take to answer a command.
 const ANSWER_WAIT: Duration = Duration::from_secs(15);
-/// The picture a wallet shows beside this node's name.
-const ICON_URL: &str = "https://raw.githubusercontent.com/CyberAshven/BitcoinCash-p2poolv2/main/packaging/umbrel/bch-p2pool/icon.png";
 /// What a page shows while an earlier ticket uses the same wallet.
 const EARLIER_REQUEST: &str =
     "The wallet still has an earlier request of yours. Answer that one first, then this one comes.";
@@ -2233,14 +2231,6 @@ mod tests {
             assert!(reason.contains("no subscription"), "{reason}");
             assert_eq!(sessions.saved().await.is_some(), survives, "{code}");
         }
-    }
-
-    /// Wallets load it from the `main` branch of this repository.
-    #[test]
-    fn the_picture_for_wallets_is_in_the_repository() {
-        let (_, picture) = ICON_URL.split_once("/main/").unwrap();
-        let repository = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
-        assert!(std::path::Path::new(repository).join(picture).is_file());
     }
 
     /// The topic and the key of the pairing that `uri` asks a wallet for.

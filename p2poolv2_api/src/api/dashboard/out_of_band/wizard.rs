@@ -15,8 +15,8 @@
 
 pub(crate) use super::connector::JobStatus;
 use super::connector::{
-    Job, Sessions as StatusSessions, WalletRelay, random_bytes, send, status_page_for, token,
-    unix_now,
+    ICON_URL, Job, Sessions as StatusSessions, WalletRelay, random_bytes, send, status_page_for,
+    token, unix_now,
 };
 #[cfg(test)]
 use super::connector::{job_page, relay_at};
@@ -680,6 +680,7 @@ fn dapp_ready() -> serde_json::Value {
         "selected_protocol": PROTOCOL,
         "wallet_discovered": true,
         "dapp_name": "P2Poolv2",
+        "dapp_icon": ICON_URL,
         "time": unix_now(),
     })
 }
@@ -1910,6 +1911,7 @@ mod tests {
                 "public_key": wallet_keys.public_key().to_hex(),
             });
             let ready = wait_for(&mut ws, &wallet_keys, "dapp_ready").await;
+            assert_eq!(ready["dapp_icon"], ICON_URL);
             assert_eq!(ready["selected_protocol"], PROTOCOL);
             send_gift(&mut ws, &wallet_keys, dapp_public, &full_ready)
                 .await

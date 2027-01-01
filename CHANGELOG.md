@@ -1320,7 +1320,7 @@ genesis re-pin.
   the relay only has too much to do.
 - A wallet's relay that stops reading is given up after 15 seconds, and a
   WalletConnect relay that sends without end no longer fills the node's memory.
-- WalletConnect wallets show the picture of P2Poolv2 beside its name.
+- Wallets show the picture of P2Poolv2 beside its name.
 - A node that syncs no longer drops honest peers over an uncle at the height of
   a trusted share. The node refuses that uncle, and every honest peer serves it.
   When a page of headers ended with it, or held it and brought nothing new, the

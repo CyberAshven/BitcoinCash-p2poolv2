@@ -74,6 +74,9 @@ const RELAY_WAIT: Duration = Duration::from_secs(30);
 /// How long a relay may take to take a message.
 const SEND_WAIT: Duration = Duration::from_secs(15);
 
+/// The picture a wallet shows beside this node's name.
+pub(super) const ICON_URL: &str = "https://raw.githubusercontent.com/CyberAshven/BitcoinCash-p2poolv2/main/packaging/umbrel/bch-p2pool/icon.png";
+
 /// A relay where a wallet and this node meet, and the Tor proxy this node
 /// reaches it through, if any.
 #[derive(Debug, Clone)]
@@ -672,6 +675,14 @@ mod tests {
         }
         silent.abort();
         assert_eq!(sent.err().as_deref(), Some("it did not read for 15 s"));
+    }
+
+    /// Wallets load it from the `main` branch of this repository.
+    #[test]
+    fn the_picture_for_wallets_is_in_the_repository() {
+        let (_, picture) = ICON_URL.split_once("/main/").unwrap();
+        let repository = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+        assert!(std::path::Path::new(repository).join(picture).is_file());
     }
 
     #[test]

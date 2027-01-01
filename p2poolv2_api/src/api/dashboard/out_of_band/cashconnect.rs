@@ -23,8 +23,8 @@
 //! answer from its relay inbox when the user opens it.
 
 use super::connector::{
-    Connector, Job, JobStatus, Sessions as StatusSessions, WalletRelay, chain_id, random_bytes,
-    send, status_page_for, token, unix_now,
+    Connector, ICON_URL, Job, JobStatus, Sessions as StatusSessions, WalletRelay, chain_id,
+    random_bytes, send, status_page_for, token, unix_now,
 };
 use super::wizard::{self, Stop};
 use super::{FORM, PAGE};
@@ -785,6 +785,7 @@ async fn establish_session(
                         "dapp": {
                             "name": DAPP_NAME,
                             "url": DAPP_URL,
+                            "icon": ICON_URL,
                             "description": "P2Pool v2 out-of-band transaction tickets",
                         },
                         "chain": chain,
@@ -1376,6 +1377,7 @@ mod tests {
             let proposal = &response["payload"];
             assert_eq!(proposal["chain"], "bch:bchtest");
             assert_eq!(proposal["dapp"]["name"], "P2Poolv2");
+            assert_eq!(proposal["dapp"]["icon"], ICON_URL);
             let action = &proposal["template"]["actions"]["signTicket"];
             assert_eq!(
                 proposal["template"]["scripts"]["ticketText"]["script"],
@@ -2068,7 +2070,7 @@ mod tests {
     }
 
     /// A wallet that does not answer may have lost the session. When the relay
-    /// hangs up, it is as good as before.
+    /// goes away, it is as good as before.
     #[tokio::test]
     async fn a_silent_wallets_session_is_dropped() {
         let ticket = ticket();
@@ -2077,7 +2079,8 @@ mod tests {
             txid: ticket.txid,
             submitted: Mutex::new(None),
         };
-        for is_silent in [true, false] {
+        for end in ["silence", "a hang-up", "a close"] {
+            let is_silent = end == "silence";
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let relay = tokio::spawn(async move {
@@ -2094,6 +2097,9 @@ mod tests {
                     tokio::time::advance(SIGNING_WAIT).await;
                     tokio::time::resume();
                     let _deletion = ws.next().await;
+                }
+                if end == "a close" {
+                    ws.close(None).await.unwrap();
                 }
             });
             let saved = SavedSession::new(Keys::generate().public_key().to_hex(), vec![]);
