@@ -1287,6 +1287,9 @@ genesis re-pin.
 
 ### Fixed
 
+- Stratum V2: a client has 30 seconds to take a message that the node sends.
+  After that its connection ends, and the shares and solutions that came with
+  the message being answered are still taken.
 - Stratum V2: the payout outputs of a job token are built outside the job
   registry's lock, and the answer to one message is written before the
   connection's next message is handled. When 4,096 job tokens are given out,

@@ -95,9 +95,10 @@ the same order. Where several connections hold the same number, the oldest of
 all their tokens goes, by that order too.
 
 **Answers.** The node answers the messages of a connection in turn and
-writes each answer before it handles the next message. When an answer cannot
-be written, the connection ends, and the shares and solutions that came with
-the message are still taken.
+writes each answer before it handles the next message. A client has 30
+seconds to take a message that the node sends. When an answer cannot be
+written or is not taken in that time, the connection ends, and the shares and
+solutions that came with the message are still taken.
 
 ## The declared coinbase
 

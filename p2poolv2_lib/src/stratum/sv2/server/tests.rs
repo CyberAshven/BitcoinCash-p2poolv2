@@ -1608,6 +1608,74 @@ async fn a_solution_behind_an_answer_that_cannot_be_written_is_submitted() {
     bitcoin_node.verify().await;
 }
 
+/// A client that stays connected and does not read holds its later messages
+/// up for one `WRITE_TIMEOUT`. After it they are handled without an answer:
+/// the second request gets no token, and the last message is refused.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_does_not_read_holds_its_messages_up_for_one_write() {
+    let cache = PoolTransactionCache::new();
+    cache.set_prepared(test_bch_prepared());
+    let registry = Arc::new(Mutex::new(JobRegistry::new(
+        cache,
+        Some(MergeMiningCommitment::empty()),
+    )));
+    let mut connection = Sv2Connection::new(Arc::clone(&registry));
+    let mut setup =
+        binary_sv2::to_bytes(test_sv2_setup(Protocol::JobDeclarationProtocol, 0)).unwrap();
+    connection
+        .handle_message(
+            common_messages_sv2::MESSAGE_TYPE_SETUP_CONNECTION,
+            &mut setup,
+        )
+        .unwrap();
+    assert!(connection.grant_large_templates());
+    connection.negotiated();
+    let messages = vec![
+        received(
+            AllocateMiningJobToken {
+                user_identifier: "miner".try_into().unwrap(),
+                request_id: 1,
+            },
+            MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN,
+        ),
+        received(
+            AllocateMiningJobToken {
+                user_identifier: "miner".try_into().unwrap(),
+                request_id: 2,
+            },
+            MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN,
+        ),
+        Sv2Message {
+            channel_message: false,
+            extension_type: 0x7FFF,
+            message_type: 0,
+            payload: Vec::new(),
+        },
+    ];
+    let (mut writer, _unread) = tokio::io::duplex(1);
+    let (_shutdown_sender, mut shutdown) = watch::channel(());
+    let began = Instant::now();
+
+    let answered = answer_in_turn(
+        &mut connection,
+        None,
+        None,
+        None,
+        messages,
+        None,
+        &mut writer,
+        &mut shutdown,
+    )
+    .await;
+
+    assert_eq!(
+        answered,
+        Err("unsupported Stratum V2 extension 0x7fff".to_string())
+    );
+    assert_eq!(began.elapsed(), WRITE_TIMEOUT);
+    assert_eq!(registry.lock().unwrap().token_count(), 1);
+}
+
 /// An error in a message closes the connection, and the answer to the
 /// message before it has been sent.
 #[tokio::test]
@@ -2934,6 +3002,41 @@ async fn a_stop_does_not_wait_for_a_client_that_does_not_read() {
         write_frame(&mut writer, &[2; 4], &mut shutdown),
     );
     assert!(!goes_on.await.unwrap());
+}
+
+/// A client that reads one millisecond before `WRITE_TIMEOUT` gets the whole
+/// message, and its connection goes on.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_reads_just_within_the_write_timeout_goes_on() {
+    let (mut writer, mut client) = tokio::io::duplex(4);
+    let (_shutdown_sender, mut shutdown) = watch::channel(());
+    let reading = tokio::spawn(async move {
+        tokio::time::sleep(WRITE_TIMEOUT - Duration::from_millis(1)).await;
+        let mut taken = [0; 8];
+        client.read_exact(&mut taken).await.unwrap();
+        taken
+    });
+
+    assert!(write_frame(&mut writer, &[1; 8], &mut shutdown).await);
+    assert_eq!(reading.await.unwrap(), [1; 8]);
+}
+
+/// A client that reads one millisecond after `WRITE_TIMEOUT` is too late.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_reads_after_the_write_timeout_is_given_up() {
+    let (mut writer, mut client) = tokio::io::duplex(4);
+    let (_shutdown_sender, mut shutdown) = watch::channel(());
+    let reading = tokio::spawn(async move {
+        tokio::time::sleep(WRITE_TIMEOUT + Duration::from_millis(1)).await;
+        let mut taken = [0; 8];
+        client.read_exact(&mut taken).await
+    });
+    let began = Instant::now();
+
+    assert!(!write_frame(&mut writer, &[1; 8], &mut shutdown).await);
+    assert_eq!(began.elapsed(), WRITE_TIMEOUT);
+    drop(writer);
+    assert!(reading.await.unwrap().is_err(), "half of the message came");
 }
 
 /// A connection has five seconds to end.

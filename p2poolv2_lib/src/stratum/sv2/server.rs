@@ -66,6 +66,15 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// shared connection cap until it closed, and enough of them refused every
 /// new miner.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// Time a client has to take one message. Nothing else of its connection
+/// happens meanwhile, so the messages that came behind the answered one wait
+/// as well, and [`IDLE_TIMEOUT`] is not looked at. The longest message is a
+/// job whose coinbase fills its 1,000,000 bytes, which a link of 34 kB/s
+/// carries in this time. Jobs come more often than that, so a slower client
+/// could not keep up with them.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// How long a stop waits for the connections to end. Each finishes the share
 /// it has, which takes longest for a found block on its way to the Bitcoin
 /// node.
@@ -319,10 +328,11 @@ async fn handle_connection<ShutdownSignal>(
 /// The answer to one message is written before the next message is handled.
 /// An error closes the connection; what was answered before it has been sent.
 ///
-/// When an answer cannot be written, because the client is gone or the node
-/// stops, the connection ends, but the messages behind it are still handled
-/// without an answer: a share or a solution among them may be a block. Only a
-/// request for a job token is left out, as nobody would receive the token.
+/// When an answer cannot be written, because the client is gone or does not
+/// take it, or the node stops, the connection ends, but the messages behind it
+/// are still handled without an answer: a share or a solution among them may
+/// be a block. Only a request for a job token is left out, as nobody would
+/// receive the token.
 #[allow(clippy::too_many_arguments)]
 async fn answer_in_turn<ShutdownSignal>(
     connection: &mut Sv2Connection,
@@ -385,7 +395,8 @@ async fn write_frames<ShutdownSignal>(
 /// Write one frame to the client and return whether the connection goes on.
 ///
 /// A client that reads gets its answer although the listener stops. One that
-/// does not read would hold up the stop, so its connection ends.
+/// does not read would hold up the stop, so its connection ends. Without a
+/// stop it ends after [`WRITE_TIMEOUT`].
 async fn write_frame<ShutdownSignal>(
     writer: &mut (impl AsyncWrite + Unpin),
     wire: &[u8],
@@ -393,7 +404,13 @@ async fn write_frame<ShutdownSignal>(
 ) -> bool {
     tokio::select! {
         biased;
-        written = writer.write_all(wire) => written.is_ok(),
+        written = timeout(WRITE_TIMEOUT, writer.write_all(wire)) => match written {
+            Ok(written) => written.is_ok(),
+            Err(_) => {
+                debug!("A Stratum V2 client did not take a message within {WRITE_TIMEOUT:?}");
+                false
+            }
+        },
         _ = shutdown.changed() => false,
     }
 }

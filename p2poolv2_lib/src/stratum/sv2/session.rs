@@ -510,8 +510,8 @@ impl JobRegistry {
     /// A connection at [`MAX_SESSION_JOB_TOKENS`] gives up one of its own. A
     /// registry at [`MAX_JOB_TOKENS`] drops one of the connection that holds
     /// the most, in any state. Where several hold the same number, the oldest
-    /// token among all of theirs goes, so a connection that has just come
-    /// keeps its new token.
+    /// open token among all of theirs goes, or the oldest of any state when
+    /// none is open.
     fn drop_token_for(&mut self, owner: u64) -> Option<(Vec<u8>, JobToken)> {
         if self.session_tokens(owner) >= MAX_SESSION_JOB_TOKENS {
             return self.drop_oldest_token(|giver| giver == owner);
