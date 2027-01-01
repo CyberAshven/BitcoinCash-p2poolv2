@@ -1339,6 +1339,12 @@ genesis re-pin.
   ends before the ones it hands its work to, and a check of a share that
   finishes later is dropped without an error. A failure during the stop is
   logged, which it was not.
+- A share that a miner finds while the node stops is no longer lost without a
+  word. The node first ended the worker that stores shares and told the miners
+  last, so for a moment it took shares that it had no use for. Now the miners'
+  connections end first, each after the share it has handed in, and the node
+  stores the shares that still wait before it stops. They count after the next
+  start. A share that the node cannot store any more is logged as an error.
 - A node restarted in the middle of its first share-chain sync now finishes it.
   With more than 512 shares stored but not yet validated, it confirmed 512 of
   them after every start and then hardly any, and its log filled with

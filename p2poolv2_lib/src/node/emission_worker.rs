@@ -18,6 +18,7 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::handle_stratum_share::handle_stratum_share;
 use crate::store::dag_store::MAX_UNCLES_DEPTH;
 use crate::stratum::emission::{Emission, EmissionReceiver};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
 /// Worker that processes emissions from the stratum server.
@@ -32,6 +33,7 @@ pub struct EmissionWorker {
     validation_tx: ValidationSender,
     /// Counts found shares dropped as beyond uncle depth.
     metrics: MetricsHandle,
+    finish: CancellationToken,
 }
 
 impl EmissionWorker {
@@ -47,19 +49,35 @@ impl EmissionWorker {
             chain_store_handle,
             validation_tx,
             metrics,
+            finish: CancellationToken::new(),
         }
+    }
+
+    /// Once this is cancelled, the worker takes no more shares, stores those
+    /// that are in its channel and ends.
+    pub fn finish(&self) -> CancellationToken {
+        self.finish.clone()
     }
 
     /// Runs the emission worker until the emissions channel is closed.
     pub async fn run(mut self) {
         info!("Emission worker started");
-        while let Some(emission) = self.emissions_rx.recv().await {
+        while let Some(emission) = self.next_emission().await {
             debug!("Processing emission");
             if self.should_store_found_share(&emission).await {
                 self.store_and_validate(emission).await;
             }
         }
         info!("Emission worker stopped - channel closed");
+    }
+
+    /// The next found share, or `None` once the channel is closed and empty.
+    async fn next_emission(&mut self) -> Option<Emission> {
+        tokio::select! {
+            emission = self.emissions_rx.recv() => return emission,
+            () = self.finish.cancelled() => self.emissions_rx.close(),
+        }
+        self.emissions_rx.recv().await
     }
 
     /// Whether a found share is stored on the share chain.
@@ -458,5 +476,73 @@ mod tests {
             result.is_ok(),
             "Worker should stop promptly when channel closes"
         );
+    }
+
+    /// A stop closes the channel although the senders are still there. The
+    /// shares that were sent before it are stored.
+    #[tokio::test]
+    async fn the_shares_in_the_channel_are_stored_before_the_worker_ends() {
+        let (emissions_tx, emissions_rx) = mpsc::channel::<Emission>(10);
+        let (validation_tx, mut validation_rx) = create_validation_channel();
+        let mut mock_chain_store = ChainStoreHandle::default();
+        mock_chain_store
+            .expect_is_beyond_uncle_depth_of_mining_base()
+            .returning(|_| Ok(false));
+        mock_chain_store
+            .expect_add_share_block_and_organise_header()
+            .times(3)
+            .returning(|_| Ok(None));
+        let worker = EmissionWorker::new(
+            emissions_rx,
+            mock_chain_store,
+            validation_tx,
+            spawn_test_metrics_handle(),
+        );
+        for _ in 0..3 {
+            emissions_tx
+                .send(create_test_emission_with_commitment())
+                .await
+                .unwrap();
+        }
+
+        worker.finish().cancel();
+        tokio::time::timeout(Duration::from_secs(2), worker.run())
+            .await
+            .unwrap();
+
+        let mut validated = 0;
+        while validation_rx.recv().await.is_some() {
+            validated += 1;
+        }
+        assert_eq!(validated, 3);
+        assert!(
+            emissions_tx
+                .send(create_test_emission_with_commitment())
+                .await
+                .is_err()
+        );
+    }
+
+    /// A worker that waits for a share ends at once.
+    #[tokio::test]
+    async fn a_waiting_worker_ends_when_it_is_to_finish() {
+        let (_emissions_tx, emissions_rx) = mpsc::channel::<Emission>(10);
+        let worker = EmissionWorker::new(
+            emissions_rx,
+            ChainStoreHandle::default(),
+            create_validation_channel().0,
+            spawn_test_metrics_handle(),
+        );
+        let finish = worker.finish();
+        let worker_handle = tokio::spawn(worker.run());
+        tokio::task::yield_now().await;
+        assert!(!worker_handle.is_finished());
+
+        finish.cancel();
+
+        tokio::time::timeout(Duration::from_secs(2), worker_handle)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }
