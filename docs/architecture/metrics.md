@@ -306,10 +306,12 @@ a node that was off or syncing when the block was found tells the same as the
 others, and nothing the live counter missed can enter it. An orphaned block
 counts as a block before, on the nodes that saw it accepted; the first find
 counts from the genesis share. A block whose share is not in the share chain
-(one below the pool's difficulty, which only its finder's node knows), and the
-block after it, have the work of the effort reset at their submission
-(`AcceptedBlockEffort`, store schema 14b), and without that no line, never a
-zero, and `effort: null`.
+(one below the pool's difficulty, which only its finder's node knows) has the
+work of the effort reset at its submission (`AcceptedBlockEffort`, store schema
+14b). The block after it counts from the height the share chain had at that
+reset. Where that height is unknown or not below its own share, it has the work
+of its own reset too. A block without that work has no line, never a zero, and
+`effort: null`.
 
 **Effort on `/found_blocks` and the node's pages.** Both re-derive the effort
 denominator at read time (`ChainStoreHandle::effort_inputs`) rather than

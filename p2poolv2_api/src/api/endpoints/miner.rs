@@ -2418,8 +2418,8 @@ mod tests {
         assert!(!is_drawn(0, &[0x66], 1_747_199), "nothing to be paid");
     }
 
-    /// Two shares of one second tell no hashrate, and no estimate goes without
-    /// one. Whether a draw decides is known all the same.
+    /// One mined share tells no hashrate, and no estimate goes without one.
+    /// Whether a draw decides is known all the same.
     #[tokio::test]
     async fn the_draw_is_named_without_a_pool_hashrate() {
         let genesis = bitcoin_cash_genesis();

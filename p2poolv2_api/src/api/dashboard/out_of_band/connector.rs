@@ -578,26 +578,25 @@ mod tests {
     /// whatever its port.
     #[test]
     fn a_browser_is_known_by_the_cookie_of_its_session() {
+        let session = token();
         let knows = |lines: &[&[u8]]| {
             let mut headers = HeaderMap::new();
             for line in lines {
                 headers.append(header::COOKIE, HeaderValue::from_bytes(line).unwrap());
             }
-            is_its_browser(&headers, "deadbeef")
+            is_its_browser(&headers, &session)
         };
-        let own = cookie("deadbeef");
+        let own = cookie(&session);
         let among_others = [b"name=\xe9; ", own.as_bytes(), b"; theme=dark"].concat();
         assert!(knows(&[own.as_bytes()]));
         assert!(knows(&[&among_others]));
         assert!(knows(&[b"theme=dark", own.as_bytes()]));
 
         assert!(!knows(&[]));
-        assert!(!knows(&[cookie("feedbeef").as_bytes()]));
+        assert!(!knows(&[cookie(&token()).as_bytes()]));
         assert!(!knows(&[&own.as_bytes()[..own.len() - 1]]));
-        assert!(
-            !knows(&[b"wallet-connection=deadbeef"]),
-            "the link shows it"
-        );
+        let from_the_link = format!("{COOKIE}={session}");
+        assert!(!knows(&[from_the_link.as_bytes()]));
     }
 
     fn job(status: JobStatus) -> Arc<Mutex<Job>> {
