@@ -345,10 +345,12 @@ to, and changes three rules:
    switch heights ([Token shares](#token-shares-pass-the-asert-header-check)).
 
 Version 3 adds one rule to those: a share may limit the length of its own
-coinbase ([The coinbase limit](#the-coinbase-limit-bitcoin-cash)). A chain
-moves up one version at a time. A desire for version 3 counts as one for
-version 2 too, so a chain at version 1 whose miners desire 3 passes through
-version 2 on the way.
+coinbase ([The coinbase limit](#the-coinbase-limit-bitcoin-cash)). Version 4
+adds another: a share may carry transactions that their owner signed as a line
+of text ([Moving shares by signing a line of text](signed-lines.md)). A chain
+moves up one version at a time. A desire for version 4 counts as one for
+versions 2 and 3 too, so a chain at version 1 whose miners desire 4 passes
+through both on the way.
 
 Every share, uncle and weak share is held to the rules of the version in its
 own header, whenever it is checked. Bitcoin Cash nodes see none of this: a

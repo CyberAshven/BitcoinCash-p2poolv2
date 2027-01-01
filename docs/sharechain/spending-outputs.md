@@ -58,7 +58,7 @@ output (root 5,000) --/                \-> output B (root 1,000)
 ```
 
 The one exception on Bitcoin Cash is a transaction signed as a line of text,
-which no share can carry yet
+which a share may carry from version 4 on
 ([Moving shares by signing a line of text](signed-lines.md)). It moves shares
 one by one: output `i` keeps the root height of input `i`, and holds no more
 units.

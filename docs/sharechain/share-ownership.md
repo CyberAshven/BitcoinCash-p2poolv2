@@ -15,8 +15,8 @@ January 2027, upstream at commit `b71e2b48`.
   transaction, and no wallet does that, so today the key has to leave the
   wallet. From share version 4 on, the wallet can sign one line of text instead
   ([Moving shares by signing a line of text](signed-lines.md)). That is a new
-  share-chain rule. It is built and not in force: no node asks for that version
-  yet.
+  share-chain rule, which the [vote](validation.md#share-versions-follow-a-vote)
+  switches on.
 - **A share is not made into a token.** Beside a share that its key still owns,
   a token can prove neither that the share is real nor that it is the only
   claim to it, and it is still there when the share has expired. It can be the

@@ -17,7 +17,7 @@ It does not cover how the target values are computed (section
 the header batch that leaves out a field ([02](02-wire-messages.md),
 [08](08-sync-and-relay.md)).
 
-Source of truth: commit `4ed23c0c` (branch `alpha`). All paths are relative
+Source of truth: commit `b526d31d` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Encoding primitives
@@ -75,8 +75,8 @@ class other than 0, 1 or 2, and a script that is neither P2SH32
 (`PayoutAddress::from_script`, `p2poolv2_wallet/src/payout_address.rs:136`).
 On Bitcoin Cash every named payout, donation and fee address MUST further be
 P2PKH, P2SH20 or P2SH32 (`validate_payout_scripts`,
-`lib/shares/validation/mod.rs:1762`; `is_bch_payout_script`,
-`lib/shares/bch_script.rs:472`).
+`lib/shares/validation/mod.rs:1832`; `is_bch_payout_script`,
+`lib/shares/bch_script.rs:484`).
 
 The class is re-derived on decode, so only one class per script is
 canonical. A writer MUST use:
@@ -109,7 +109,7 @@ The share owner is the key that owns the share's share-coinbase output
 `0x20` lies outside witness versions 0 to 16, which a Bitcoin share owner
 (taproot witness program: version, length, program) starts with. A Bitcoin
 Cash share MUST carry a `CashP2pkh` owner (`validate_miner_address`,
-`lib/shares/validation/mod.rs:1712`). The text form is CashAddr under the
+`lib/shares/validation/mod.rs:1782`). The text form is CashAddr under the
 prefixes `p2pool`, `tp2pool`, `sp2pool` and `rp2pool`
 ([address-format.md](../../architecture/address-format.md#bitcoin-cash));
 the prefix is not encoded.
@@ -157,7 +157,7 @@ in [06](06-coinbase-and-commitments.md) sections 4.2 and 11.
 `donation` and `fee` are each a `u16` in basis points. The encoding writes an
 absent cut as `0`, and a decoded `0` reads as absent
 (`lib/shares/share_block/mod.rs:455` and `:568`). A Bitcoin Cash share MUST
-satisfy (`validate_payout_cuts`, `lib/shares/validation/mod.rs:1736`):
+satisfy (`validate_payout_cuts`, `lib/shares/validation/mod.rs:1806`):
 
 - each of `donation` and `fee` at most `MAX_BASIS_POINTS = 10000`
   (`p2poolv2_config/src/lib.rs:38`) and at most
@@ -190,8 +190,8 @@ line 83).
 | 3 | var | payout address | `miner_bitcoin_address` | Section 2.1. Where the miner's coinbase share is paid |
 | 4 | 0 or 1 | `u8` | header form tag | Absent on a plain header. `0x21` (`DECLARED_BCH_HEADER_TAG`, line 54): a declared coinbase follows field 31. `0x23` (`POOL_TOKEN_ROOT_BCH_HEADER_TAG`, line 60): a token root follows field 31. A writer emits `0x21` when it has a declared coinbase, else `0x23` when it has a token root (line 417) |
 | 5 | 22 | share owner | `miner_address` | Section 2.2, starting with `0x20`. After a `0x21` or `0x23` tag the owner MUST be a cash owner (line 482) |
-| 6 | 4 | `u32` | `share_version.version` | Rule version the share follows. A chain starts at 1 (`BCH_SHARE_VERSION`, `lib/shares/share_version.rs:48`); a vote can move it to 2 (`BCH_SHARE_VERSION_2`) and from there to 3 (`BCH_SHARE_VERSION_3`; [05](05-validation.md) section 7.2, V7) |
-| 7 | 4 | `u32` | `share_version.desired_version` | Newest version the share's node implements, its vote. 3 today (`MAX_SUPPORTED_SHARE_VERSION`) |
+| 6 | 4 | `u32` | `share_version.version` | Rule version the share follows. A chain starts at 1 (`BCH_SHARE_VERSION`, `lib/shares/share_version.rs:48`); a vote can move it to 2 (`BCH_SHARE_VERSION_2`) from there to 3 (`BCH_SHARE_VERSION_3`) and then to 4 (`BCH_SHARE_VERSION_4`; [05](05-validation.md) section 7.2, V7) |
+| 7 | 4 | `u32` | `share_version.desired_version` | Newest version the share's node implements, its vote. 4 today (`MAX_SUPPORTED_SHARE_VERSION`) |
 | 8 | 4 | `compact` | `wanted_bits` | Target the share's node wanted; a signal only, but a canonical compact target from share version 2 on (section [04](04-difficulty.md#3-difficulty-band)) |
 | 9 | 4 | `u32` | `band_cap` | Band cap `C` in units of 1/1024 |
 | 10 | 4 | `compact` | `asert_bits` | The share's minimum target `T_asert` |
@@ -383,7 +383,7 @@ of 0); field 6 is absent.
 (`build_sharechain_coinbase_for_witness_root`,
 `lib/shares/transactions/coinbase.rs:66`), and a share whose first
 transaction differs from it is refused (`validate_body_matches_header`,
-`lib/shares/validation/mod.rs:2094`). For a cash owner:
+`lib/shares/validation/mod.rs:2164`). For a cash owner:
 
 | Field | Value |
 |---|---|
@@ -406,7 +406,7 @@ they are listed here because they bound the layout:
 
 | Limit | Value | Source |
 |---|---|---|
-| Transactions, coinbase included | at most 100 | `TXS_COUNT_LIMIT`, `lib/shares/validation/mod.rs:271` |
+| Transactions, coinbase included | at most 100 | `TXS_COUNT_LIMIT`, `lib/shares/validation/mod.rs:273` |
 | A coinbase-shaped transaction | only at index 0 | `validate_coinbase_only_at_index_zero`, line 544 |
 | Share transactions' total size | at most 204,800 bytes | `BLOCK_TXS_SIZE_LIMIT`, line 215; `validate_block_size`, line 2055 |
 | Bitcoin Cash coinbase size | at most 1,000,000 bytes | `BCH_MAX_TX_SIZE`, `lib/accounting/payout/coinbase_budget.rs:64` |
@@ -511,9 +511,9 @@ entries and the group counts add up to `weak_count`
 
 | Rule | Value | Source |
 |---|---|---|
-| Uncles a header names | at most 3; checked at decode, on arrival and in full validation | `MAX_UNCLES`, `lib/shares/validation/mod.rs:217`; `lib/shares/share_block/mod.rs:477` |
-| Repeats | none in one header | `validate_uncles`, `lib/shares/validation/mod.rs:2443` |
-| Height | below the nephew, and at most 3 below it (`nephew_height - uncle_height <= 3`, nephew height = parent height + 1) | `MAX_UNCLES_DEPTH`, `lib/store/dag_store.rs:19`; `validate_uncle_positions`, `lib/shares/validation/mod.rs:1277` |
+| Uncles a header names | at most 3; checked at decode, on arrival and in full validation | `MAX_UNCLES`, `lib/shares/validation/mod.rs:219`; `lib/shares/share_block/mod.rs:477` |
+| Repeats | none in one header | `validate_uncles`, `lib/shares/validation/mod.rs:2513` |
+| Height | below the nephew, and at most 3 below it (`nephew_height - uncle_height <= 3`, nephew height = parent height + 1) | `MAX_UNCLES_DEPTH`, `lib/store/dag_store.rs:19`; `validate_uncle_positions`, `lib/shares/validation/mod.rs:1338` |
 | Ancestry | not one of the nephew's 3 nearest ancestors | same |
 | One nephew (`uncle-once`) | not already named by one of those 3 ancestors | same; `BCH_UNCLE_ONCE_RULE_TAG`, line 202 |
 
@@ -541,7 +541,7 @@ fields on Bitcoin Cash:
 | `bitcoin_height` | 0 | line 90 |
 | `time` | `1776855600` (2026-04-22 11:00 UTC) on every network | `genesis_timestamp`, `lib/sim_overrides.rs:129` |
 | `bits`, `asert_bits`, `wanted_bits` | `0x1c384bd7` (`MINI_ANCHOR_TARGET`) | `lib/shares/bch_genesis.rs:36`; `bch_anchor_target`, `lib/sim_overrides.rs:181` |
-| `share_version` | version 1, desired 1, whatever a build implements | `ShareVersion::GENESIS`, `lib/shares/share_version.rs:117` |
+| `share_version` | version 1, desired 1, whatever a build implements | `ShareVersion::GENESIS`, `lib/shares/share_version.rs:123` |
 | `band_cap` | 1024 (`GENESIS_BAND_CAP`) | `lib/shares/band.rs:52` |
 | `payout_level` | 1 | section 2.3 |
 | `weak_ratio` | 32768 (`GENESIS_WEAK_RATIO`, 32 x 1024) | `lib/shares/weak.rs:83` |
@@ -580,8 +580,8 @@ The same four hashes and tags, and the chipnet header bytes below, are
 published for porters in `docs/porting/vectors/genesis.json`. Each hash is
 asserted against it by `genesis_vector_<network>_share_hash`
 (`lib/shares/bch_genesis.rs:330` to `:360`), each tag by
-`genesis_vector_<network>_tag` (`lib/node/behaviour/request_response.rs:1497`
-to `:1533`), and the header bytes by `genesis_vector_chipnet_header_bytes`
+`genesis_vector_<network>_tag` (`lib/node/behaviour/request_response.rs:1501`
+to `:1537`), and the header bytes by `genesis_vector_chipnet_header_bytes`
 (`lib/shares/bch_genesis.rs:372`).
 
 The genesis tag in the protocol string is the first 8 hex characters of the
@@ -634,7 +634,7 @@ production nodes.
 | `MIN_PAYOUT_LEVEL`, `MAX_PAYOUT_LEVEL` | 1, 7 | `p2poolv2_config/src/lib.rs:111`, `:104` |
 | `MAX_BASIS_POINTS` | 10000 | `p2poolv2_config/src/lib.rs:38` |
 | `MAX_BITCOIN_CASH_CUT` | 1000 | `p2poolv2_config/src/lib.rs:97` |
-| `MAX_UNCLES` | 3 | `lib/shares/validation/mod.rs:217` |
+| `MAX_UNCLES` | 3 | `lib/shares/validation/mod.rs:219` |
 | `MAX_UNCLES_DEPTH` | 3 | `lib/store/dag_store.rs:19` |
 | `MAX_COINBASE_MERKLE_BRANCH_LENGTH` | 32 | `lib/shares/coinbase_proof.rs:46` |
 | `WEAK_CAP` | 640 | `lib/shares/weak.rs:92` |
@@ -657,7 +657,7 @@ production nodes.
 - `donation > 0` with no donation address (or `fee > 0` with no fee
   address): the header is valid, and the PPLNS window takes no cut for it;
   the share's whole credit stays with its payee (`cuts_of`,
-  `lib/accounting/payout/sharechain_pplns/pplns_window.rs:1719`). A port
+  `lib/accounting/payout/sharechain_pplns/pplns_window.rs:1724`). A port
   MUST do the same.
 - `bits` and `wanted_bits` in non-canonical compact form: in a share that
   follows version 1 a port MUST accept them, compare them by decoded value

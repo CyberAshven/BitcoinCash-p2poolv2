@@ -80,13 +80,26 @@ genesis re-pin.
   the update has to be signed again. `p2poolv2_cli out-of-band sign-note` takes
   `--genesis` for another share chain. No share-chain rule or store format
   change.
-- Shares moved by a line of text that the owner signs in their wallet, stage 2
-  of #175. Built and not in force: no node asks for share version 4, and below
-  it such a transaction stays invalid. The line names every share by its height,
-  and each keeps that height when it moves. `p2poolv2_cli bch-trade line` prints
-  the line to sign and, with the wallet's signature, the transaction
-  (`docs/sharechain/signed-lines.md`). The pages that show a line to sign for an
-  out-of-band transaction name the words of the lines that move shares.
+- Share version 4: the owner of shares moves them by signing a line of text in
+  their own wallet, stage 2 of #175. No Bitcoin Cash wallet signs a share
+  transaction, so until now the key had to leave the wallet. Many wallets sign a
+  message, though, and that is enough now. The line begins like this:
+  `P2Pool BCH mainnet (e51d6c0a): give 3 of my shares to p2pool:q...`
+  Its signature gives shares away, locks them for a buyer, claims them or takes
+  them back. The line names every share by its height, and each keeps that
+  height when it moves.
+  `p2poolv2_cli bch-trade line` prints the line to sign and, with the wallet's
+  signature, the transaction (`docs/sharechain/signed-lines.md`).
+  - It is a share-chain rule that the share-version vote activates: the
+    protocol string, the store and the job token layout stay, and nodes on
+    both versions keep peering. The chain switches about three days after
+    nearly all of its work comes from upgraded nodes. Upgrade before that: a
+    node without version 4 refuses its shares. Before the switch such a
+    transaction stays invalid.
+  - From the switch on, a signature of a text can move shares. Read a line
+    before you sign it. The pages that show a line to sign for an out-of-band
+    transaction name the words of the lines that move shares.
+  - `docs/porting/` has the rule and its vectors as `sharechain-spec-8`.
 - The WASM dashboard polls its overview panels on the 30-second timer and
   its visible chart tab on a 60-second timer, so hidden chart resources are
   not fetched. `/sharechain` is polled only on the Sharechain tab,

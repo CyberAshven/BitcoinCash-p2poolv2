@@ -206,10 +206,11 @@ share-chain transaction to a node, which relays and mines it.
 
 `bch-trade line` does the share chain's part without the key: the owner's
 wallet signs a line of text with "Sign message"
-(`docs/sharechain/signed-lines.md`). The share chain does not accept such a
-transaction yet, because no node asks for share version 4. The line names each
-share by its height, so `--coin` takes that too: `outpoint`, `units` and
-`coinbase_root_height` of `GET /share_utxos`, with colons between them.
+(`docs/sharechain/signed-lines.md`). The share chain accepts such a transaction
+from share version 4 on, which its miners vote in by upgrading their nodes. The
+line names each share by its height, so `--coin` takes that too: `outpoint`,
+`units` and `coinbase_root_height` of `GET /share_utxos`, with colons between
+them.
 
 ```sh
 # Prints the line and the address to sign it with.

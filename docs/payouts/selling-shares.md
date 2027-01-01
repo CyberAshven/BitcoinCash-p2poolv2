@@ -83,9 +83,8 @@ share-chain transactions. Steps, timeouts and tools
 (`p2poolv2_cli bch-trade`) are in
 [Trading shares for BCH](../atomic-swap/bch-share-trading.md).
 
-The seller still has to take the share's key out of the wallet to sign the
-lock. A rule that lets the wallet sign a line of text instead is built and not
-in force yet
+To sign the lock the seller has to take the share's key out of the wallet. From
+share version 4 on, the wallet can sign a line of text instead
 ([Moving shares by signing a line of text](../sharechain/signed-lines.md)).
 
 ## Off-chain swaps

@@ -1,8 +1,9 @@
 # Moving shares by signing a line of text
 
-> **Not in force.** The rule and its tools are built. No node asks for share
-> version 4 yet, and below it a share with such a transaction is invalid, as
-> it always was.
+> **From share version 4 on.** Every upgraded node asks for that version, and
+> the [vote](validation.md#share-versions-follow-a-vote) switches the chain about
+> three days after nearly all of its work comes from such nodes. Below version 4
+> a share with such a transaction is invalid, as it always was.
 
 A share belongs to a key of the miner's own Bitcoin Cash wallet. To give the
 share away or to sell it, that key signs a
@@ -136,8 +137,8 @@ have the seller lock shares in a contract whose way back goes to somebody else.
   shares goes on after the genesis tag with `give`, `lock`, `claim` or `take
   back`. The lines that the [out-of-band service](../out-of-band/README.md) asks
   for go on with `my shares` there and move nothing. Its pages name the four
-  words already, because a line signed today would move shares as soon as
-  version 4 is in force.
+  words also before the switch, because a line signed by then moves shares as
+  soon as the chain is at version 4.
 - **The words do not say what a share is worth.** They name neither the work
   behind it nor whether it still carries its payout right. An output made with a
   transaction signature goes by the lowest height that went in, and may carry no
