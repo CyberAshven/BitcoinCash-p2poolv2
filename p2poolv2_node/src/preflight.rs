@@ -54,7 +54,7 @@ pub enum PreflightError {
 impl std::fmt::Display for PreflightError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PreflightError::NotSynced => write!(f, "Bitcoin node still in initial block download"),
+            PreflightError::NotSynced => write!(f, "Bitcoin node still syncing"),
             PreflightError::Rpc(e) => write!(f, "{e}"),
             PreflightError::NotBitcoinCash(reason) => write!(f, "{reason}"),
         }
@@ -870,6 +870,16 @@ mod tests {
         assert!(
             matches!(result, Err(PreflightError::NotSynced)),
             "{result:?}"
+        );
+    }
+
+    /// Pickaxe reads this line in P2Pool's log to say on its screen that
+    /// P2Pool waits for the node to finish syncing. Keep the words.
+    #[test]
+    fn not_synced_says_the_words_pickaxe_reads() {
+        assert_eq!(
+            PreflightError::NotSynced.to_string(),
+            "Bitcoin node still syncing"
         );
     }
 
