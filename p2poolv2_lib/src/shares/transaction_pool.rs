@@ -977,6 +977,8 @@ mod tests {
     use crate::shares::bch_trade::build_refund_transaction;
     use crate::shares::bch_trade::{Coin, TradeKey, build_lock_transaction};
     use crate::shares::share_block::ShareBlock;
+    #[cfg(not(feature = "sim"))]
+    use crate::test_utils::confirm_test_block;
     use crate::test_utils::{
         TRADE_BUYER_SECRET_KEY, TRADE_SECRET, TRADE_SELLER_SECRET_KEY, TestShareBlockBuilder,
         build_confirmed_chain_owned_from, coinbase_outpoint, give_with_a_signed_line,
