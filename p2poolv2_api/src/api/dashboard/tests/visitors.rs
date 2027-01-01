@@ -220,6 +220,10 @@ async fn visitor_wallet_connector_sessions_are_created_and_fail_without_a_relay(
     let job = out_of_band.wizard.get(&token).await.unwrap();
     assert!(matches!(job.status(), JobStatus::Pairing { uri, .. } if uri.starts_with("wiz:")));
     assert_eq!(proxy.next_request().await, asked_for("relay.riften.net"));
+    assert_eq!(
+        proxy.next_request().await,
+        asked_for("relay.cauldron.quest")
+    );
 
     let token = walletconnect::start_visitor_for_test(&out_of_band, network)
         .await
@@ -352,6 +356,20 @@ async fn a_cashconnect_connection_shows_its_state_without_script() {
     assert!(page.contains("CashConnect wallet"));
     assert!(page.contains("sandboxed key"));
     assert!(!page.contains("<script"));
+}
+
+/// Its user has not accepted the connection yet.
+#[tokio::test]
+async fn a_wallet_that_has_only_asked_is_not_connected() {
+    let node = PublicNode::new(Vec::new()).await;
+    let status = crate::api::dashboard::out_of_band::connector::JobStatus::Asked;
+    let connector = &node.state.out_of_band.as_ref().unwrap().cashconnect;
+    let token = "ccdead".to_string();
+    connector.insert_for_test(token, status, PAGE).await;
+    let uri = "/dashboard/transaction/cashconnect/ccdead";
+    let (_, page, _) = get_with(&node.state, uri, public()).await;
+    assert!(page.contains("a link is good for one try"));
+    assert!(!page.contains("Connected to"));
 }
 
 #[tokio::test]

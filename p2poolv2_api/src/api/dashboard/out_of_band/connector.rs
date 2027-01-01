@@ -15,18 +15,22 @@ use crate::api::error::ApiError;
 use crate::api::server::WebOptions;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
+use futures::SinkExt;
 use maud::{Html, html};
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::node::relay_socket::{self, RelaySocket};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::Mutex;
-use tokio::time::timeout;
+use tokio::task::AbortHandle;
+use tokio::time::{Instant, timeout};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::warn;
 
-/// The CAIP-2 chain id for `network`, as the wallet connectors carry it.
+/// The CAIP-2 chain id for `network`, as WalletConnect carries it.
 pub(super) fn chain_id(network: BitcoinCashNetwork) -> &'static str {
     match network {
         BitcoinCashNetwork::Mainnet => "bch:bitcoincash",
@@ -67,6 +71,12 @@ pub(super) fn token() -> String {
 /// several seconds.
 const RELAY_WAIT: Duration = Duration::from_secs(30);
 
+/// How long a relay may take to take a message.
+const SEND_WAIT: Duration = Duration::from_secs(15);
+
+/// The picture a wallet shows beside this node's name.
+pub(super) const ICON_URL: &str = "https://raw.githubusercontent.com/CyberAshven/BitcoinCash-p2poolv2/main/packaging/umbrel/bch-p2pool/icon.png";
+
 /// A relay where a wallet and this node meet, and the Tor proxy this node
 /// reaches it through, if any.
 #[derive(Debug, Clone)]
@@ -93,6 +103,15 @@ impl WalletRelay {
     }
 }
 
+/// Send `text` to the relay behind `socket`. One that stops reading is given
+/// up.
+pub(super) async fn send(socket: &mut RelaySocket, text: String) -> Result<(), String> {
+    timeout(SEND_WAIT, socket.send(WsMessage::Text(text.into())))
+        .await
+        .map_err(|_| format!("it did not read for {} s", SEND_WAIT.as_secs()))?
+        .map_err(|error| error.to_string())
+}
+
 /// The relay a test runs on `address`, reached directly.
 #[cfg(test)]
 pub(super) fn relay_at(address: std::net::SocketAddr) -> WalletRelay {
@@ -107,6 +126,18 @@ pub(super) const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 60);
 
 /// The most live wallet sessions one node keeps at once.
 pub(super) const MAX_SESSIONS: usize = 64;
+
+/// How many of them only the operator can start, whatever visitors do.
+const OPERATOR_SESSIONS: usize = 8;
+
+/// How long a session keeps its place while nobody looks at its page. One that
+/// waits for a wallet loads itself anew every two seconds, but not on a phone
+/// whose user is in the wallet.
+const UNSEEN_WAIT: Duration = Duration::from_secs(60);
+
+/// How many messages of a wallet may wait to be read, each of at most
+/// 256 KiB.
+pub(super) const UNREAD_MESSAGES: usize = 16;
 
 /// Which connector a status page belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -141,6 +172,9 @@ impl Connector {
 pub(crate) enum JobStatus {
     /// Show `uri` and its QR; waiting for a wallet to scan it.
     Pairing { uri: String, qr: String },
+    /// A wallet has taken the link, which is good for one try, and its user has
+    /// not accepted the connection yet.
+    Asked,
     /// The wallet connected and its addresses are being read.
     Connecting { wallet: String },
     /// The wallet is being asked to sign the line with `address`.
@@ -196,6 +230,7 @@ impl Job {
         matches!(
             self.status,
             JobStatus::Pairing { .. }
+                | JobStatus::Asked
                 | JobStatus::Connecting { .. }
                 | JobStatus::Signing { .. }
                 | JobStatus::Waiting { .. }
@@ -211,43 +246,97 @@ impl Job {
     }
 }
 
+/// One session: its job, and the task that does it.
+struct Session {
+    job: Arc<Mutex<Job>>,
+    work: AbortHandle,
+    is_operators: bool,
+    /// When somebody last looked at its page.
+    seen: Instant,
+}
+
+/// Why a session can make room for a new one. The first of these goes first.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Spare {
+    /// It has ended, and its page has shown how.
+    Shown,
+    /// No wallet has answered it, and nobody looks at its page any more.
+    Left,
+    /// It has ended, and nobody came to see how.
+    Unseen,
+}
+
+impl Session {
+    fn is_stale(&self, now: Instant) -> bool {
+        self.job
+            .try_lock()
+            .is_ok_and(|job| now.duration_since(job.changed) >= SESSION_LIFETIME)
+    }
+
+    /// Why it can make room now, if it can, and since when it was quiet.
+    fn spare(&self, now: Instant) -> Option<(Spare, Instant)> {
+        let job = self.job.try_lock().ok()?;
+        let quiet_since = self.seen.max(job.changed);
+        let is_quiet = now.duration_since(quiet_since) >= UNSEEN_WAIT;
+        let why = match job.status {
+            JobStatus::Pairing { .. } => is_quiet.then_some(Spare::Left),
+            _ if job.is_live() => None,
+            _ if self.seen > job.changed => Some(Spare::Shown),
+            _ => is_quiet.then_some(Spare::Unseen),
+        };
+        why.map(|why| (why, quiet_since))
+    }
+}
+
 /// The sessions one connector is running, by their unguessable token.
 #[derive(Clone, Default)]
 pub(crate) struct Sessions {
-    jobs: Arc<Mutex<HashMap<String, Arc<Mutex<Job>>>>>,
+    sessions: Arc<Mutex<HashMap<String, Session>>>,
 }
 
 impl Sessions {
-    /// Keep `job` under `token` unless too many live sessions are waiting.
-    pub(super) async fn add(&self, token: String, job: Arc<Mutex<Job>>) -> bool {
-        let mut jobs = self.jobs.lock().await;
+    /// Do `work`, which shows how it goes on `job`, and keep the job under
+    /// `token` for its page. Refused while too many live sessions are waiting.
+    pub(super) async fn start(
+        &self,
+        token: String,
+        job: Arc<Mutex<Job>>,
+        is_operators: bool,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), String> {
+        let mut sessions = self.sessions.lock().await;
         let now = Instant::now();
-        jobs.retain(|_, job| {
-            job.try_lock().map_or(true, |job| {
-                now.duration_since(job.changed) < SESSION_LIFETIME
-            })
-        });
-        if jobs.len() >= MAX_SESSIONS {
-            jobs.retain(|_, job| job.try_lock().map_or(true, |job| job.is_live()));
+        let places = if is_operators {
+            MAX_SESSIONS
+        } else {
+            MAX_SESSIONS - OPERATOR_SESSIONS
+        };
+        sessions.retain(|_, session| !session.is_stale(now));
+        if sessions.len() >= places && !make_room(&mut sessions, is_operators, now) {
+            return Err(
+                "Too many wallet connections are waiting. Try again in a few minutes.".to_string(),
+            );
         }
-        if jobs.len() >= MAX_SESSIONS {
-            return false;
-        }
-        jobs.insert(token, job);
-        true
+        let session = Session {
+            job,
+            work: tokio::spawn(work).abort_handle(),
+            is_operators,
+            seen: now,
+        };
+        sessions.insert(token, session);
+        Ok(())
     }
 
-    /// The job under `token`, if it exists and is not stale.
+    /// The job under `token`, if it exists and is not stale. Who asks for it
+    /// looks at its page.
     pub(crate) async fn get(&self, token: &str) -> Option<Job> {
-        let mut jobs = self.jobs.lock().await;
+        let mut sessions = self.sessions.lock().await;
         let now = Instant::now();
-        jobs.retain(|_, job| {
-            job.try_lock().map_or(true, |job| {
-                now.duration_since(job.changed) < SESSION_LIFETIME
-            })
-        });
-        let job = jobs.get(token)?.lock().await.clone();
-        (Instant::now().duration_since(job.changed) < SESSION_LIFETIME).then_some(job)
+        sessions.retain(|_, session| !session.is_stale(now));
+        let session = sessions.get_mut(token)?;
+        session.seen = now;
+        let job = session.job.lock().await.clone();
+        (now.duration_since(job.changed) < SESSION_LIFETIME).then_some(job)
     }
 
     #[cfg(test)]
@@ -258,7 +347,7 @@ impl Sessions {
         back: &'static str,
     ) {
         let job = Arc::new(Mutex::new(Job::new(status, back)));
-        self.add(token, job).await;
+        self.start(token, job, true, async {}).await.unwrap();
     }
 
     /// How the session under `token` ended, once it has.
@@ -279,6 +368,22 @@ impl Sessions {
     }
 }
 
+/// End the session that can best be spared, if there is one. A visitor's cannot
+/// push out an operator's.
+fn make_room(sessions: &mut HashMap<String, Session>, is_operators: bool, now: Instant) -> bool {
+    let most_spare = sessions
+        .iter()
+        .filter(|(_, session)| is_operators || !session.is_operators)
+        .filter_map(|(token, session)| Some((session.spare(now)?, token)))
+        .min()
+        .map(|(_, token)| token.clone());
+    let ended = most_spare.and_then(|token| sessions.remove(&token));
+    if let Some(session) = &ended {
+        session.work.abort();
+    }
+    ended.is_some()
+}
+
 /// The name of the page at `path`, which a session leads back to.
 fn page_name(path: &str) -> &'static str {
     if path == HELP { "Help" } else { TITLE }
@@ -294,6 +399,10 @@ pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> 
                     p { (job.connector.pairing_hint()) }
                     p { a href=(uri) { (uri) } }
                     div { (Html::from_already_escaped(qr.clone())) }
+                    p.form-note { "Waiting for the wallet to connect..." }
+                }
+                JobStatus::Asked => {
+                    p { "Accept the connection in the wallet. If you have declined it, go back and connect again: a link is good for one try." }
                     p.form-note { "Waiting for the wallet to connect..." }
                 }
                 JobStatus::Connecting { wallet } => {
@@ -391,7 +500,300 @@ pub(super) async fn status_page_for(
 
 #[cfg(test)]
 mod tests {
+    use super::super::PAGE;
     use super::*;
+    use std::future::pending;
+    use tokio::sync::oneshot;
+
+    /// The most sessions that visitors can have at once.
+    const VISITOR_SESSIONS: usize = MAX_SESSIONS - OPERATOR_SESSIONS;
+
+    fn job(status: JobStatus) -> Arc<Mutex<Job>> {
+        Arc::new(Mutex::new(Job::new(status, PAGE)))
+    }
+
+    fn code() -> JobStatus {
+        JobStatus::Pairing {
+            uri: "u".to_string(),
+            qr: String::new(),
+        }
+    }
+
+    /// Start a session under `token` that waits for a wallet. Returns whether
+    /// there was a place for it.
+    async fn pair(sessions: &Sessions, token: &str, is_operators: bool) -> bool {
+        let token = token.to_string();
+        let started = sessions.start(token, job(code()), is_operators, pending());
+        started.await.is_ok()
+    }
+
+    /// Give every place that visitors can have to one, `visitor-0` and so on.
+    async fn full_of_visitors() -> Sessions {
+        let sessions = Sessions::default();
+        for index in 0..VISITOR_SESSIONS {
+            assert!(pair(&sessions, &format!("visitor-{index}"), false).await);
+        }
+        sessions
+    }
+
+    fn failed() -> JobStatus {
+        JobStatus::Failed {
+            reason: "done".to_string(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn finished_sessions_do_not_block_new_ones() {
+        let sessions = Sessions::default();
+        for index in 0..VISITOR_SESSIONS {
+            let started = sessions.start(format!("done-{index}"), job(failed()), false, async {});
+            assert!(started.await.is_ok());
+        }
+        tokio::time::advance(UNSEEN_WAIT - Duration::from_millis(1)).await;
+        assert!(!pair(&sessions, "too-early", false).await);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(pair(&sessions, "new", false).await);
+        assert!(sessions.get("new").await.is_some());
+        assert!(sessions.get("done-0").await.is_none());
+        assert!(sessions.get("done-1").await.is_some(), "one is enough");
+    }
+
+    /// Put `status` on the page of the session under `token`.
+    async fn show(sessions: &Sessions, token: &str, status: JobStatus) {
+        let job = sessions.sessions.lock().await[token].job.clone();
+        job.lock().await.show(status);
+    }
+
+    /// Put the end of the session under `token` on its page.
+    async fn end(sessions: &Sessions, token: &str) {
+        show(sessions, token, failed()).await;
+    }
+
+    /// Its user would not hear whether the pool has the transaction.
+    #[tokio::test(start_paused = true)]
+    async fn a_page_shows_the_end_before_it_makes_room() {
+        let sessions = full_of_visitors().await;
+        end(&sessions, "visitor-3").await;
+        assert!(!pair(&sessions, "too-early", false).await);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(sessions.get("visitor-3").await.is_some());
+        assert!(pair(&sessions, "new", false).await);
+        assert!(sessions.get("visitor-3").await.is_none());
+    }
+
+    /// Its user has a minute to come back from the wallet.
+    #[tokio::test(start_paused = true)]
+    async fn an_end_waits_for_somebody_to_look() {
+        let sessions = full_of_visitors().await;
+        tokio::time::advance(UNSEEN_WAIT).await;
+        for index in 1..VISITOR_SESSIONS {
+            assert!(sessions.get(&format!("visitor-{index}")).await.is_some());
+        }
+        end(&sessions, "visitor-0").await;
+        assert!(!pair(&sessions, "too-early", false).await);
+        tokio::time::advance(UNSEEN_WAIT).await;
+        assert!(pair(&sessions, "new", false).await);
+    }
+
+    /// A ticket that waited for an earlier one gets its code late.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_code_has_a_minute_of_its_own() {
+        let sessions = full_of_visitors().await;
+        tokio::time::advance(UNSEEN_WAIT).await;
+        for index in 1..VISITOR_SESSIONS {
+            assert!(sessions.get(&format!("visitor-{index}")).await.is_some());
+        }
+        show(&sessions, "visitor-0", code()).await;
+        assert!(!pair(&sessions, "too-early", false).await);
+        tokio::time::advance(UNSEEN_WAIT).await;
+        assert!(pair(&sessions, "new", false).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_that_is_changing_keeps_its_place() {
+        let sessions = full_of_visitors().await;
+        tokio::time::advance(UNSEEN_WAIT).await;
+        for index in 1..VISITOR_SESSIONS {
+            assert!(sessions.get(&format!("visitor-{index}")).await.is_some());
+        }
+        let job = sessions.sessions.lock().await["visitor-0"].job.clone();
+        let changing = job.lock().await;
+        assert!(!pair(&sessions, "too-early", false).await);
+        drop(changing);
+        assert!(pair(&sessions, "new", false).await);
+        assert!(sessions.get("visitor-0").await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_end_that_nobody_has_seen_makes_room_last() {
+        let sessions = full_of_visitors().await;
+        end(&sessions, "visitor-0").await;
+        end(&sessions, "visitor-1").await;
+        tokio::time::advance(UNSEEN_WAIT).await;
+        assert!(sessions.get("visitor-1").await.is_some());
+        assert!(pair(&sessions, "new-0", false).await);
+        assert!(sessions.get("visitor-1").await.is_none());
+        for index in 1..VISITOR_SESSIONS - 1 {
+            assert!(pair(&sessions, &format!("new-{index}"), false).await);
+        }
+        let left = sessions.sessions.lock().await;
+        assert!(left.contains_key("visitor-0"));
+        assert_eq!(left.len(), VISITOR_SESSIONS);
+        drop(left);
+        assert!(pair(&sessions, "one-more", false).await);
+        assert!(sessions.get("visitor-0").await.is_none());
+    }
+
+    /// It would read that its connection does not exist, and send the
+    /// transaction again.
+    #[tokio::test(start_paused = true)]
+    async fn a_visitor_leaves_an_operators_result_alone() {
+        let sessions = Sessions::default();
+        assert!(pair(&sessions, "operator", true).await);
+        end(&sessions, "operator").await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(sessions.get("operator").await.is_some());
+        for index in 1..VISITOR_SESSIONS {
+            assert!(pair(&sessions, &format!("visitor-{index}"), false).await);
+        }
+        assert!(!pair(&sessions, "one-visitor-more", false).await);
+        assert!(sessions.get("operator").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn stale_sessions_are_pruned() {
+        let sessions = Sessions::default();
+        let old = job(failed());
+        old.lock().await.changed = Instant::now()
+            .checked_sub(SESSION_LIFETIME + Duration::from_secs(1))
+            .unwrap();
+        let started = sessions.start("old".to_string(), old, false, async {});
+        assert!(started.await.is_ok());
+        assert!(sessions.get("old").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn visitors_leave_the_operator_some_places() {
+        let sessions = full_of_visitors().await;
+        assert!(!pair(&sessions, "one-visitor-more", false).await);
+        for index in 0..OPERATOR_SESSIONS {
+            assert!(pair(&sessions, &format!("operator-{index}"), true).await);
+        }
+        assert!(!pair(&sessions, "one-operator-more", true).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_makes_room_once_nobody_looks_at_it() {
+        let sessions = full_of_visitors().await;
+        tokio::time::advance(UNSEEN_WAIT - Duration::from_millis(1)).await;
+        assert!(!pair(&sessions, "too-early", false).await);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        for index in 1..VISITOR_SESSIONS {
+            assert!(sessions.get(&format!("visitor-{index}")).await.is_some());
+        }
+        assert!(pair(&sessions, "new", false).await);
+        assert!(sessions.get("visitor-0").await.is_none());
+        assert!(sessions.get("new").await.is_some());
+        assert!(!pair(&sessions, "all-are-looked-at", false).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_page_left_for_the_longest_time_goes_first() {
+        let sessions = full_of_visitors().await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for index in 0..VISITOR_SESSIONS {
+            let is_left_first = index == 7;
+            if !is_left_first {
+                assert!(sessions.get(&format!("visitor-{index}")).await.is_some());
+            }
+        }
+        tokio::time::advance(UNSEEN_WAIT).await;
+        assert!(pair(&sessions, "new", false).await);
+        assert!(sessions.get("visitor-7").await.is_none());
+        assert!(sessions.get("visitor-8").await.is_some());
+    }
+
+    /// Its connection to the relay would stay open for up to ten minutes.
+    #[tokio::test(start_paused = true)]
+    async fn a_session_that_makes_room_ends_its_work() {
+        let sessions = Sessions::default();
+        let (works, ended) = oneshot::channel::<()>();
+        let work = async move {
+            pending::<()>().await;
+            drop(works);
+        };
+        let started = sessions.start("left".to_string(), job(code()), false, work);
+        assert!(started.await.is_ok());
+        tokio::time::advance(UNSEEN_WAIT).await;
+        for index in 0..VISITOR_SESSIONS {
+            assert!(pair(&sessions, &format!("visitor-{index}"), false).await);
+        }
+        assert!(sessions.get("left").await.is_none());
+        let ended = timeout(Duration::from_secs(1), ended).await;
+        assert!(ended.expect("the work goes on").is_err());
+    }
+
+    /// Its user may have left the browser to answer in the wallet.
+    #[tokio::test(start_paused = true)]
+    async fn a_session_with_a_wallet_keeps_its_place() {
+        let signing = JobStatus::Signing {
+            wallet: "wallet".to_string(),
+            address: "address".to_string(),
+        };
+        for status in [JobStatus::Asked, signing] {
+            let sessions = Sessions::default();
+            for index in 0..VISITOR_SESSIONS {
+                let (token, job) = (format!("wallet-{index}"), job(status.clone()));
+                let started = sessions.start(token, job, false, pending());
+                assert!(started.await.is_ok());
+            }
+            tokio::time::advance(UNSEEN_WAIT).await;
+            assert!(!pair(&sessions, "new", false).await);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_visitor_pushes_out_no_operator() {
+        let sessions = Sessions::default();
+        for index in 0..MAX_SESSIONS {
+            assert!(pair(&sessions, &format!("operator-{index}"), true).await);
+        }
+        tokio::time::advance(UNSEEN_WAIT).await;
+        assert!(!pair(&sessions, "visitor", false).await);
+        assert!(pair(&sessions, "operator", true).await);
+    }
+
+    /// It would hold the connection, and its place, for as long as it likes.
+    #[tokio::test]
+    async fn a_relay_that_stops_reading_is_given_up() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = relay_at(listener.local_addr().unwrap());
+        let silent = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            pending::<()>().await;
+            drop(socket);
+        });
+        let mut socket = relay.connect().await.unwrap();
+        tokio::time::pause();
+        let message = "m".repeat(1 << 20);
+        let mut sent = Ok(());
+        let mut taken = 0;
+        while sent.is_ok() && taken < 100 {
+            sent = send(&mut socket, message.clone()).await;
+            taken += 1;
+        }
+        silent.abort();
+        assert_eq!(sent.err().as_deref(), Some("it did not read for 15 s"));
+    }
+
+    /// Wallets load it from the `main` branch of this repository.
+    #[test]
+    fn the_picture_for_wallets_is_in_the_repository() {
+        let (_, picture) = ICON_URL.split_once("/main/").unwrap();
+        let repository = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+        assert!(std::path::Path::new(repository).join(picture).is_file());
+    }
 
     #[test]
     fn chains_cover_every_network() {

@@ -15,10 +15,11 @@
 
 pub(crate) use super::connector::JobStatus;
 use super::connector::{
-    Job, Sessions as StatusSessions, WalletRelay, random_bytes, status_page_for, token, unix_now,
+    ICON_URL, Job, Sessions as StatusSessions, WalletRelay, random_bytes, send, status_page_for,
+    token, unix_now,
 };
 #[cfg(test)]
-use super::connector::{MAX_SESSIONS, SESSION_LIFETIME, job_page, relay_at};
+use super::connector::{job_page, relay_at};
 use super::login::{self, HELP};
 use super::{FORM, PAGE, Way, told};
 use crate::api::dashboard::DashboardState;
@@ -35,7 +36,7 @@ use bitcoin::consensus::serialize;
 use bitcoin::hashes::{Hash, hash160};
 use bitcoin::secp256k1::Secp256k1;
 use bitcoin::sign_message::{MessageSignature, signed_msg_hash};
-use futures::{SinkExt, StreamExt};
+use futures::StreamExt;
 use nostr::nips::nip59::{GiftWrapBuilder, UnwrappedGift};
 use nostr::prelude::{
     Event, EventBuilder, FinalizeEvent, FinalizeUnsignedEvent, Keys, Kind, PublicKey, Tag,
@@ -51,14 +52,19 @@ use p2poolv2_lib::out_of_band::service::Refused;
 use p2poolv2_lib::out_of_band::voucher::{self, Voucher};
 use qrcodegen::{QrCode, QrCodeEcc};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMessage};
 use tracing::debug;
 
-/// The WizardConnect relay named by the default `wiz://` URI.
-pub(crate) const RELAY_URL: &str = "wss://relay.riften.net:443";
+/// The relays of a `wiz://` URI that names none. A wallet uses both, so this
+/// node needs only one of them.
+const RELAY_URLS: [&str; 2] = [
+    "wss://relay.riften.net:443",
+    "wss://relay.cauldron.quest:443",
+];
 
 /// The protocol selected with an `hdwalletv1` wallet.
 const PROTOCOL: &str = "hdwalletv1";
@@ -270,10 +276,14 @@ impl Sessions {
     }
 
     /// Keep `pairing` for the operator's next ticket. Returns false when no
-    /// wallet answered it, or another is kept already.
-    async fn keep(&self, pairing: &Pairing) -> bool {
+    /// wallet answered it, another is kept already, or it `was_kept` and a
+    /// session beside this one has dropped it.
+    async fn keep(&self, pairing: &Pairing, was_kept: bool) -> bool {
         let mut paired = self.paired.lock().await;
-        let has_room = paired.as_ref().is_none_or(|kept| kept.is(pairing));
+        let has_room = match paired.as_ref() {
+            Some(kept) => kept.is(pairing),
+            None => !was_kept,
+        };
         let is_kept = has_room && pairing.wallet.is_some();
         if is_kept {
             *paired = Some(pairing.clone());
@@ -284,10 +294,6 @@ impl Sessions {
     /// Drop `pairing`, if it is the one kept.
     async fn forget(&self, pairing: &Pairing) {
         self.paired.lock().await.take_if(|kept| kept.is(pairing));
-    }
-
-    pub(super) async fn add(&self, token: String, job: Arc<Mutex<Job>>) -> bool {
-        self.jobs.add(token, job).await
     }
 
     #[cfg(test)]
@@ -307,7 +313,7 @@ impl Sessions {
                 read_to: unix_now(),
             }),
         };
-        assert!(self.keep(&pairing).await);
+        assert!(self.keep(&pairing, false).await);
     }
 
     #[cfg(test)]
@@ -505,20 +511,18 @@ async fn spawn_session(
         }
     };
     let job = Arc::new(Mutex::new(Job::new(initial, back)));
-    if !out_of_band.wizard.add(token.clone(), job.clone()).await {
-        return Err(
-            "Too many wallet connections are waiting. Try again in a few minutes.".to_string(),
-        );
-    }
+    let shown = job.clone();
     let notes = out_of_band.notes.clone();
     let keep = reuse.then(|| out_of_band.wizard.clone());
-    let relay = WalletRelay {
-        url: RELAY_URL.to_string(),
+    let relays = RELAY_URLS.map(|url| WalletRelay {
+        url: url.to_string(),
         proxy: out_of_band.wallet_relay_proxy.clone(),
-    };
-    tokio::spawn(async move {
-        run_session(&job, pairing, errand, &notes, &relay, keep.as_ref()).await;
     });
+    let work = async move {
+        run_session(&shown, pairing, errand, &notes, &relays, keep.as_ref()).await;
+    };
+    let sessions = out_of_band.wizard.jobs();
+    sessions.start(token.clone(), job, reuse, work).await?;
     Ok(token)
 }
 
@@ -676,8 +680,18 @@ fn dapp_ready() -> serde_json::Value {
         "selected_protocol": PROTOCOL,
         "wallet_discovered": true,
         "dapp_name": "P2Poolv2",
+        "dapp_icon": ICON_URL,
         "time": unix_now(),
     })
+}
+
+/// The number of a new request. A wallet answers by it, and two sessions may
+/// share the wallet, so no number is used twice.
+fn next_sequence() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let by_the_clock = ((unix_now() % 1_000_000_000) + 1) * 2;
+    NEXT.fetch_max(by_the_clock, Ordering::Relaxed);
+    NEXT.fetch_add(2, Ordering::Relaxed)
 }
 
 /// The end that the wallet gave the pairing with `disconnect`.
@@ -792,10 +806,11 @@ async fn run_session<P: Pool>(
     pairing: Pairing,
     errand: Errand,
     pool: &P,
-    relay: &WalletRelay,
+    relays: &[WalletRelay],
     keep: Option<&Sessions>,
 ) {
-    let mut connection = match Connection::open(relay, pairing).await {
+    let was_kept = pairing.wallet.is_some();
+    let mut connection = match Connection::open(relays, pairing).await {
         Ok(connection) => connection,
         Err(reason) => {
             job.lock().await.show(JobStatus::Failed { reason });
@@ -805,7 +820,7 @@ async fn run_session<P: Pool>(
     let ended = connection.run(job, errand, pool).await;
     let is_good = matches!(ended, Ok(_) | Err(Stop::Failed(_)));
     let is_kept = match keep {
-        Some(sessions) if is_good => sessions.keep(&connection.pairing).await,
+        Some(sessions) if is_good => sessions.keep(&connection.pairing, was_kept).await,
         Some(sessions) => {
             sessions.forget(&connection.pairing).await;
             false
@@ -857,10 +872,9 @@ struct Connection {
 }
 
 impl Connection {
-    /// Connect to `relay` and subscribe to what is sent to `pairing`.
-    async fn open(relay: &WalletRelay, pairing: Pairing) -> Result<Self, String> {
-        let mut ws = relay
-            .connect()
+    /// Connect to one of `relays` and subscribe to what is sent to `pairing`.
+    async fn open(relays: &[WalletRelay], pairing: Pairing) -> Result<Self, String> {
+        let mut ws = first_reached(relays)
             .await
             .map_err(|error| format!("Could not reach the WizardConnect relay: {error}"))?;
         let subscription = format!("p2pool-{}", token());
@@ -872,7 +886,7 @@ impl Connection {
             "#p": [pairing.credentials.keys.public_key().to_hex()],
         });
         let request = serde_json::json!(["REQ", subscription, filter]).to_string();
-        ws.send(WsMessage::Text(request.into()))
+        send(&mut ws, request)
             .await
             .map_err(|error| format!("Could not subscribe on the WizardConnect relay: {error}"))?;
         Ok(Self {
@@ -1004,7 +1018,7 @@ impl Connection {
             key: address.key,
             path: address.path.to_string(),
             address_index: address.index,
-            sequence: ((unix_now() % 1_000_000_000) + 1) * 2,
+            sequence: next_sequence(),
             until: Instant::now() + SIGNING_WAIT,
         };
         self.send(&asked.request(line)).await?;
@@ -1154,6 +1168,17 @@ impl Connection {
     }
 }
 
+/// A connection to the first of `relays` that can be reached.
+async fn first_reached(relays: &[WalletRelay]) -> Result<RelaySocket, String> {
+    let mut reached = Err("no relay is known".to_string());
+    for relay in relays {
+        if reached.is_err() {
+            reached = relay.connect().await;
+        }
+    }
+    reached
+}
+
 /// An address of a wallet: its key, and where the wallet finds it.
 struct WalletAddress<'a> {
     key: KeyHash,
@@ -1218,7 +1243,7 @@ async fn send_gift(
     let wrapped = wrap(keys, receiver, message)?;
     let frame = serde_json::to_string(&serde_json::json!(["EVENT", wrapped]))
         .map_err(|error| error.to_string())?;
-    ws.send(WsMessage::Text(frame.into()))
+    send(ws, frame)
         .await
         .map_err(|error| format!("Could not send to the WizardConnect relay: {error}"))?;
     Ok(wrapped.id.to_hex())
@@ -1350,7 +1375,7 @@ mod tests {
     use bitcoin::bip32::{ChildNumber, Xpriv, Xpub};
     use bitcoin::hashes::Hash;
     use bitcoin::sign_message::MessageSignature;
-    use std::time::Instant;
+    use futures::SinkExt;
     use tokio_tungstenite::connect_async;
 
     fn fake_submitted(txid: Txid) -> Submitted {
@@ -1544,7 +1569,7 @@ mod tests {
             fixture.pairing.clone(),
             fixture.errand.clone(),
             pool,
-            &relay_at(addr),
+            &[relay_at(addr)],
             keep,
         )
         .await;
@@ -1886,6 +1911,7 @@ mod tests {
                 "public_key": wallet_keys.public_key().to_hex(),
             });
             let ready = wait_for(&mut ws, &wallet_keys, "dapp_ready").await;
+            assert_eq!(ready["dapp_icon"], ICON_URL);
             assert_eq!(ready["selected_protocol"], PROTOCOL);
             send_gift(&mut ws, &wallet_keys, dapp_public, &full_ready)
                 .await
@@ -1920,9 +1946,9 @@ mod tests {
             network,
             raw: vec![vec![0xaa]],
         };
-        let relay_address = relay_at(addr);
+        let relays = [relay_at(addr)];
         let errand = Errand::Ticket { line, finish };
-        run_session(&job, pairing, errand, &pool, &relay_address, None).await;
+        run_session(&job, pairing, errand, &pool, &relays, None).await;
         wallet.await.expect("wallet task");
         relay.abort();
         assert_eq!(sent(job.lock().await.status()), txid);
@@ -2041,11 +2067,11 @@ mod tests {
             network,
             raw: vec![vec![0xaa]],
         };
-        assert!(sessions.keep(&saved).await);
-        let relay_address = relay_at(addr);
+        assert!(sessions.keep(&saved, false).await);
+        let relays = [relay_at(addr)];
         let keep = Some(&sessions);
         let errand = Errand::Ticket { line, finish };
-        run_session(&job, saved, errand, &pool, &relay_address, keep).await;
+        run_session(&job, saved, errand, &pool, &relays, keep).await;
         wallet.await.expect("wallet task");
         relay.abort();
         assert_eq!(sent(job.lock().await.status()), txid);
@@ -2061,66 +2087,6 @@ mod tests {
             }
             _ => panic!("expected a visitor voucher"),
         }
-    }
-
-    #[tokio::test]
-    async fn finished_sessions_do_not_block_new_ones() {
-        let sessions = Sessions::default();
-        for index in 0..MAX_SESSIONS {
-            let job = Arc::new(Mutex::new(Job::new(
-                JobStatus::Failed {
-                    reason: "done".to_string(),
-                },
-                PAGE,
-            )));
-            assert!(sessions.add(format!("done-{index}"), job).await);
-        }
-        let job = Arc::new(Mutex::new(Job::new(
-            JobStatus::Pairing {
-                uri: "u".to_string(),
-                qr: String::new(),
-            },
-            PAGE,
-        )));
-        assert!(sessions.add("new".to_string(), job).await);
-        assert!(sessions.get("new").await.is_some());
-        assert!(sessions.get("done-0").await.is_none());
-
-        let live = Sessions::default();
-        for index in 0..MAX_SESSIONS {
-            let job = Arc::new(Mutex::new(Job::new(
-                JobStatus::Pairing {
-                    uri: "u".to_string(),
-                    qr: String::new(),
-                },
-                PAGE,
-            )));
-            assert!(live.add(format!("live-{index}"), job).await);
-        }
-        let over = Arc::new(Mutex::new(Job::new(
-            JobStatus::Pairing {
-                uri: "u".to_string(),
-                qr: String::new(),
-            },
-            PAGE,
-        )));
-        assert!(!live.add("over".to_string(), over).await);
-    }
-
-    #[tokio::test]
-    async fn stale_sessions_are_pruned() {
-        let sessions = Sessions::default();
-        let job = Arc::new(Mutex::new(Job::new(
-            JobStatus::Failed {
-                reason: "old".to_string(),
-            },
-            PAGE,
-        )));
-        job.lock().await.changed = Instant::now()
-            .checked_sub(SESSION_LIFETIME + Duration::from_secs(1))
-            .unwrap();
-        assert!(sessions.add("old".to_string(), job).await);
-        assert!(sessions.get("old").await.is_none());
     }
 
     #[test]
@@ -2436,13 +2402,80 @@ mod tests {
         let [first, second] =
             [[0x6c; 32], [0x6d; 32]].map(|seed| saved_pairing(&Keys::generate(), seed, unix_now()));
         let sessions = Sessions::default();
-        assert!(sessions.keep(&first).await);
-        assert!(!sessions.keep(&second).await);
+        assert!(sessions.keep(&first, false).await);
+        assert!(!sessions.keep(&second, false).await);
         sessions.forget(&second).await;
         let kept = sessions.saved().await.expect("the first is kept");
         assert!(kept.is(&first));
         sessions.forget(&first).await;
         assert!(sessions.saved().await.is_none());
+    }
+
+    /// An operator's other tab has dropped the pairing meanwhile, and the next
+    /// ticket would wait for the wallet in vain.
+    #[tokio::test]
+    async fn a_pairing_that_another_session_dropped_is_not_kept_again() {
+        let wallet_keys = Keys::generate();
+        let mut fixture = fixture();
+        fixture.pairing = saved_pairing(&wallet_keys, [0x6e; 32], unix_now() - 60);
+        let pool = fake_pool(None, fixture.txid);
+        let sessions = Sessions::default();
+        let status = run_against_wallet(
+            &fixture,
+            &pool,
+            Some(&sessions),
+            wallet_keys,
+            |mut ws, wallet_keys, dapp_public, _| async move {
+                let request = wait_for(&mut ws, &wallet_keys, "sign_message_request").await;
+                send_gift(&mut ws, &wallet_keys, dapp_public, &rejection(&request))
+                    .await
+                    .unwrap();
+                wait_for(&mut ws, &wallet_keys, "disconnect").await;
+            },
+        )
+        .await;
+        assert!(failure(status).contains("The wallet did not sign: User rejected"));
+        assert!(sessions.saved().await.is_none());
+    }
+
+    /// Two sessions may ask the same wallet within one second, and each has to
+    /// know its own answer.
+    #[test]
+    fn no_two_requests_have_the_same_number() {
+        let numbers: Vec<u64> = (0..3).map(|_| next_sequence()).collect();
+        assert!(numbers.is_sorted_by(|one, next| one < next), "{numbers:?}");
+        assert!(numbers.iter().all(|number| number % 2 == 0));
+        assert!(numbers[2] < 1 << 31, "{numbers:?}");
+    }
+
+    /// A wallet uses both relays, so one of them can be down.
+    #[tokio::test]
+    async fn the_next_relay_serves_while_one_is_down() {
+        let down = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let down_at = relay_at(down.local_addr().unwrap());
+        drop(down);
+        let none = Connection::open(&[down_at.clone(), down_at.clone()], Pairing::new()).await;
+        let reason = none.err().expect("both are down");
+        assert!(
+            reason.starts_with("Could not reach the WizardConnect relay"),
+            "{reason}"
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relays = [down_at, relay_at(listener.local_addr().unwrap())];
+        let pairing = Pairing::new();
+        let node = pairing.credentials.keys.public_key().to_hex();
+        let relay = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let frame = ws.next().await.unwrap().unwrap();
+            serde_json::from_str::<serde_json::Value>(frame.to_text().unwrap()).unwrap()
+        });
+        let connection = Connection::open(&relays, pairing).await;
+        assert!(connection.is_ok(), "{:?}", connection.err());
+        let request = relay.await.unwrap();
+        assert_eq!(request[0], "REQ");
+        assert_eq!(request[2]["#p"][0], node);
     }
 
     #[tokio::test]
@@ -2488,7 +2521,7 @@ mod tests {
         let mut fixture = fixture();
         fixture.pairing = saved_pairing(&wallet_keys, [0x69; 32], two_days_ago);
         let sessions = Sessions::default();
-        assert!(sessions.keep(&fixture.pairing).await);
+        assert!(sessions.keep(&fixture.pairing, false).await);
         let pool = fake_pool(None, fixture.txid);
         let status = run_against_wallet(
             &fixture,
@@ -2518,7 +2551,7 @@ mod tests {
         let mut fixture = fixture();
         fixture.pairing = saved_pairing(&wallet_keys, [0x6a; 32], unix_now() - 60);
         let sessions = Sessions::default();
-        assert!(sessions.keep(&fixture.pairing).await);
+        assert!(sessions.keep(&fixture.pairing, false).await);
         let pool = fake_pool(None, fixture.txid);
         let status = run_against_wallet(
             &fixture,
@@ -2547,7 +2580,7 @@ mod tests {
         let mut fixture = fixture();
         fixture.pairing = saved_pairing(&wallet_keys, [0x6b; 32], unix_now() - 60);
         let sessions = Sessions::default();
-        assert!(sessions.keep(&fixture.pairing).await);
+        assert!(sessions.keep(&fixture.pairing, false).await);
         let pool = fake_pool(None, fixture.txid);
         let status = run_against_wallet(
             &fixture,
@@ -2591,7 +2624,7 @@ mod tests {
             ws.send(WsMessage::Text(receipt.into())).await.unwrap();
         });
         let pairing = saved_pairing(&Keys::generate(), [0x6c; 32], unix_now());
-        let mut connection = Connection::open(&relay_at(addr), pairing).await.unwrap();
+        let mut connection = Connection::open(&[relay_at(addr)], pairing).await.unwrap();
         let message = serde_json::json!({"action": "disconnect"});
         connection.send_last(&message).await;
         drop(connection);
@@ -2623,7 +2656,7 @@ mod tests {
             fixture.pairing.clone(),
             fixture.errand.clone(),
             &pool,
-            &relay_at(addr),
+            &[relay_at(addr)],
             None,
         )
         .await;
