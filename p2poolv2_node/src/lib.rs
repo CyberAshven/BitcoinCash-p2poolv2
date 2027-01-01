@@ -121,6 +121,7 @@ pub struct NodeRunner {
     stopping_rx: tokio::sync::oneshot::Receiver<()>,
     node_handle: NodeHandle,
     stratum_shutdown_tx: tokio::sync::oneshot::Sender<()>,
+    stratum_task: JoinHandle<()>,
     api_shutdown_tx: tokio::sync::oneshot::Sender<()>,
     electrum_shutdown: CancellationToken,
     electrum_task: Option<JoinHandle<()>>,
@@ -136,6 +137,7 @@ impl NodeRunner {
         let exit_sender = self.exit_sender;
         let node_handle = self.node_handle;
         let stratum_shutdown_tx = self.stratum_shutdown_tx;
+        let stratum_task = self.stratum_task;
         let api_shutdown_tx = self.api_shutdown_tx;
         let electrum_shutdown = self.electrum_shutdown;
         let electrum_task = self.electrum_task;
@@ -144,6 +146,13 @@ impl NodeRunner {
 
         let stop_all = async move |reason: ShutdownReason| -> ShutdownReason {
             info!("Node shutting down...");
+
+            //* The miners go first. The node would lose every share they found
+            //* after it has stopped.
+            let _ = stratum_shutdown_tx.send(());
+            if let Err(join_error) = stratum_task.await {
+                error!("Stratum server task failed: {join_error}");
+            }
 
             let metrics = metrics_handle.get_metrics().await;
             if let Err(e) = p2poolv2_lib::accounting::stats::pool_local_stats::save_pool_local_stats(
@@ -158,7 +167,6 @@ impl NodeRunner {
                 error!("Failed to shutdown node: {e}");
             }
 
-            let _ = stratum_shutdown_tx.send(());
             let _ = api_shutdown_tx.send(());
             electrum_shutdown.cancel();
             if let Some(electrum_task) = electrum_task {
@@ -708,7 +716,7 @@ async fn start_node(
         anchor_weights,
         takes_coinbase_only,
     });
-    tokio::spawn(async move {
+    let stratum_task = tokio::spawn(async move {
         let stratum_server_builder = StratumServerBuilder::default()
             .shutdown_rx(stratum_shutdown_rx)
             .emissions_tx(emissions_tx)
@@ -859,6 +867,7 @@ async fn start_node(
         stopping_rx,
         node_handle,
         stratum_shutdown_tx,
+        stratum_task,
         api_shutdown_tx,
         electrum_shutdown,
         electrum_task,
@@ -965,5 +974,43 @@ mod tests {
             .unwrap();
 
         assert_eq!(built.err(), Some(ExitCode::SUCCESS));
+    }
+
+    /// The last connections of the miners still hand shares to the node, so it
+    /// takes them until the Stratum server has ended.
+    #[tokio::test]
+    async fn the_node_stops_after_the_miners_have_left() {
+        let stats_dir = tempdir().unwrap();
+        let stats_dir = stats_dir.path().to_str().unwrap().to_string();
+        let node_handle = NodeHandle::new_for_test();
+        let (stratum_shutdown_tx, stratum_shutdown_rx) = tokio::sync::oneshot::channel();
+        let (api_shutdown_tx, _api_shutdown_rx) = tokio::sync::oneshot::channel();
+        let (_stopping_tx, stopping_rx) = tokio::sync::oneshot::channel();
+        let (answered_tx, answered_rx) = tokio::sync::oneshot::channel();
+        let node = node_handle.clone();
+        let stratum_task = tokio::spawn(async move {
+            stratum_shutdown_rx.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            answered_tx.send(node.get_peers().await.is_ok()).unwrap();
+        });
+        let runner = NodeRunner {
+            exit_sender: watch::Sender::new(ShutdownReason::Signal),
+            sig_handle: tokio::spawn(async {}),
+            stopping_rx,
+            node_handle: node_handle.clone(),
+            stratum_shutdown_tx,
+            stratum_task,
+            api_shutdown_tx,
+            electrum_shutdown: CancellationToken::new(),
+            electrum_task: None,
+            metrics_handle: metrics::start_metrics(stats_dir.clone()).await.unwrap(),
+            stats_dir,
+        };
+
+        let exit_code = runner.run().await;
+
+        assert_eq!(exit_code, ExitCode::SUCCESS);
+        assert!(answered_rx.await.unwrap(), "the node stopped first");
+        assert!(node_handle.get_peers().await.is_err(), "it has stopped now");
     }
 }

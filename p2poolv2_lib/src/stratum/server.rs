@@ -414,6 +414,7 @@ mod sv1;
 
 impl StratumServer {
     /// Start the Stratum server, accepting connections and spawning handlers.
+    /// Returns after a stop, once the miners' connections have ended.
     pub async fn start(
         &mut self,
         ready_tx: Option<oneshot::Sender<()>>,
@@ -460,6 +461,7 @@ impl StratumServer {
         // The SV2 listener stops when this sender sends or is dropped, which
         // happens when the accept loop below ends for any reason.
         let (sv2_stop_sender, sv2_stop_receiver) = watch::channel(());
+        let mut sv2_server = None;
         if let Some(sv2) = self.sv2.take() {
             let sv2_listener = sv2::bind(&self.hostname, sv2.port).await.map_err(
                 |bind_error| -> Box<dyn std::error::Error + Send> {
@@ -480,7 +482,7 @@ impl StratumServer {
                 version_mask: self.version_mask,
                 template_rx: template_rx.clone(),
             };
-            tokio::spawn(sv2::serve(
+            sv2_server = Some(tokio::spawn(sv2::serve(
                 sv2_listener,
                 Arc::clone(&connection_semaphore),
                 sv2.pool_transactions,
@@ -490,7 +492,7 @@ impl StratumServer {
                 sv2.anchor_weights,
                 sv2.takes_coinbase_only,
                 sv2_stop_receiver,
-            ));
+            )));
         }
 
         if let Some(ready_tx) = ready_tx {
@@ -518,6 +520,11 @@ impl StratumServer {
             info!("Shutdown signal received");
         }
         let _ = sv2_stop_sender.send(());
+        if let Some(sv2_server) = sv2_server
+            && let Err(failure) = sv2_server.await
+        {
+            error!("The Stratum V2 server failed: {failure}");
+        }
         Ok(())
     }
 
