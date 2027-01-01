@@ -725,10 +725,11 @@ order of a node's checks are in the porting specification
   them.
 - **Nodes ask for what they missed.** A node asks a peer for its notes when the
   peer joins, and one peer every ten minutes after that. A note dropped because
-  its key had no counted work yet is asked of the peer that sent it once more
-  when the next count, every 30 seconds, gives the key work, and forgotten if
-  it still has none, so a miner's first ticket is not left for the ten-minute
-  round.
+  its key had no counted work yet is asked of the first peer that sent it once
+  more when the next count, every 30 seconds, gives the key work, and
+  forgotten if it still has none, so a miner's first ticket is not left for
+  the ten-minute round; that round keeps its own ten-minute clock, and these
+  questions do not put it off.
 - **The relayer key is a dedicated key the node makes for itself**
   (`relayer_key_path`), a 32-byte secret key in a file only its owner can read;
   the node logs the share address that goes with it. It never reads a wallet

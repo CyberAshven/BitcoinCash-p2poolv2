@@ -695,8 +695,8 @@ pub struct NoteBook {
     outcomes: HashMap<Txid, (Result<Submitted, Refused>, u32)>,
     /// The ids each peer sent that no known commit names yet.
     early: HashMap<PeerId, Vec<Txid>>,
-    /// The peer to ask again about each key whose note came before its
-    /// work was counted, one entry for each key.
+    /// The first peer to ask again about each key whose note came before
+    /// its work was counted, one entry for each key.
     workless: VecDeque<(KeyHash, PeerId)>,
     arrivals: u64,
     /// The announced payload the service is checking.
@@ -923,7 +923,7 @@ impl NoteBook {
     fn ask(&mut self, peer: PeerId, now: Instant) {
         if let Some(known) = self.peers.get_mut(&peer) {
             known.asked = Some(now);
-            self.asked = Some(now);
+            self.asked.get_or_insert(now);
             self.send(peer, OutOfBandMessage::GetNotes);
             if let Some(offer) = self.offer.clone() {
                 self.send(peer, OutOfBandMessage::Offer(offer));
@@ -932,6 +932,7 @@ impl NoteBook {
     }
 
     fn ask_every_peer(&mut self, now: Instant) {
+        self.asked = Some(now);
         let peers: Vec<PeerId> = self.peers.keys().copied().collect();
         for peer in peers {
             self.ask(peer, now);
@@ -951,7 +952,8 @@ impl NoteBook {
 
     /// The share chain's work moved on. Keys that had no work yet and whose
     /// notes were dropped for that are looked at once more: their peer is
-    /// asked for its notes if the key now has work, and forgotten otherwise.
+    /// asked for its notes if the key now has work and this node was ready
+    /// before the count, and the entries are forgotten otherwise.
     pub fn on_work(&mut self, work: ShareWork, now: Instant) {
         let was_ready = self.is_ready();
         self.work = work;
@@ -961,7 +963,7 @@ impl NoteBook {
         }
         let mut asked_peers: Vec<PeerId> = Vec::with_capacity(self.workless.len());
         while let Some((key, peer)) = self.workless.pop_front() {
-            if !became_ready && self.work.worth(&key) > 0 && !asked_peers.contains(&peer) {
+            if was_ready && self.work.worth(&key) > 0 && !asked_peers.contains(&peer) {
                 self.ask(peer, now);
                 asked_peers.push(peer);
             }
@@ -1357,14 +1359,11 @@ impl NoteBook {
         self.ledger.allowance(key, worth, now)
     }
 
-    /// Remember `peer` as the one to ask again about `key`, whose note came
-    /// before its work was counted. One key has one entry; past
+    /// Remember `peer` as the first one to ask again about `key`, whose note
+    /// came before its work was counted. One key has one entry; past
     /// [`MAX_WORKLESS_KEYS`] the oldest goes.
     fn remember_workless(&mut self, key: KeyHash, peer: PeerId) {
-        if let Some(position) = self.workless.iter().position(|(known, _)| *known == key) {
-            if let Some((_, known)) = self.workless.get_mut(position) {
-                *known = peer;
-            }
+        if self.workless.iter().any(|(known, _)| *known == key) {
             return;
         }
         while self.workless.len() >= MAX_WORKLESS_KEYS {
@@ -2318,6 +2317,7 @@ impl NoteBook {
                 .min_by_key(|(id, peer)| (peer.asked, **id))
                 .map(|(id, _)| *id)
             {
+                self.asked = Some(now);
                 self.ask(peer, now);
             }
         }

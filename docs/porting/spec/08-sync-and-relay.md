@@ -990,7 +990,7 @@ offered until the next block only, unless a note announces it too.
 | The node takes a payload | `Notes` with its note, or `Inventory` with its id for an envelope's | Every peer that takes these messages, except those that announced it the same way |
 | A peer's handshake gives message version 3 | `GetNotes`; and `Inventory` of the envelopes' payloads it holds, if any | That peer |
 | The node first knows both the template and the last week's share work | `GetNotes` | Every such peer |
-| A work count gives a key work whose note was dropped when it had none | `GetNotes` | The peer that sent that note |
+| A work count gives a key work whose note was dropped when it had none (does not move the 10-minute round) | `GetNotes` | The first peer that sent that note |
 | Every 10 minutes | `GetNotes` | The peer asked longest ago |
 
 `GetNotes` waits until the node can judge a note, so a syncing node asks for
