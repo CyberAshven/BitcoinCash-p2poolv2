@@ -76,6 +76,68 @@ async fn test_node_handle_get_pplns_shares_channel_send_error() {
     assert_eq!(result.len(), 0);
 }
 
+/// Stop `workers` while one of them is busy: it blocks its thread, as one
+/// that computes does, until `go_on` lets it go on after the stop has begun.
+async fn stop_while_one_is_busy(
+    workers: &mut JoinSet<Result<(), String>>,
+    stop_first: &[AbortHandle],
+    go_on: std::sync::mpsc::Sender<()>,
+) -> Vec<WorkerExit> {
+    let (exits, ()) = tokio::join!(stop_workers(workers, stop_first), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        go_on.send(()).unwrap();
+    });
+    exits
+}
+
+/// A worker that is busy when the stop comes hands over what it holds: the
+/// worker it sends to ends after it. If both ended in one moment, it would
+/// find a closed channel and log that as a fault.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_worker_before_the_one_it_sends_to() {
+    let (work_tx, mut work_rx) = mpsc::channel::<()>(1);
+    let (busy_tx, busy_rx) = oneshot::channel();
+    let (go_on_tx, go_on_rx) = std::sync::mpsc::channel::<()>();
+    let (taken_tx, taken_rx) = oneshot::channel();
+    let mut workers = JoinSet::new();
+    let receiver = workers.spawn(async move {
+        while work_rx.recv().await.is_some() {}
+        Ok(())
+    });
+    let sender = workers.spawn(async move {
+        busy_tx.send(()).unwrap();
+        go_on_rx.recv().unwrap();
+        taken_tx.send(work_tx.send(()).await.is_ok()).unwrap();
+        Ok(())
+    });
+    busy_rx.await.unwrap();
+
+    stop_while_one_is_busy(&mut workers, &[sender, receiver], go_on_tx).await;
+
+    assert!(taken_rx.await.unwrap(), "the receiver ended first");
+    assert!(workers.is_empty());
+}
+
+/// What goes wrong in a worker during the stop is handed back for the log. A
+/// worker that was only aborted is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_fails_during_the_stop_is_reported() {
+    let (busy_tx, busy_rx) = oneshot::channel();
+    let (go_on_tx, go_on_rx) = std::sync::mpsc::channel::<()>();
+    let mut workers = JoinSet::new();
+    workers.spawn(std::future::pending());
+    workers.spawn(async move {
+        busy_tx.send(()).unwrap();
+        go_on_rx.recv().unwrap();
+        Err("store gone".to_string())
+    });
+    busy_rx.await.unwrap();
+
+    let exits = stop_while_one_is_busy(&mut workers, &[], go_on_tx).await;
+
+    assert!(matches!(exits.as_slice(), [Ok((_, Err(failure)))] if failure == "store gone"));
+}
+
 #[test]
 fn test_confirmed_tip_progressed_when_tip_changed() {
     let previous_tip =

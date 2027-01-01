@@ -46,17 +46,26 @@ loop: the handshake on connection, the sync-retry locator, and
 profiling ever shows loop stalls, move them to `spawn_blocking` or a worker.
 
 **Shutdown.** Every exit breaks the loop with a `StopReason` and runs one
-teardown, `shut_down`: it stops all workers (`JoinSet::shutdown`) and only
-then answers `Command::Shutdown`, or, for a fatal stop (worker failure, closed
-command channel), signals `stopping_tx`, which the node binary treats as an
-error exit. Workers are cancelled at their current await point; durable
-effects go through the StoreWriter's atomic batches and in-memory state is
-rebuilt on restart, so there is nothing to clean up.
+teardown, `shut_down`: it stops the per-peer services and then all workers,
+and only then answers `Command::Shutdown`, or, for a fatal stop (worker
+failure, closed command channel), signals `stopping_tx`, which the node binary
+treats as an error exit. Workers are cancelled at their current await point;
+durable effects go through the StoreWriter's atomic batches and in-memory
+state is rebuilt on restart, so there is nothing to clean up.
+
+A worker that is computing goes on to its next await point, and a send to a
+worker that is gone fails at once. So each one ends before those it sends to:
+the ResponseWorker, the EmissionWorker, the OrganiseWorker, the BlockReceiver,
+then the others together (`stop_first`). The OrganiseWorker and the
+ValidationWorker send to each other, so the checks of shares can find the
+OrganiseWorker gone. They take that as the stop, not as a fault
+(`hand_to_organise_worker`).
 
 ## Workers and Channels
 
 Heavy work runs on dedicated tasks, all spawned into the actor's `JoinSet`
-except the per-peer services and the StoreWriter thread:
+except the per-peer services, which the request-response handler holds in one
+of its own, and the StoreWriter thread:
 
 - **ResponseWorker** -- runs `handle_response` for inbound responses
   (`ShareHeaders` can mean up to `MAX_HEADERS_IN_RESPONSE` (600)
