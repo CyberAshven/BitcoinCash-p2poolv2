@@ -112,7 +112,8 @@ lines do.
 
 Nodes keep a bounded pool of signed share transactions, relay them and mine
 them in the shares they build; `p2poolv2_cli transactions submit` or
-`POST /share_transaction` hands one to a node. See
+`POST /share_transaction` hands one to a node, and the dashboard's page "Give
+shares away" makes one that gives shares to another address and hands it in. See
 [Trading shares for BCH](../atomic-swap/bch-share-trading.md#share-transactions-on-the-network).
 
 ## Life of a share output

@@ -207,7 +207,8 @@ port = 46884
 # ports are then for the login above alone, and for nobody while none is set.
 # The compose health check reads /health without a login, so set this too once
 # a login is set. Visitors can then also send transactions from the page "Get a
-# transaction mined" (docs/out-of-band/).
+# transaction mined" (docs/out-of-band/), and give away shares of their own with a
+# line signed in their wallet (docs/sharechain/signed-lines.md).
 # public_dashboard = false
 # Serve a self-hosted frontend build from this folder.
 # web_root = "/srv/p2pool-frontend"

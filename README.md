@@ -291,12 +291,15 @@ is in [docs/small-miners.md](docs/small-miners.md).
   `http://<api hostname>:<api port>/dashboard`,
   rendered in Rust with no scripts: pool, node and network hashrate,
   found blocks, the newest shares, per-miner pages
-  (`/dashboard/miner?address=` takes a payout or share address), and
+  (`/dashboard/miner?address=` takes a payout or share address),
+  "Give shares away", which moves shares to another address with a
+  signature from your own wallet
+  ([signed lines](docs/sharechain/signed-lines.md)), and
   "Get a transaction mined" for transactions that nodes do not pass on
   ([docs/out-of-band](docs/out-of-band/README.md)). With
   `auth_user` set it asks for the API login; set
-  `public_dashboard = true` for a public node, where visitors can send
-  such transactions too.
+  `public_dashboard = true` for a public node, where visitors can use
+  both pages too.
 
 - **Your own frontend:** `web_root` under `[api]` serves a static build
   that reads the JSON API. `p2poolv2_web` is one, in Rust compiled to

@@ -14,7 +14,9 @@ use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
 use p2poolv2_lib::node::actor::NodeHandle;
 use p2poolv2_lib::shares::bch_htlc::{HtlcContract, secret_hash};
 use p2poolv2_lib::shares::bch_trade::{Coin, TradeKey, build_lock_transaction};
-use p2poolv2_lib::shares::transaction_pool::{ShareTransactionPool, SubmitOutcome};
+use p2poolv2_lib::shares::transaction_pool::{
+    ShareTransactionPool, SubmitOutcome, TransactionSource,
+};
 use p2poolv2_lib::stratum::emission::Emission;
 use p2poolv2_lib::stratum::work::notify::NotifyCmd;
 use p2poolv2_lib::test_utils::{
@@ -132,7 +134,9 @@ async fn test_a_submitted_share_transaction_is_relayed_to_a_peer() {
     .unwrap();
     let txid = lock.compute_txid();
 
-    let outcome = node1.submit_share_transaction(lock).unwrap();
+    let outcome = node1
+        .submit_share_transaction(lock, TransactionSource::Local)
+        .unwrap();
     assert_eq!(outcome, SubmitOutcome::Accepted(txid));
 
     tokio::time::timeout(RELAY_TIMEOUT, async {

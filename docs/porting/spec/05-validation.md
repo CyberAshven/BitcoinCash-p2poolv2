@@ -517,7 +517,8 @@ The transaction that makes an output sets its coinbase root height
 The root height of an output that is not stored is unknown. Spent in a signed
 line, it leaves the output of its own place unknown; spent in any other
 transaction, it leaves every output unknown. A stored output of unknown height
-passes it on in the same way. Point 4 refuses all of these when they are spent.
+passes it on in the same way. Point 3 refuses a spend of an output that is not
+stored, and point 4 one of an output whose height is unknown.
 
 A port MUST keep the same heights. Points 5 and 6 compare them, and from share
 version 4 on a signed line names them: with another height a port writes another

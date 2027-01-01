@@ -18,6 +18,7 @@
 
 pub(crate) mod assets;
 pub(crate) mod chart;
+pub(crate) mod give_shares;
 pub(crate) mod history;
 pub(crate) mod out_of_band;
 pub(crate) mod pages;
@@ -107,6 +108,7 @@ pub(crate) fn router(
         )
         .merge(out_of_band::visit::page_route())
         .merge(out_of_band::login::connect_route())
+        .merge(give_shares::page_route())
         .with_state(Arc::new(DashboardState {
             app,
             history,

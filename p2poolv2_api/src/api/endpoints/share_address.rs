@@ -88,7 +88,7 @@ pub struct MinerLogin {
 
 /// The hash of the key `address` names: a share address, or a P2PKH CashAddr
 /// with or without its prefix. The error says why it names none.
-pub(super) fn owner_key(address: &str, share_network: BchShareNetwork) -> Result<[u8; 20], String> {
+pub(crate) fn owner_key(address: &str, share_network: BchShareNetwork) -> Result<[u8; 20], String> {
     let script = match parse_bitcoin_cash_miner(address, share_network)? {
         MinerAddress::ShareOwner(owner) => owner.script_pubkey(),
         MinerAddress::Payout(payout) => payout.as_script().to_owned(),

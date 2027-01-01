@@ -73,7 +73,8 @@ nav[aria-label="breadcrumb"] ul {
 }
 /* A long value in a panel's text, such as the trusted share, breaks where the
    card ends. */
-.panel p code {
+.panel p code,
+.verdict code {
   overflow-wrap: anywhere;
 }
 .payout-note {
@@ -1556,7 +1557,7 @@ tr.uncle-row {
   color: var(--pico-muted-color);
 }
 .transaction-form textarea,
-.transaction-form input {
+.transaction-form input:not([type="checkbox"]) {
   font-family: var(--pico-font-family-monospace);
   font-size: 0.75rem;
   line-height: 1.4;
@@ -1565,7 +1566,7 @@ tr.uncle-row {
   margin: 0.2rem 0 0;
   word-break: break-all;
 }
-.transaction-form input {
+.transaction-form input:not([type="checkbox"]) {
   margin-bottom: 0.7rem;
 }
 .transaction button,
@@ -1584,6 +1585,27 @@ tr.uncle-row {
 /* One click takes all of an id, an address or a line to sign. */
 .transaction-form .form-note .mono {
   word-break: break-all;
+  user-select: all;
+}
+/* On a phone the list of shares is wider than the screen: its table moves
+   sideways, and each share keeps one row. */
+.shares-to-give td,
+.shares-to-give th {
+  white-space: nowrap;
+}
+/* The line that gives shares away is what their owner has to read, so it
+   breaks between words. */
+.transaction-form .line-to-sign {
+  font-size: 0.78rem;
+  line-height: 1.6;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--pico-border-color);
+  border-radius: 0.45rem;
+  background: var(--pico-code-background-color);
+  overflow-wrap: anywhere;
+}
+.transaction-form .line-to-sign,
+.transaction-form p code {
   user-select: all;
 }
 .transaction-form details,
