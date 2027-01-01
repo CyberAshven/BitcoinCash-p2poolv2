@@ -1307,13 +1307,16 @@ genesis re-pin.
 - CashConnect wallets can pair with the node. It named the network as
   WalletConnect does (`bch:bitcoincash`), while CashConnect takes the address
   prefix alone, so Cashonize refused every pairing and asked for a wallet on
-  another network.
+  another network. A pairing link also works once more after the wallet's user
+  has declined it.
 - A CashConnect wallet hears when a connection is over. It went on showing
-  P2Poolv2 as connected.
+  P2Poolv2 as connected. The operator's pairing stays when the user refuses one
+  request, as it does with the other two.
 - Two tickets of an operator over one WizardConnect pairing no longer get in
   each other's way. Two requests of the same second had the same number, so one
   of them failed, and a ticket that ended later could keep a pairing that the
-  other one had just dropped.
+  other one had just dropped. Over CashConnect, it could drop the wallet that a
+  newer ticket had paired.
 - A ticket that waits for an earlier one over the same WalletConnect pairing
   shows a pairing code of its own as soon as that pairing is gone. Only the
   first in the line did, and the others waited for its wallet too. After 25
@@ -1323,7 +1326,8 @@ genesis re-pin.
   messages, for which every later ticket failed for up to a week. It stays when
   the relay only has too much to do.
 - A wallet's relay that stops reading is given up after 15 seconds, and a
-  WalletConnect relay that sends without end no longer fills the node's memory.
+  WalletConnect or CashConnect relay that sends without end no longer fills the
+  node's memory.
 - Wallets show the picture of P2Poolv2 beside its name.
 - A node that syncs no longer drops honest peers over an uncle at the height of
   a trusted share. The node refuses that uncle, and every honest peer serves it.
