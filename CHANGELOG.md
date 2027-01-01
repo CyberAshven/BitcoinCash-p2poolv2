@@ -1346,8 +1346,8 @@ genesis re-pin.
   stores the shares that still wait before it stops. The next start checks those
   that are on its share chain. A second share with the same parent is stored
   too, but it does not count when the stop came before its check. Each of the
-  two waits ends after five seconds. The log says when that was too short, and
-  when a share could not be stored any more.
+  two waits ends after five seconds at most. The log says when that was too
+  short, and when a share could not be stored any more.
 - A node restarted in the middle of its first share-chain sync now finishes it.
   With more than 512 shares stored but not yet validated, it confirmed 512 of
   them after every start and then hardly any, and its log filled with
