@@ -429,6 +429,10 @@ pub struct BuiltInTrustedShare {
     pub hash: &'static str,
     /// Share header timestamp in Unix seconds.
     pub time: u64,
+    /// The store format (`STORE_FORMAT_VERSION`) of the chain the share lies
+    /// on. A rule change that starts the share chain anew raises the format,
+    /// and a share of the chain before it must leave the release.
+    pub store_format: u32,
 }
 
 impl BuiltInTrustedShare {
@@ -511,13 +515,16 @@ impl fmt::Display for TrustedShare {
 /// every release.
 pub const BUILTIN_TRUSTED_SHARE_MAINNET: Option<BuiltInTrustedShare> = None;
 
-/// Verified confirmed chipnet share (height 107,595, over 8,640 shares below
-/// the tip on 2026-12-31; header time 2026-12-30 11:17:46 UTC).
-pub const BUILTIN_TRUSTED_SHARE_CHIPNET: Option<BuiltInTrustedShare> = Some(BuiltInTrustedShare {
-    height: 107_595,
-    hash: "142f6156eab3e7189166a995581a1c2cb5af7ebe8656d21892b6dfb184d17d9b",
-    time: 1_798_629_466,
-});
+/// When chipnet's share chain last started anew, in Unix seconds
+/// (2027-01-01 00:00 UTC). A share can be built in once 8,640 others lie on
+/// it, so the release workflow lets a release go without one for the first
+/// 7 days of a chain. It reads the number from this line.
+pub const CHIPNET_SHARE_CHAIN_STARTED: u64 = 1_798_761_600;
+
+/// None while the chipnet share chain is young: it started anew at share
+/// version 1, and every node would stop at a share built in from the chain
+/// before it. The next release sets a share of the new chain.
+pub const BUILTIN_TRUSTED_SHARE_CHIPNET: Option<BuiltInTrustedShare> = None;
 
 /// Scalenet reorgs back to height 10,000 periodically and has no permanent
 /// share chain.
@@ -550,6 +557,14 @@ pub fn resolve_trusted_shares(
         None
     };
     let operator = configured.map(TrustedShare::parse).transpose()?;
+    merge_trusted_shares(built_in, operator)
+}
+
+/// The built-in share and the operator's, whichever are there, by height.
+fn merge_trusted_shares(
+    built_in: Option<TrustedShare>,
+    operator: Option<TrustedShare>,
+) -> Result<Vec<TrustedShare>, ConfigError> {
     let mut resolved = Vec::with_capacity(2);
     match (built_in, operator) {
         (Some(built_in_share), Some(operator_share))

@@ -70,8 +70,6 @@ pub(crate) struct Choice {
     pub(crate) ticked: HashSet<String>,
     /// The address that gets them, as it was typed.
     pub(crate) to: String,
-    /// The version of the share chain while it takes no signed lines yet.
-    pub(crate) version_without_lines: Option<u32>,
 }
 
 /// The line to sign, and what it is made of.
@@ -188,21 +186,19 @@ fn list_href(owner: &str, newest: u32) -> String {
 }
 
 fn choose(view: &GiveView, choice: &Choice) -> Html {
-    let can_give = choice.version_without_lines.is_none() && !choice.shares.is_empty();
     html! {
-        @if let Some(version) = choice.version_without_lines { (not_yet(version)) }
         @if choice.shares.is_empty() {
             p.empty-state {
                 "This address has no share to give away. It has " (count_of(choice.total as u64, "share"))
                 " in all, and one can move " (DEEP_ENOUGH) "."
             }
-        } @else if can_give {
+        } @else {
             //* Or Firefox ticks the same rows again after a reload, and by then
             //* they may be other shares.
             form.transaction-form method="post" action=(PAGE) autocomplete="off" {
                 input type="hidden" name="from" value=(view.from);
                 input type="hidden" name="newest" value=(choice.newest);
-                (shares_table(view, choice, true))
+                (shares_table(view, choice))
                 label for="give-to" { "Address that gets them" }
                 input #give-to type="text" name="to" required autocomplete="off"
                     autocapitalize="off" spellcheck="false"
@@ -214,8 +210,6 @@ fn choose(view: &GiveView, choice: &Choice) -> Html {
                 }
                 button.btn-primary type="submit" { "Write the line to sign" }
             }
-        } @else {
-            div.transaction-form { (shares_table(view, choice, false)) }
         }
         @if let Some(older) = choice.older {
             nav.more-row aria-label="Pages" {
@@ -225,40 +219,24 @@ fn choose(view: &GiveView, choice: &Choice) -> Html {
     }
 }
 
-/// Why nothing can be given away on a share chain at `version`.
-fn not_yet(version: u32) -> Html {
-    verdict(
-        "wait",
-        "Not yet.",
-        html! {
-            "The share chain takes signed lines from share version 4 on, and it is at version " (version)
-            ". It moves on by itself about three days after nearly all of the pool's work comes from nodes "
-            "that are up to date. Until then this page only shows the shares."
-        },
-    )
-}
-
-/// The shares of one page, with a box to tick if they can be given away.
-fn shares_table(view: &GiveView, choice: &Choice, has_boxes: bool) -> Html {
+/// The shares of one page, with a box to tick for each that can move.
+fn shares_table(view: &GiveView, choice: &Choice) -> Html {
     let here = list_href(&view.from, choice.newest);
     html! {
         p.form-note {
             "This address has " (count_of(choice.total as u64, "share")) " in all. The newest are not listed: "
-            "one can move " (DEEP_ENOUGH) "."
-            @if has_boxes {
-                " One line gives away up to " (SHARES_A_PAGE) " shares of this page. "
-                a href={ (here) "&all=1" } { "Tick all" } " · " a href=(here) { "Untick all" }
-            }
+            "one can move " (DEEP_ENOUGH) ". One line gives away up to " (SHARES_A_PAGE)
+            " shares of this page. "
+            a href={ (here) "&all=1" } { "Tick all" } " · " a href=(here) { "Untick all" }
         }
         div.table-x {
             table.table.shares-to-give {
                 thead {
                     tr {
-                        @if has_boxes { th { "Give" } }
-                        th { "Height" } th { "Paid now" } th { "Can move for" } th { "Difficulty" } th { "Share" }
+                        th { "Give" } th { "Height" } th { "Paid now" } th { "Can move for" } th { "Difficulty" } th { "Share" }
                     }
                 }
-                tbody { @for share in &choice.shares { (share_row(share, choice, has_boxes)) } }
+                tbody { @for share in &choice.shares { (share_row(share, choice)) } }
             }
         }
         p.form-note {
@@ -268,7 +246,7 @@ fn shares_table(view: &GiveView, choice: &Choice, has_boxes: bool) -> Html {
     }
 }
 
-fn share_row(share: &ShareOutput, choice: &Choice, has_boxes: bool) -> Html {
+fn share_row(share: &ShareOutput, choice: &Choice) -> Html {
     let obstacle = share.height_to_move(choice.next_height).err();
     let height = share
         .coinbase_root_height
@@ -276,13 +254,11 @@ fn share_row(share: &ShareOutput, choice: &Choice, has_boxes: bool) -> Html {
     let right = share.payout_right.as_ref();
     html! {
         tr {
-            @if has_boxes {
-                td {
-                    @if obstacle.is_none() {
-                        input type="checkbox" name="share" value=(share.outpoint)
-                            aria-label={ "The share at height " (height) }
-                            checked[choice.ticked.contains(&share.outpoint)];
-                    }
+            td {
+                @if obstacle.is_none() {
+                    input type="checkbox" name="share" value=(share.outpoint)
+                        aria-label={ "The share at height " (height) }
+                        checked[choice.ticked.contains(&share.outpoint)];
                 }
             }
             td { (height) }
@@ -362,7 +338,8 @@ fn sent_answer(sent: &Sent) -> Html {
             html! {
                 "It was not sent here, or this node dropped it: after a restart, after three hours without a "
                 "share that took it, or because its pool was full. Or one of the shares moved another way first, "
-                "and the gift is void. " a href=(PAGE) { "Look at the shares again" } " to see which are still "
+                "and the gift is void. Or a share took it more than about four weeks ago, and this node no longer "
+                "keeps what that share carried. " a href=(PAGE) { "Look at the shares again" } " to see which are still "
                 "there. As long as all of them are, another node can still carry the gift out. To call it off, "
                 "give one of them to another address of your own."
             },

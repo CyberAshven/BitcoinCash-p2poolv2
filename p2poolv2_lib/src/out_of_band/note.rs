@@ -29,7 +29,7 @@
 //! cannot be passed off as a request when it was a note, or the other way. The
 //! signed message digest uses Bitcoin's prefix, not the share chain's, so no
 //! message signature is ever that of a share transaction signed with a key.
-//! From share version 4 on, a line that moves shares has the same prefix
+//! A line that moves shares has the same prefix
 //! ([`crate::shares::bch_message_spend`]), and the words keep the two apart:
 //! after the genesis tag a ticket says "my shares", and such a line "give",
 //! "lock", "claim" or "take back".

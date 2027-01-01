@@ -206,11 +206,10 @@ share-chain transaction to a node, which relays and mines it.
 
 `bch-trade line` does the share chain's part without the key: the owner's
 wallet signs a line of text with "Sign message"
-(`docs/sharechain/signed-lines.md`). The share chain accepts such a transaction
-from share version 4 on, which its miners vote in by upgrading their nodes. The
-line names each share by its height, so `--coin` takes that too: `outpoint`,
-`units` and `coinbase_root_height` of `GET /share_utxos`, with colons between
-them. To give shares away the command is not needed: the dashboard of a node has
+(`docs/sharechain/signed-lines.md`). The line names each share by its height, so
+`--coin` takes that too: `outpoint`, `units` and `coinbase_root_height` of
+`GET /share_utxos`, with colons between them. To give shares away the command
+is not needed: the dashboard of a node has
 the page "Give shares away" for that (`/dashboard/give`).
 
 ```sh

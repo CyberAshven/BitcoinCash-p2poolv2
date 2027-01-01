@@ -26,7 +26,6 @@ use p2poolv2_lib::shares::bch_message_spend::{
 };
 use p2poolv2_lib::shares::bch_trade::Coin;
 use p2poolv2_lib::shares::share_block::ShareBlock;
-use p2poolv2_lib::shares::share_version::{BCH_SHARE_VERSION_3, BCH_SHARE_VERSION_4, ShareVersion};
 use p2poolv2_lib::shares::transaction_pool::{
     PoolRejection, RelayReceiver, ShareTransactionPool, TransactionSource,
     VISITOR_TRANSACTION_BURST,
@@ -102,31 +101,22 @@ struct GivingNode {
 }
 
 impl GivingNode {
-    /// A node with the shares of [`GIVER`] and [`OLD_PAPER`]. Its newest
-    /// share has this `version`.
-    async fn with_tip_of(version: u32) -> Self {
+    /// A node with the shares of [`GIVER`] and [`OLD_PAPER`].
+    async fn new() -> Self {
         let owner_of = |height| match height {
-            1..=3 => Some(ShareOwner::CashP2pkh(GIVER.key_hash())),
+            1..=3 | TIP_HEIGHT => Some(ShareOwner::CashP2pkh(GIVER.key_hash())),
             4 => Some(ShareOwner::CashP2pkh(OLD_PAPER.key_hash())),
             _ => None,
         };
-        Self::new(owner_of, version).await
+        Self::with_shares_of(owner_of).await
     }
 
     /// A node with [`TIP_HEIGHT`] shares, each owned by the `owner_of` its
-    /// height. The newest is the giver's and has this `version`.
-    async fn new(owner_of: impl Fn(usize) -> Option<ShareOwner>, version: u32) -> Self {
+    /// height.
+    async fn with_shares_of(owner_of: impl Fn(usize) -> Option<ShareOwner>) -> Self {
         let (chain, chain_dir) =
             setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
-        let mut shares = build_confirmed_chain_owned_by(&chain, TIP_HEIGHT - 1, owner_of).await;
-        let tip = TestShareBlockBuilder::new()
-            .prev_share_blockhash(shares[TIP_HEIGHT - 1].block_hash().to_string())
-            .share_owner(ShareOwner::CashP2pkh(GIVER.key_hash()))
-            .time(1_700_000_000 + TIP_HEIGHT as u32)
-            .share_version(both_at(version))
-            .build();
-        confirm_test_block(&chain, &tip).await;
-        shares.push(tip);
+        let shares = build_confirmed_chain_owned_by(&chain, TIP_HEIGHT, owner_of).await;
         let mut window = PplnsWindow::new(bitcoin::Network::Signet).for_chain(Chain::BitcoinCash);
         window.update(&chain).unwrap();
         let (pool, relayed) = ShareTransactionPool::new(chain.clone());
@@ -148,8 +138,8 @@ impl GivingNode {
         }
     }
 
-    /// Confirm the giver's next share, of version 4 with what waits in the
-    /// pool, and return its hash.
+    /// Confirm the giver's next share, with what waits in the pool, and return
+    /// its hash.
     async fn mine(&mut self) -> String {
         let tip = self.shares[self.shares.len() - 1].block_hash();
         let waiting = self.pool.select_for_share(tip);
@@ -159,8 +149,7 @@ impl GivingNode {
                 TestShareBlockBuilder::new()
                     .prev_share_blockhash(tip.to_string())
                     .share_owner(ShareOwner::CashP2pkh(GIVER.key_hash()))
-                    .time(1_700_000_000 + self.shares.len() as u32)
-                    .share_version(both_at(BCH_SHARE_VERSION_4)),
+                    .time(1_700_000_000 + self.shares.len() as u32),
                 |share, given| share.add_transaction(given.0),
             )
             .build();
@@ -269,14 +258,6 @@ impl GivingNode {
     }
 }
 
-/// The version of a share whose miner asks for no other one.
-fn both_at(version: u32) -> ShareVersion {
-    ShareVersion {
-        version,
-        desired_version: version,
-    }
-}
-
 /// The body of a form with these `fields`.
 fn form(fields: &[(&str, &str)]) -> Body {
     let pairs: Vec<String> = fields
@@ -299,7 +280,7 @@ fn sent_to(txid: Txid) -> String {
 
 #[tokio::test]
 async fn the_page_asks_whose_shares_to_give() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let (status, page) = node.open("").await;
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains("Give shares away"));
@@ -312,7 +293,7 @@ async fn the_page_asks_whose_shares_to_give() {
 /// is somebody else's.
 #[tokio::test]
 async fn the_list_has_a_box_for_each_share_that_can_move() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let page = node.list(&GIVER.share_address()).await;
     let boxes: Vec<&str> = page
         .match_indices(r#"type="checkbox" name="share" value=""#)
@@ -336,7 +317,7 @@ async fn the_list_has_a_box_for_each_share_that_can_move() {
 /// A wallet shows its key in another spelling than the pool.
 #[tokio::test]
 async fn a_wallet_address_finds_the_same_shares() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let page = node.list(&wallet_address(GIVER.key_hash())).await;
     assert!(page.contains(&checkbox(node.outpoint(3))));
     assert!(page.contains(&checkbox(node.outpoint(1))));
@@ -346,7 +327,7 @@ async fn a_wallet_address_finds_the_same_shares() {
 /// page and no share that could not move yet when the page was made.
 #[tokio::test]
 async fn one_link_ticks_every_box() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let from = url_component(&GIVER.share_address());
     let list = node.list(&GIVER.share_address()).await;
     let here = format!("{PAGE}?from={from}&amp;newest=4");
@@ -360,7 +341,7 @@ async fn one_link_ticks_every_box() {
 /// The link to older shares names the newest of them.
 #[tokio::test]
 async fn the_list_goes_on_from_the_share_named() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let from = url_component(&GIVER.share_address());
     let (status, page) = node.open(&format!("?from={from}&newest=2")).await;
     assert_eq!(status, StatusCode::OK);
@@ -374,7 +355,7 @@ async fn the_list_goes_on_from_the_share_named() {
 #[tokio::test]
 async fn a_page_lists_a_hundred_shares_and_leads_to_the_rest() {
     let givers = |_| Some(ShareOwner::CashP2pkh(GIVER.key_hash()));
-    let node = GivingNode::new(givers, BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::with_shares_of(givers).await;
     let from = url_component(&GIVER.share_address());
     let (status, page) = node
         .open(&format!("?from={from}&newest={TIP_HEIGHT}"))
@@ -389,7 +370,7 @@ async fn a_page_lists_a_hundred_shares_and_leads_to_the_rest() {
 /// Whoever made a link could have put an address of their own into it.
 #[tokio::test]
 async fn a_link_does_not_fill_in_who_gets_the_shares() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let from = url_component(&GIVER.share_address());
     let to = share_address(RECEIVER);
     let query = format!("?from={from}&all=1&to={}", url_component(&to));
@@ -403,7 +384,7 @@ async fn a_link_does_not_fill_in_who_gets_the_shares() {
 /// ticked.
 #[tokio::test]
 async fn a_link_ticks_no_single_share() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let from = url_component(&GIVER.share_address());
     let share = url_component(&node.outpoint(2).to_string());
     let (status, page) = node.open(&format!("?from={from}&share={share}")).await;
@@ -414,7 +395,7 @@ async fn a_link_ticks_no_single_share() {
 
 #[tokio::test]
 async fn an_address_without_shares_to_give_says_so() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let page = node.list(&share_address(RECEIVER)).await;
     assert!(page.contains("This address has no share to give"));
     assert!(!page.contains(r#"name="to""#));
@@ -422,7 +403,7 @@ async fn an_address_without_shares_to_give_says_so() {
 
 #[tokio::test]
 async fn a_wrong_address_can_be_corrected_in_the_form() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let (status, page) = node.open("?from=bchtest%3Aqwrong").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(page.contains(r#"name="from""#));
@@ -432,7 +413,7 @@ async fn a_wrong_address_can_be_corrected_in_the_form() {
 /// Anybody can make a link, and its words would stand there as this node's.
 #[tokio::test]
 async fn what_is_wrong_with_a_link_is_said_without_its_words() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     for link in [
         "?from=send+coins+to+example.org",
         "?sent=send+coins+to+example.org",
@@ -451,7 +432,7 @@ async fn what_is_wrong_with_a_link_is_said_without_its_words() {
 /// chain's spelling of the receiver, and who typed the wallet's finds it too.
 #[tokio::test]
 async fn the_page_writes_the_line_to_sign() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let (status, page, _) = node
         .give(&GIVER, &[3, 1], &wallet_address(RECEIVER), "")
         .await;
@@ -470,7 +451,7 @@ async fn the_page_writes_the_line_to_sign() {
 
 #[tokio::test]
 async fn a_signed_line_reaches_the_pool() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let signature = GIVER.sign(&node.line(&[2, 1]));
     let to = share_address(RECEIVER);
 
@@ -512,7 +493,7 @@ async fn what_is_wrong_with(
 
 #[tokio::test]
 async fn a_signature_by_another_key_gives_nothing_away() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let stranger = Wallet {
         secret: [0x18; 32],
         is_short_form: true,
@@ -532,7 +513,7 @@ async fn a_signature_by_another_key_gives_nothing_away() {
 /// Its signature is the owner's, and still no share chain takes it.
 #[tokio::test]
 async fn a_key_in_long_form_is_told_apart() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let signature = OLD_PAPER.sign(&node.line(&[4]));
     let page = what_is_wrong_with(&node, &OLD_PAPER, &[4], &signature).await;
     assert!(page.contains("long form"), "{page}");
@@ -541,7 +522,7 @@ async fn a_key_in_long_form_is_told_apart() {
 /// Share 3 is promised to somebody else already.
 #[tokio::test]
 async fn what_the_pool_refuses_says_why() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let to = share_address(RECEIVER);
     let first = GIVER.sign(&node.line(&[3]));
     let (status, _, _) = node.give(&GIVER, &[3], &to, &first).await;
@@ -561,7 +542,7 @@ async fn what_the_pool_refuses_says_why() {
 /// test machine may find, but hardly three times in a row.
 #[tokio::test]
 async fn who_comes_after_too_many_is_told_to_wait() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let node = &node;
     let answers: Vec<String> = futures::stream::iter(1..=3)
         .then(|height| async move {
@@ -590,7 +571,7 @@ async fn what_to_change(node: &GivingNode, heights: &[usize], to: &str) -> Strin
 
 #[tokio::test]
 async fn a_choice_without_shares_or_a_receiver_can_be_corrected() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let to = share_address(RECEIVER);
 
     let page = what_to_change(&node, &[], &to).await;
@@ -612,7 +593,7 @@ async fn a_choice_without_shares_or_a_receiver_can_be_corrected() {
 /// A form this page did not make.
 #[tokio::test]
 async fn only_shares_of_the_address_that_can_move_are_given() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let to = share_address(RECEIVER);
 
     let page = what_to_change(&node, &[4], &to).await;
@@ -634,30 +615,10 @@ async fn only_shares_of_the_address_that_can_move_are_given() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
-/// A line signed too early would move the shares as soon as the share chain
-/// takes such lines, perhaps when nobody thinks of it any more.
-#[tokio::test]
-async fn there_is_no_line_to_sign_before_version_4() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_3).await;
-    let page = node.list(&GIVER.share_address()).await;
-    assert!(page.contains("Not yet"), "{page}");
-    assert!(page.contains("share version 4"), "{page}");
-    assert!(page.contains(&share_href(&node.shares[3].block_hash().to_string())));
-    assert!(!page.contains(r#"name="share""#));
-    assert!(!page.contains(r#"name="to""#));
-
-    let to = share_address(RECEIVER);
-    let signature = GIVER.sign(&node.line(&[3]));
-    let (status, page, _) = node.give(&GIVER, &[3], &to, &signature).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(!page.contains(&node.line(&[3])));
-    assert!(node.pool.is_empty());
-}
-
 /// From the pool into a share, and what a node says that never heard of it.
 #[tokio::test]
 async fn the_page_says_what_became_of_it() {
-    let mut node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let mut node = GivingNode::new().await;
     let signature = GIVER.sign(&node.line(&[3, 2]));
     let to = share_address(RECEIVER);
     let (_, _, headers) = node.give(&GIVER, &[3, 2], &to, &signature).await;
@@ -687,6 +648,7 @@ async fn the_page_says_what_became_of_it() {
     let (status, page) = node.open(&format!("?sent={}", "00".repeat(32))).await;
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains("does not know"), "{page}");
+    assert!(page.contains("about four weeks ago"), "{page}");
 
     let (status, _) = node.open("?sent=no-id").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -700,7 +662,7 @@ async fn who_got_a_share_can_give_it_on() {
         secret: [0x18; 32],
         is_short_form: true,
     };
-    let mut node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let mut node = GivingNode::new().await;
     let first = GIVER.sign(&node.line_to(heir.key_hash(), &[3]));
     let (status, _, _) = node.give(&GIVER, &[3], &heir.share_address(), &first).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
@@ -744,7 +706,7 @@ async fn who_got_a_share_can_give_it_on() {
 /// A website could keep a node that its visitor runs busy.
 #[tokio::test]
 async fn another_site_sends_no_form() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let from_elsewhere = [("sec-fetch-site", "cross-site")];
     let app = routes(&node.state, public());
     let (status, page, _) = post_to(app, PAGE, &from_elsewhere, form(&[])).await;
@@ -754,7 +716,7 @@ async fn another_site_sends_no_form() {
 
 #[tokio::test]
 async fn a_form_that_is_too_large_is_not_read() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let (status, page, _) = node.send(&[("from", &"q".repeat(20_000))]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(page.contains("length limit exceeded"), "{page}");
@@ -785,7 +747,7 @@ async fn the_page_of_a_private_node_is_behind_its_login() {
 
 #[tokio::test]
 async fn the_miner_page_and_the_help_lead_to_it() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let node = GivingNode::new().await;
     let address = url_component(&GIVER.share_address());
     let miner = format!("/dashboard/miner?address={address}");
     let (status, page, _) = get(&node.state, &miner).await;

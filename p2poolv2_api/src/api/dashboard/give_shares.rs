@@ -224,17 +224,6 @@ fn line_chain(state: &AppState) -> Result<LineChain, ApiError> {
     })
 }
 
-/// The version of the share chain while it takes no signed lines yet.
-async fn version_without_lines(state: &Arc<AppState>) -> Result<Option<u32>, ApiError> {
-    let tip = read_store(state, |state| {
-        state.chain_store_handle.get_chain_tip_header()
-    })
-    .await?
-    .map_err(read_error)?;
-    let version = tip.share_version;
-    Ok((!version.carries_signed_lines()).then_some(version.version))
-}
-
 /// The shares of `owner` to choose from, as `order` left them.
 async fn choose(
     state: &Arc<AppState>,
@@ -242,7 +231,6 @@ async fn choose(
     owner: [u8; 20],
     trouble: Option<String>,
 ) -> Result<Response, ApiError> {
-    let version_without_lines = version_without_lines(state).await?;
     let rights = rights_at_tip(state).await?;
     let next_height = rights.anchor_height.saturating_add(1);
     let newest_that_can_move =
@@ -267,7 +255,6 @@ async fn choose(
         next_height,
         ticked,
         to: order.to.clone(),
-        version_without_lines,
     });
     Ok(reply(state, order, step, trouble))
 }
@@ -292,9 +279,6 @@ async fn sign(
     owner: [u8; 20],
 ) -> Result<Response, ApiError> {
     let refused = |reason: &str| ApiError::BadRequest(reason.to_string());
-    if version_without_lines(state).await?.is_some() {
-        return Err(refused("This share chain takes no signed lines yet."));
-    }
     if order.ticked.is_empty() {
         return Err(refused("Tick the shares to give away."));
     }

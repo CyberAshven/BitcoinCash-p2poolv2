@@ -33,7 +33,6 @@
 use crate::pool_difficulty::{U512, target_to_u512, u512_to_target};
 use crate::shares::canonical_compact::is_canonical_compact;
 use crate::shares::share_block::ShareHeader;
-use crate::shares::share_version::BCH_SHARE_VERSION_2;
 use crate::shares::weak::next_weak_ratio;
 use bitcoin::{CompactTarget, Target, Work};
 use std::fmt;
@@ -181,12 +180,11 @@ pub enum BandError {
     /// The share's weak ratio is not one step from its parent's
     /// (`shares::weak::next_weak_ratio`).
     WeakRatio { declared: u32, expected: u32 },
-    /// The `bits` of a share of version 2 or newer are not the canonical
-    /// compact form of a target above zero (`shares::canonical_compact`).
+    /// The share's `bits` are not the canonical compact form of a target
+    /// above zero (`shares::canonical_compact`).
     NonCanonicalBits { bits: u32 },
-    /// The `wanted_bits` of a share of version 2 or newer are not the
-    /// canonical compact form of a target above zero
-    /// (`shares::canonical_compact`).
+    /// The share's `wanted_bits` are not the canonical compact form of a
+    /// target above zero (`shares::canonical_compact`).
     NonCanonicalWantedBits { wanted_bits: u32 },
 }
 
@@ -239,8 +237,8 @@ impl std::error::Error for BandError {}
 /// The target the share's node wanted, `wanted_bits`, is a signal only and
 /// makes no share invalid: harder than the cap allows it moves the next
 /// share's cap up, and easier than the share's own target it asks for an
-/// easier weak target (`shares::weak::weak_share_asks`). From share version 2
-/// on, both targets must be canonical compact forms, which is checked first
+/// easier weak target (`shares::weak::weak_share_asks`). Both targets must be
+/// canonical compact forms, which is checked first
 /// ([`check_canonical_targets`]).
 ///
 /// The share's weak ratio, the second state each Bitcoin Cash share carries
@@ -280,14 +278,12 @@ pub fn check_share_band(header: &ShareHeader, parent: &ParentBand) -> Result<(),
     }
 }
 
-/// The `bits` and `wanted_bits` of a share of version 2 or newer are each the
-/// canonical compact form of a target above zero ([`is_canonical_compact`]).
-/// A share of version 1 is taken as it is. `asert_bits` needs no check: it
-/// must equal the ASERT target from the parent, which is always canonical.
+/// A share's `bits` and `wanted_bits` are each the canonical compact form of
+/// a target above zero ([`is_canonical_compact`]). `asert_bits` needs no
+/// check: it must equal the ASERT target from the parent, which is always
+/// canonical.
 fn check_canonical_targets(header: &ShareHeader) -> Result<(), BandError> {
-    if header.share_version.version < BCH_SHARE_VERSION_2 {
-        Ok(())
-    } else if !is_canonical_compact(header.bits) {
+    if !is_canonical_compact(header.bits) {
         Err(BandError::NonCanonicalBits {
             bits: header.bits.to_consensus(),
         })
@@ -384,7 +380,6 @@ fn harder_of(first: CompactTarget, second: CompactTarget) -> CompactTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shares::share_version::ShareVersion;
     use crate::shares::weak::{GENESIS_WEAK_RATIO, WEAK_FILL, WEAK_RATIO_MAX};
     use crate::test_utils::TestShareBlockBuilder;
     use p2poolv2_wallet::share_owner::ShareOwner;
@@ -805,10 +800,10 @@ mod tests {
 
     /// `0x1d004000` is the minimum `0x1c400000` by value, written one byte
     /// off. By value it lies inside the band, yet it is not "at the minimum",
-    /// which compares forms. A share of version 2 with it is refused before
-    /// the band is looked at.
+    /// which compares forms. A share with it is refused before the band is
+    /// looked at.
     #[test]
-    fn version_two_refuses_bits_at_the_minimum_written_one_byte_off() {
+    fn bits_at_the_minimum_written_one_byte_off_are_refused() {
         let parent = ParentBand {
             bits: CompactTarget::from_consensus(MINIMUM),
             asert_bits: CompactTarget::from_consensus(MINIMUM),
@@ -820,10 +815,6 @@ mod tests {
         };
         let header = TestShareBlockBuilder::new()
             .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
-            .share_version(ShareVersion {
-                version: 2,
-                desired_version: 2,
-            })
             .bits(CompactTarget::from_consensus(0x1d00_4000))
             .band(
                 CompactTarget::from_consensus(MINIMUM),
@@ -839,44 +830,12 @@ mod tests {
         );
     }
 
-    /// A share of version 1 with the same `bits` stays valid, as it was when
-    /// it was mined: the rule reads the share's own version.
-    #[test]
-    fn version_one_accepts_bits_at_the_minimum_written_one_byte_off() {
-        let parent = ParentBand {
-            bits: CompactTarget::from_consensus(MINIMUM),
-            asert_bits: CompactTarget::from_consensus(MINIMUM),
-            wanted_bits: CompactTarget::from_consensus(MINIMUM),
-            band_cap: 4104,
-            weak_ratio: WEAK_RATIO_MAX,
-            weak_count: 0,
-            weak_asking: 0,
-        };
-        let header = TestShareBlockBuilder::new()
-            .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
-            .share_version(ShareVersion {
-                version: 1,
-                desired_version: 2,
-            })
-            .bits(CompactTarget::from_consensus(0x1d00_4000))
-            .band(
-                CompactTarget::from_consensus(MINIMUM),
-                CompactTarget::from_consensus(MINIMUM),
-                4096,
-            )
-            .build()
-            .header;
-
-        assert_eq!(check_share_band(&header, &parent), Ok(()));
-    }
-
     /// `wanted_bits` with the sign bit set decode to target 0, whose work
-    /// counts as wanting `C_MAX`: a share of version 2 with them is refused,
-    /// and one of version 1 is not. One mantissa step below, the largest
-    /// mantissa without the sign bit, is canonical and inside the band (an
-    /// easier target, which asks).
+    /// would count as wanting `C_MAX`: a share with them is refused. One
+    /// mantissa step below, the largest mantissa without the sign bit, is
+    /// canonical and inside the band (an easier target, which asks).
     #[test]
-    fn version_two_refuses_wanted_bits_with_the_sign_bit() {
+    fn wanted_bits_with_the_sign_bit_are_refused() {
         let parent = ParentBand {
             bits: CompactTarget::from_consensus(MINIMUM),
             asert_bits: CompactTarget::from_consensus(MINIMUM),
@@ -888,10 +847,6 @@ mod tests {
         };
         let sign_bit = TestShareBlockBuilder::new()
             .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
-            .share_version(ShareVersion {
-                version: 2,
-                desired_version: 2,
-            })
             .bits(CompactTarget::from_consensus(MINIMUM))
             .band(
                 CompactTarget::from_consensus(MINIMUM),
@@ -900,8 +855,6 @@ mod tests {
             )
             .build()
             .header;
-        let mut version_one = sign_bit.clone();
-        version_one.share_version.version = 1;
         let mut largest_mantissa = sign_bit.clone();
         largest_mantissa.wanted_bits = CompactTarget::from_consensus(0x1c7f_ffff);
 
@@ -911,14 +864,13 @@ mod tests {
                 wanted_bits: 0x1c80_0000
             })
         );
-        assert_eq!(check_share_band(&version_one, &parent), Ok(()));
         assert_eq!(check_share_band(&largest_mantissa, &parent), Ok(()));
     }
 
     /// `wanted_bits` equal to the share's own target by value but written
-    /// one byte off are refused in version 2.
+    /// one byte off are refused.
     #[test]
-    fn version_two_refuses_wanted_bits_written_one_byte_off() {
+    fn wanted_bits_written_one_byte_off_are_refused() {
         let parent = ParentBand {
             bits: CompactTarget::from_consensus(MINIMUM),
             asert_bits: CompactTarget::from_consensus(MINIMUM),
@@ -930,10 +882,6 @@ mod tests {
         };
         let header = TestShareBlockBuilder::new()
             .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
-            .share_version(ShareVersion {
-                version: 2,
-                desired_version: 2,
-            })
             .bits(CompactTarget::from_consensus(MINIMUM))
             .band(
                 CompactTarget::from_consensus(MINIMUM),
@@ -952,9 +900,9 @@ mod tests {
     }
 
     /// `wanted_bits` of zero decode to target 0 like the sign bit and are
-    /// refused in version 2.
+    /// refused.
     #[test]
-    fn version_two_refuses_zero_wanted_bits() {
+    fn zero_wanted_bits_are_refused() {
         let parent = ParentBand {
             bits: CompactTarget::from_consensus(MINIMUM),
             asert_bits: CompactTarget::from_consensus(MINIMUM),
@@ -966,10 +914,6 @@ mod tests {
         };
         let header = TestShareBlockBuilder::new()
             .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
-            .share_version(ShareVersion {
-                version: 2,
-                desired_version: 2,
-            })
             .bits(CompactTarget::from_consensus(MINIMUM))
             .band(
                 CompactTarget::from_consensus(MINIMUM),

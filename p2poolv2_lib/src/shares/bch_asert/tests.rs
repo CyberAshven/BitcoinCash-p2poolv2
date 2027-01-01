@@ -330,67 +330,15 @@ fn a_header_after_an_unpinned_switch_passes_its_parent_and_not_the_pins() {
     );
 }
 
-/// Peers' gates check a version 1 token share by the pins, so such a header
-/// is no version 1 token share worth handing out, with or without its parent
-/// known.
+/// The known parent alone decides: the pins, which would refuse this header,
+/// are not asked.
 #[test]
-fn a_version_one_token_share_must_pass_the_pins() {
-    let (header, parent) = token_share_header_after_mainnet_switch();
-    let (bits, time) = (header.bitcoin_header.bits, header.bitcoin_header.time);
-
-    assert!(
-        BchAsert::MAINNET
-            .check_token_share_bits(1, bits, time, header.bitcoin_height, Some(parent))
-            .unwrap_err()
-            .contains("easier")
-    );
-    assert!(
-        BchAsert::MAINNET
-            .check_token_share_bits(1, bits, time, header.bitcoin_height, None)
-            .unwrap_err()
-            .contains("easier")
-    );
-}
-
-/// Where the pins agree with the parent, as before any switch, a version 1
-/// token share passes both; block validation still refuses one its known
-/// parent does not allow.
-#[test]
-fn a_version_one_token_share_must_pass_its_known_parent_too() {
-    let mainnet = BchAsert::MAINNET;
-    let ten_minutes = mainnet.tick_schedule.tick_info(661_700);
-    let parent_time = (mainnet.anchor_parent_time + ten_minutes.ticks
-        - 600 * i64::from(mainnet.anchor_height)) as u32;
-    let bits = mainnet.next_bits(ten_minutes, parent_time).unwrap();
-    let time = parent_time + 600;
-
-    mainnet
-        .check_token_share_bits(1, bits, time, 661_701, Some(ten_minutes))
-        .unwrap();
-    mainnet
-        .check_token_share_bits(1, bits, time, 661_701, None)
-        .unwrap();
-    let one_minute = TickInfo {
-        next_interval: 60,
-        ..ten_minutes
-    };
-    assert!(
-        mainnet
-            .check_token_share_bits(1, bits, time, 661_701, Some(one_minute))
-            .unwrap_err()
-            .contains("harder")
-    );
-}
-
-/// From version 2 the known parent alone decides: the pins, which would
-/// refuse this header, are not asked.
-#[test]
-fn a_version_two_token_share_must_pass_its_known_parent_alone() {
+fn a_token_share_must_pass_its_known_parent_alone() {
     let (header, parent) = token_share_header_after_mainnet_switch();
     let (bits, time) = (header.bitcoin_header.bits, header.bitcoin_header.time);
 
     BchAsert::MAINNET
-        .check_token_share_bits(2, bits, time, header.bitcoin_height, Some(parent))
+        .check_token_share_bits(bits, time, header.bitcoin_height, Some(parent))
         .unwrap();
     let ten_minutes = TickInfo {
         next_interval: 600,
@@ -398,21 +346,20 @@ fn a_version_two_token_share_must_pass_its_known_parent_alone() {
     };
     assert!(
         BchAsert::MAINNET
-            .check_token_share_bits(2, bits, time, header.bitcoin_height, Some(ten_minutes))
+            .check_token_share_bits(bits, time, header.bitcoin_height, Some(ten_minutes))
             .unwrap_err()
             .contains("easier")
     );
 }
 
-/// Peers wait for the parent of a version 2 token share, so without it there
-/// is nothing to check it by: not worth handing out yet.
+/// Peers wait for the parent of a token share, so without it there is
+/// nothing to check it by: not worth handing out yet.
 #[test]
-fn a_version_two_token_share_needs_its_parent_known() {
+fn a_token_share_needs_its_parent_known() {
     let (header, _) = token_share_header_after_mainnet_switch();
 
     let error = BchAsert::MAINNET
         .check_token_share_bits(
-            2,
             header.bitcoin_header.bits,
             header.bitcoin_header.time,
             header.bitcoin_height,

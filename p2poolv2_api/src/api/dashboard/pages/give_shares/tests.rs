@@ -48,7 +48,6 @@ fn choice(shares: Vec<ShareOutput>) -> Choice {
         next_height: NEXT,
         ticked: HashSet::new(),
         to: String::new(),
-        version_without_lines: None,
     }
 }
 
@@ -107,10 +106,6 @@ pub(crate) fn give_share_pages() -> Vec<String> {
         older: Some(4_800),
         ..choice(vec![share_output(4_900), locked(4_899)])
     };
-    let not_yet = Choice {
-        version_without_lines: Some(3),
-        ..choice(vec![share_output(4_900)])
-    };
     let refused = GiveView {
         trouble: Some("the signature is wrong".to_string()),
         ..view(Step::Sign(signing()))
@@ -118,7 +113,6 @@ pub(crate) fn give_share_pages() -> Vec<String> {
     vec![
         page(Step::Ask),
         page(Step::Choose(list)),
-        page(Step::Choose(not_yet)),
         page(Step::Choose(choice(Vec::new()))),
         page(Step::Sign(signing())),
         give_shares(&refused).into_string(),

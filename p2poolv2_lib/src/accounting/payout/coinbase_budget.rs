@@ -14,8 +14,8 @@
 //!   whole transaction limit, `BCH_MAX_TX_SIZE`. Any other commitment makes a
 //!   token share, whose coinbase stays within `BCH_TOKEN_SHARE_COINBASE_LIMIT`
 //!   so a token covenant can hash it in the BCH VM.
-//! - **A share's own limit.** From share version 3 on a share of either kind
-//!   may set a lower limit for a miner that cannot read a longer coinbase
+//! - **A share's own limit.** A share of either kind may set a lower limit
+//!   for a miner that cannot read a longer coinbase
 //!   (`shares::coinbase_limit`). The lower of both holds.
 //! - **Canonical order.** Payees by ascending weight, ties by locking
 //!   bytecode, then by address text. The smallest come first.

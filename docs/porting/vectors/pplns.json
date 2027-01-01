@@ -1,5 +1,5 @@
 {
-  "source_commit": "5e6be0b6",
+  "source_commit": "03b041c4",
   "description": "End-to-end Bitcoin Cash PPLNS window vector for docs/porting/spec/07-pplns-accounting.md: five share headers in, the window, the credited weights, the payee weights and levels, the payout level draw and the coinbase amounts out. Computed by the reference implementation (PplnsWindow::update, get_weights_from_start_hash and build_pplns_outputs, the calls a validator makes) and checked by name in accounting::payout::sharechain_pplns::pplns_window::tests::test_bch_window_end_to_end_matches_the_porting_vector (p2poolv2_lib/src/accounting/payout/sharechain_pplns/pplns_window.rs), so this file cannot drift from the code.",
   "field_notes": {
     "_hex fields": "Lowercase hex of the bytes as serialized. Block hashes are in internal byte order (as written in a header's prev_share_blockhash), not the reversed RPC display order.",
@@ -229,7 +229,7 @@
     ]
   },
   "bch_main_chain_fallback": {
-    "description": "Bitcoin Cash main-chain fallback (main-chain-half) on regtest: anchor s4 builds on BCH block c2, while s3, s2 and s1 build on competing fork f3 (parent f2 -> c1 -> c0). The paying chain c2 holds 2 of 8 non-genesis window work (less than half), so the window also pays main chain f3 (work 6) and all four non-genesis shares earn equal weight 20, while genesis s0 remains unpaid.",
+    "description": "Bitcoin Cash main-chain fallback (main-chain-majority) on regtest: anchor s4 builds on BCH block c2, while s3, s2 and s1 build on competing fork f3 (parent f2 -> c1 -> c0). The paying chain c2 holds 2 of 8 non-genesis window work and main chain f3 holds 6, more than half, so the window also pays f3 and all four non-genesis shares earn equal weight 20, while genesis s0 remains unpaid.",
     "network": "regtest",
     "coinbase_value": 200000,
     "bch_blocks_note": "Accounting fixtures, not a header chain that passes the header rules: c1, c2, f2 and f3 do not meet their bits. A port stores them as known headers for this vector. Each header is version 0x20000000 with an all-zero merkle root and the time, bits and nonce given; hash_hex is the double SHA-256 of those 80 bytes in internal byte order.",
@@ -371,8 +371,8 @@
       }
     ]
   },
-  "bch_main_chain_by_share_version": {
-    "description": "The main-chain fallback by the paying share's version, on regtest: one window split over three BCH chains, paid by a block on c3. Each fork leaves the paying chain two blocks below its tip, so no share on one chain is within one block of another. At anchor t4 the paying chain holds 1 of the 4 paid shares, f3 holds 2 and g3 holds 1. A paying share of version 1 also pays f3, the chain with the most work. A paying share of version 2 or newer pays the main chain only when it holds more than half of the window's work, and 2 of 4 is exactly half, so it pays the share on c3 alone. At anchor t5 one more share on f3 gives it 3 of 5, and both versions pay it. The shares in the window all follow version 1 and desire version 2: only the paying share's version picks the rule.",
+  "bch_main_chain_majority": {
+    "description": "The window's main chain by the majority rule (main-chain-majority), on regtest: one window split over three BCH chains, paid by a block on c3. Each fork leaves the paying chain two blocks below its tip, so no share on one chain is within one block of another. At anchor t4 the paying chain holds 1 of the 4 paid shares, f3 holds 2 and g3 holds 1. f3 is the main chain, the one with the most work, but it is paid only with more than half of the window's work, and 2 of 4 is exactly half, so the window pays the share on c3 alone. At anchor t5 one more share on f3 gives it 3 of 5, and the window pays it beside c3.",
     "network": "regtest",
     "bch_blocks_note": "Accounting fixtures, not a header chain that passes the header rules: the blocks do not meet their bits. A port loads them into its header index as known blocks for this vector. Every share's own bitcoin header misses the target of its bits, so none of these shares found a block and the found-block rule does not apply.",
     "bch_blocks": {
@@ -454,48 +454,48 @@
         "prev": null,
         "bch_prev": null,
         "payee": "miner_e",
-        "header_hex": "000000000000000000000000000000000000000000000000000000000000000000011976a9144747e8746cddb33b0f7f95a90f89f89fb387cbb688ac20144747e8746cddb33b0f7f95a90f89f89fb387cbb60100000002000000ffff7f2000040000ffff7f200100000400000000000000000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000000000fce873f63b0176c02171e3fee5423e6e71185d22df58c306c6b1a650b0f86e24ae77031effff3f20925769e9ffff7f2000f153650000000000000100000000000000acff7f49d4c8bc1fbef8cbc8ca5485192d8c221042e45b7ce3f5f70ee534501e800000000000000000000000000000000000000000000000000000000000000000000000",
-        "blockhash_hex": "c44fd64c252d641187544d3f2ff2997574621cd3cdb6d74b8169ebbe7d881841"
+        "header_hex": "000000000000000000000000000000000000000000000000000000000000000000011976a9144747e8746cddb33b0f7f95a90f89f89fb387cbb688ac20144747e8746cddb33b0f7f95a90f89f89fb387cbb60100000001000000ffff7f2000040000ffff7f200100000400000000000000000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000000000fce873f63b0176c02171e3fee5423e6e71185d22df58c306c6b1a650b0f86e24ae77031effff3f20925769e9ffff7f2000f153650000000000000100000000000000acff7f49d4c8bc1fbef8cbc8ca5485192d8c221042e45b7ce3f5f70ee534501e800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "8153cc294952c8906be5f85572e8b838f1b02b792bebe283b3bd29c5d2de8d22"
       },
       "t1": {
         "height": 1,
         "prev": "t0",
         "bch_prev": "f3",
         "payee": "miner_d",
-        "header_hex": "c44fd64c252d641187544d3f2ff2997574621cd3cdb6d74b8169ebbe7d88184100011976a914c42e7ef92fdb603af844d064faad95db9bcdfd3d88ac2014c42e7ef92fdb603af844d064faad95db9bcdfd3d0100000002000000ffff7f2000040000ffff7f200100000400000000000000000000000000000000000000000000000000000000000000000000000000020000005461efdfbbc094c589710d52bf7efe4f8e988f7bc7bbada406020aa354214badbcf9fa4ddd74d02aa3f871866b55f39a727f3aa1b04627d8fbefa7f0fcd237b8ae77031effff3f20915769e9ffff7f2000f1536500000000000001000000000000004d466a1ffa2b8bec2c26e597698ed2885fe8365cdbdeb1a888b20ab2765866d6800000000000000000000000000000000000000000000000000000000000000000000000",
-        "blockhash_hex": "c5814bb6822b6830d9f1362711ba30b56760b7fd4e4b4960c25714b0ce6aa344"
+        "header_hex": "8153cc294952c8906be5f85572e8b838f1b02b792bebe283b3bd29c5d2de8d2200011976a914c42e7ef92fdb603af844d064faad95db9bcdfd3d88ac2014c42e7ef92fdb603af844d064faad95db9bcdfd3d0100000001000000ffff7f2000040000ffff7f200100000400000000000000000000000000000000000000000000000000000000000000000000000000020000005461efdfbbc094c589710d52bf7efe4f8e988f7bc7bbada406020aa354214badbcf9fa4ddd74d02aa3f871866b55f39a727f3aa1b04627d8fbefa7f0fcd237b8ae77031effff3f20915769e9ffff7f2000f1536500000000000001000000000000004d466a1ffa2b8bec2c26e597698ed2885fe8365cdbdeb1a888b20ab2765866d6800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "8fa4714a8dc6d3e96b653d6fe4e0cdce63fb3d790c20ebb43d21c07f75d47bf4"
       },
       "t2": {
         "height": 2,
         "prev": "t1",
         "bch_prev": "f3",
         "payee": "miner_c",
-        "header_hex": "c5814bb6822b6830d9f1362711ba30b56760b7fd4e4b4960c25714b0ce6aa34400011976a9147dd65592d0ab2fe0d0257d571abf032cd9db93dc88ac20147dd65592d0ab2fe0d0257d571abf032cd9db93dc0100000002000000ffff7f2000040000ffff7f200100000400000000000000000000000000000000000000000000000000000000000000000000000000020000005461efdfbbc094c589710d52bf7efe4f8e988f7bc7bbada406020aa354214badaae9f8746caf5de4d880471acfcb0d2f45539fc762dd043e4fcd06df62c16817ae77031effff3f20915769e9ffff7f2000f153650000000000000100000000000000fd9a5d8a8acfcb9fc0cba337d0d7dea89cf2373e5b2d3d288fe996956c91257f800000000000000000000000000000000000000000000000000000000000000000000000",
-        "blockhash_hex": "fe94646dc77f18360b36969e8dd63146f649f18018b73376b5e7984ce4a224c0"
+        "header_hex": "8fa4714a8dc6d3e96b653d6fe4e0cdce63fb3d790c20ebb43d21c07f75d47bf400011976a9147dd65592d0ab2fe0d0257d571abf032cd9db93dc88ac20147dd65592d0ab2fe0d0257d571abf032cd9db93dc0100000001000000ffff7f2000040000ffff7f200100000400000000000000000000000000000000000000000000000000000000000000000000000000020000005461efdfbbc094c589710d52bf7efe4f8e988f7bc7bbada406020aa354214badaae9f8746caf5de4d880471acfcb0d2f45539fc762dd043e4fcd06df62c16817ae77031effff3f20915769e9ffff7f2000f153650000000000000100000000000000fd9a5d8a8acfcb9fc0cba337d0d7dea89cf2373e5b2d3d288fe996956c91257f800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "20801b7664f3b7a342ebe2ed5fa75f74f2c34b1f1bbdb37dbe0a429b6c243910"
       },
       "t3": {
         "height": 3,
         "prev": "t2",
         "bch_prev": "g3",
         "payee": "miner_b",
-        "header_hex": "fe94646dc77f18360b36969e8dd63146f649f18018b73376b5e7984ce4a224c000011976a91406afd46bcdfd22ef94ac122aa11f241244a37ecc88ac201406afd46bcdfd22ef94ac122aa11f241244a37ecc0100000002000000ffff7f2000040000ffff7f2001000004000000000000000000000000000000000000000000000000000000000000000000000000000200000048f5fb0fa4f0b033a15e7219b45ef79998a0a18a5527ac8209a5bdb831cdc2adeb2e56d68f4dd7deac4c143c037fbe1e82242abb4a5e28a23327025c2c24854cae77031effff3f20915769e9ffff7f2000f153650000000000000100000000000000de01faca2269d87833d0c370eabab5853765af53d116ed5f8ad061b5aceea401800000000000000000000000000000000000000000000000000000000000000000000000",
-        "blockhash_hex": "7c638ac1599af8a805041a5f6bd0ef422bf3a59091f119ae65d8714727dfe08d"
+        "header_hex": "20801b7664f3b7a342ebe2ed5fa75f74f2c34b1f1bbdb37dbe0a429b6c24391000011976a91406afd46bcdfd22ef94ac122aa11f241244a37ecc88ac201406afd46bcdfd22ef94ac122aa11f241244a37ecc0100000001000000ffff7f2000040000ffff7f2001000004000000000000000000000000000000000000000000000000000000000000000000000000000200000048f5fb0fa4f0b033a15e7219b45ef79998a0a18a5527ac8209a5bdb831cdc2adeb2e56d68f4dd7deac4c143c037fbe1e82242abb4a5e28a23327025c2c24854cae77031effff3f20915769e9ffff7f2000f153650000000000000100000000000000de01faca2269d87833d0c370eabab5853765af53d116ed5f8ad061b5aceea401800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "a259ad95b5f963518befe45aa48341557f14ec1f15bb4c0d91e1c6006bd13660"
       },
       "t4": {
         "height": 4,
         "prev": "t3",
         "bch_prev": "c3",
         "payee": "miner_a",
-        "header_hex": "7c638ac1599af8a805041a5f6bd0ef422bf3a59091f119ae65d8714727dfe08d00011976a914751e76e8199196d454941c45d1b3a323f1433bd688ac2014751e76e8199196d454941c45d1b3a323f1433bd60100000002000000ffff7f2000040000ffff7f20010000040000000000000000000000000000000000000000000000000000000000000000000000000002000000a188b7f8665258b87a77b8929d0ffaf71272e4271d56690a1d7a0e0970036cc1b9475ea24d1b86d216f4eb2438f62723c1a9be838ff6060a7529e0ea4106f99dae77031effff3f20915769e9ffff7f2000f1536500000000000001000000000000008cecf218a46f30c464aea4e7cc2a683733af38b3fbc7bb8348d1c90b589f12bb800000000000000000000000000000000000000000000000000000000000000000000000",
-        "blockhash_hex": "8d9b46bedae23ccf9bee49691eb46983e6b56087d11600ffb118597eacf4b46c"
+        "header_hex": "a259ad95b5f963518befe45aa48341557f14ec1f15bb4c0d91e1c6006bd1366000011976a914751e76e8199196d454941c45d1b3a323f1433bd688ac2014751e76e8199196d454941c45d1b3a323f1433bd60100000001000000ffff7f2000040000ffff7f20010000040000000000000000000000000000000000000000000000000000000000000000000000000002000000a188b7f8665258b87a77b8929d0ffaf71272e4271d56690a1d7a0e0970036cc1b9475ea24d1b86d216f4eb2438f62723c1a9be838ff6060a7529e0ea4106f99dae77031effff3f20915769e9ffff7f2000f1536500000000000001000000000000008cecf218a46f30c464aea4e7cc2a683733af38b3fbc7bb8348d1c90b589f12bb800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "c00e956f5ac773047829645b85dfc7692cf66b4314fe4cff3ff4c32fdb9470a4"
       },
       "t5": {
         "height": 5,
         "prev": "t4",
         "bch_prev": "f3",
         "payee": "miner_e",
-        "header_hex": "8d9b46bedae23ccf9bee49691eb46983e6b56087d11600ffb118597eacf4b46c00011976a9144747e8746cddb33b0f7f95a90f89f89fb387cbb688ac20144747e8746cddb33b0f7f95a90f89f89fb387cbb60100000002000000ffff7f2000040000ffff7f200100000400000000000000000000000000000000000000000000000000000000000000000000000000020000005461efdfbbc094c589710d52bf7efe4f8e988f7bc7bbada406020aa354214bad031adde9a3c1dbaa5ceb77f405e1f9fd9da8b161919d31607d28c43fa4b57d19ae77031effff3f20915769e9ffff7f2000f153650000000000000100000000000000acff7f49d4c8bc1fbef8cbc8ca5485192d8c221042e45b7ce3f5f70ee534501e800000000000000000000000000000000000000000000000000000000000000000000000",
-        "blockhash_hex": "ae68836a409acb051e2ae8efd013c390631b0dd6925cef60d635e820007f3c94"
+        "header_hex": "c00e956f5ac773047829645b85dfc7692cf66b4314fe4cff3ff4c32fdb9470a400011976a9144747e8746cddb33b0f7f95a90f89f89fb387cbb688ac20144747e8746cddb33b0f7f95a90f89f89fb387cbb60100000001000000ffff7f2000040000ffff7f200100000400000000000000000000000000000000000000000000000000000000000000000000000000020000005461efdfbbc094c589710d52bf7efe4f8e988f7bc7bbada406020aa354214bad031adde9a3c1dbaa5ceb77f405e1f9fd9da8b161919d31607d28c43fa4b57d19ae77031effff3f20915769e9ffff7f2000f153650000000000000100000000000000acff7f49d4c8bc1fbef8cbc8ca5485192d8c221042e45b7ce3f5f70ee534501e800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "e1e0fde6db6dda62b56a5d1a1633e73ba1c0a80980d09e61614146882c03e10a"
       }
     },
     "paying_block": {
@@ -509,33 +509,12 @@
     },
     "cases": [
       {
-        "paying_share_version": 1,
-        "anchor": "t4",
-        "weights": {
-          "miner_a": "20",
-          "miner_c": "20",
-          "miner_d": "20"
-        }
-      },
-      {
-        "paying_share_version": 2,
         "anchor": "t4",
         "weights": {
           "miner_a": "20"
         }
       },
       {
-        "paying_share_version": 1,
-        "anchor": "t5",
-        "weights": {
-          "miner_a": "20",
-          "miner_c": "20",
-          "miner_d": "20",
-          "miner_e": "20"
-        }
-      },
-      {
-        "paying_share_version": 2,
         "anchor": "t5",
         "weights": {
           "miner_a": "20",

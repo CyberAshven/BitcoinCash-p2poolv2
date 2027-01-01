@@ -42,8 +42,8 @@
 //! - The script code a contract signature commits to is the redeem script.
 //! - Inputs carry no witness, because Bitcoin Cash has no witness data.
 //!
-//! From share version 4 on a wallet's signature of a line of text moves shares
-//! too: [`bch_message_spend`](crate::shares::bch_message_spend).
+//! A wallet's signature of a line of text moves shares too:
+//! [`bch_message_spend`](crate::shares::bch_message_spend).
 
 use crate::shares::bch_htlc::{
     HtlcContract, LOCKTIME_THRESHOLD, SECRET_LENGTH, minimal_pushes, p2sh32_hash,

@@ -2421,7 +2421,7 @@ fn on_old_jobs_note(now: u64, on_old_jobs: &OnOldJobs) -> String {
     );
     if let Some(bytes) = on_old_jobs.coinbase_size {
         note.push_str(&format!(
-            " The newest job has a coinbase of {bytes} bytes; a device that cannot read that many needs max-coinbase= in its login, which works from share version 3 on."
+            " The newest job has a coinbase of {bytes} bytes; a device that cannot read that many needs max-coinbase= in its login."
         ));
     }
     note

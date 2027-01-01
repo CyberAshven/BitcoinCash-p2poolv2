@@ -15,7 +15,6 @@ use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
 use crate::shares::coinbase_limit::CoinbaseLimit;
 use crate::shares::coinbase_proof::CoinbaseProof;
 use crate::shares::merge_mining::MergeMiningCommitment;
-use crate::shares::share_version::BCH_SHARE_VERSION_3;
 use crate::shares::validation::{DefaultShareValidator, WeakPayoutCache};
 use crate::shares::weak_pool::WeakPool;
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
@@ -3718,7 +3717,7 @@ fn newest_job_coinbase(channels: &MiningChannels) -> (CoinbaseLimit, usize) {
 /// every template after, once the payout list is longer than that.
 #[tokio::test]
 async fn an_identity_coinbase_limit_is_kept_on_every_job() {
-    let node = crate::test_utils::test_bch_prepared_at_version(400, BCH_SHARE_VERSION_3);
+    let node = test_bch_prepared_with_payee_count(400);
     assert!(node.coinbase_size() > 6_144);
     let (mut channels, frames, _dirs) =
         open_with_donation(",max-coinbase=6144", Some(Arc::clone(&node))).await;
@@ -3738,7 +3737,7 @@ async fn an_identity_coinbase_limit_is_kept_on_every_job() {
 
 #[tokio::test]
 async fn an_identity_without_a_coinbase_limit_mines_the_whole_coinbase() {
-    let node = crate::test_utils::test_bch_prepared_at_version(400, BCH_SHARE_VERSION_3);
+    let node = test_bch_prepared_with_payee_count(400);
     let (channels, _frames, _dirs) = open_with_donation("", Some(Arc::clone(&node))).await;
 
     let (limit, size) = newest_job_coinbase(&channels);
@@ -3752,7 +3751,7 @@ async fn an_identity_without_a_coinbase_limit_mines_the_whole_coinbase() {
 /// that.
 #[tokio::test]
 async fn a_coinbase_limit_opens_an_extended_channel_past_its_longest_job() {
-    let node = crate::test_utils::test_bch_prepared_at_version(2_500, BCH_SHARE_VERSION_3);
+    let node = test_bch_prepared_with_payee_count(2_500);
     let (without, _frames, _dirs) = open_with_donation("", Some(Arc::clone(&node))).await;
     assert!(without.channels.is_empty());
 
@@ -4253,7 +4252,7 @@ async fn staying_on_the_first_job(
 /// it was given.
 #[tokio::test]
 async fn a_miner_that_stays_on_an_old_job_is_shown_with_its_worker() {
-    let newer = crate::test_utils::test_bch_prepared_at_version(400, BCH_SHARE_VERSION_3);
+    let newer = test_bch_prepared_with_payee_count(400);
     let coinbase_size = newer.coinbase_size() as u64;
 
     let on_old_jobs = staying_on_the_first_job("", newer).await;
@@ -4261,11 +4260,11 @@ async fn a_miner_that_stays_on_an_old_job_is_shown_with_its_worker() {
     assert_eq!(on_old_jobs.coinbase_size, Some(coinbase_size));
 }
 
-/// Not before share version 3 either, when its jobs still have the whole
-/// coinbase.
+/// Nor while its jobs are short enough to need no limit.
 #[tokio::test]
 async fn a_miner_with_a_coinbase_limit_is_not_told_to_set_one() {
-    let newer = test_bch_prepared_with_payee_count(400);
+    let newer = test_bch_prepared_with_payee_count(100);
+    assert!((501..=6_000).contains(&newer.coinbase_size()));
 
     let on_old_jobs = staying_on_the_first_job(",max-coinbase=6144", newer).await;
 
@@ -4321,7 +4320,7 @@ async fn a_node_that_takes_no_coinbase_limit_does_not_advise_one() {
     let (mut ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
     ctx.mode = PoolMode::Hydrapool;
     let metrics = ctx.metrics.clone();
-    let newer = crate::test_utils::test_bch_prepared_at_version(400, BCH_SHARE_VERSION_3);
+    let newer = test_bch_prepared_with_payee_count(400);
     let (mut channels, channel_id, [first, _]) = on_a_job_that_was_replaced(ctx, newer).await;
     tokio::time::pause();
     tokio::time::advance(BEHIND_AFTER).await;
@@ -4340,7 +4339,7 @@ async fn a_miner_behind_on_a_declared_job_is_told_the_size_of_its_coinbase() {
         open_with_donation("", Some(prepared_on_parent(0x31))).await;
     let first = extended_job_id(&opened);
     short_extranonce_reply(&mut channels, 1, first).await;
-    let newer = crate::test_utils::test_bch_prepared_at_version(400, BCH_SHARE_VERSION_3);
+    let newer = test_bch_prepared_with_payee_count(400);
     channels.on_template(&newer).await;
     declare_a_job(&mut channels, test_bch_prepared_with_payee_count(300)).await;
     let (_, declared_size) = newest_job_coinbase(&channels);

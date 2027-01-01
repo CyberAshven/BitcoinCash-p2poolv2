@@ -14,7 +14,7 @@ spendability, and deleting old block bodies.
   missing-input marker ("Missing Input at Write Time"), the reorg depth
   limit at `PAYOUT_DEPTH` (`BCH_PAYOUT_DEPTH` on Bitcoin Cash) below the
   confirmed tip ("Reorg Depth Limit"), trusted share checkpoints
-  (`trusted_share` plus a built-in chipnet release checkpoint), and the
+  (`trusted_share` plus a checkpoint built into chipnet releases), and the
   behind-node deep-split stop.
 - Bitcoin Cash: whole weak shares are pruned one payout depth below the
   confirmed tip, their leaf root and summary kept with the body ("Weak
@@ -163,10 +163,10 @@ surface.
 ### Checkpoint-based sync (future)
 
 Trusted share checkpoints are now implemented for chain enforcement (#378):
-`p2poolv2_config/src/lib.rs` defines the built-in constants (currently
-populated for chipnet only; mainnet has not started, and scalenet and regtest
-have `None`), alongside optional `[network] trusted_share = "HEIGHT:HASH"` on
-any network. Headers still sync from genesis with full ASERT checks and no
+`p2poolv2_config/src/lib.rs` defines the built-in constants (for chipnet once
+its share chain is old enough; mainnet has not started, and scalenet and
+regtest have `None`), alongside optional
+`[network] trusted_share = "HEIGHT:HASH"` on any network. Headers still sync from genesis with full ASERT checks and no
 validation is skipped; any branch that disagrees with a configured trusted
 share is refused (not marked invalid).
 
@@ -684,9 +684,10 @@ Three defenses now cover those cases:
    commitment plus share commitment) whose share this node does not hold,
    and alarms from two unknown blocks within 14 days.
 2. **Trusted share checkpoints** (`node/trusted_share.rs`, #378): a
-   built-in share hash on chipnet (mainnet will add one after launch;
-   scalenet and regtest have `None`; the release workflow refuses a built-in
-   hash older than 7 days) plus optional `[network] trusted_share = "HEIGHT:HASH"`
+   built-in share hash on chipnet (none in the first 7 days after its share
+   chain starts anew; mainnet will add one after launch; scalenet and regtest
+   have `None`; the release workflow refuses a built-in hash older than 7
+   days) plus optional `[network] trusted_share = "HEIGHT:HASH"`
    from a trusted operator on any network. It protects new nodes, old-tip
    nodes, and young chains alike without skipping validation, and refuses
    startup if the existing store's confirmed or candidate chain disagrees.

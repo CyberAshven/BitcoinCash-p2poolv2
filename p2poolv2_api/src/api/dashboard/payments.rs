@@ -147,7 +147,6 @@ mod tests {
     use p2poolv2_lib::config::BitcoinCashNetwork;
     use p2poolv2_lib::shares::coinbase_limit::CoinbaseLimit;
     use p2poolv2_lib::shares::share_block::ShareBlock;
-    use p2poolv2_lib::shares::share_version::{BCH_SHARE_VERSION_3, ShareVersion};
     use p2poolv2_lib::store::payout_tree::StoredPayoutTree;
     use p2poolv2_lib::test_utils::{
         TestShareBlockBuilder, build_confirmed_test_chain, confirm_test_block,
@@ -252,10 +251,6 @@ mod tests {
             let mut share = TestShareBlockBuilder::new()
                 .prev_share_blockhash(parent.to_string())
                 .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
-                .share_version(ShareVersion {
-                    version: BCH_SHARE_VERSION_3,
-                    desired_version: BCH_SHARE_VERSION_3,
-                })
                 .coinbase_limit(coinbase_limit)
                 .build();
             share.bitcoin_coinbase.output = outputs.clone();

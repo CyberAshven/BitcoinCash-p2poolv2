@@ -136,7 +136,7 @@ bytes. The smallest payee comes first.
 |---|---|---|
 | No-token share | `D` = 1,000,000 bytes (`BCH_MAX_TX_SIZE`) | BCH consensus `MAX_TX_SIZE`. Not a P2Pool number. |
 | Token share | `T` = 3,072 bytes (`BCH_TOKEN_SHARE_COINBASE_LIMIT`) | The token claim must hash the coinbase in the VM (section 4). |
-| Either, from share version 3 on, when its header sets a lower limit | 500 to 96,000 bytes (`CoinbaseLimit`) | The miner's device cannot read a longer coinbase ([Pool size](../sharechain/pool-size.md#a-shares-own-limit)). |
+| Either, when its header sets a lower limit | 500 to 96,000 bytes (`CoinbaseLimit`) | The miner's device cannot read a longer coinbase ([Pool size](../sharechain/pool-size.md#a-shares-own-limit)). |
 
 `S` = 367 bytes (`BCH_COINBASE_BYTES_BESIDE_PAYOUTS`) is the most a P2Pool
 coinbase can take besides its PPLNS payouts, every field at its worst case,

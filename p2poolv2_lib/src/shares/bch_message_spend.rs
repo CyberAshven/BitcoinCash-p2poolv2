@@ -7,9 +7,8 @@
 //! A share belongs to a key of the miner's own Bitcoin Cash wallet. No wallet
 //! signs a share transaction, but many wallets sign a line of text, in
 //! Bitcoin's signed-message format. So beside the signatures [`bch_script`]
-//! checks, a share of version [`BCH_SHARE_VERSION_4`] or newer may carry a
-//! transaction whose owner signed one line that says in plain words what it
-//! does:
+//! checks, a share may carry a transaction whose owner signed one line that
+//! says in plain words what it does:
 //!
 //! ```text
 //! P2Pool BCH mainnet (e51d6c0a): give 3 of my shares to p2pool:q..., fee 0 of 300000000 share units, height 4100, 4250, 4175, digest <64 hex>
@@ -48,8 +47,6 @@
 //!
 //! The words say neither how much work stands behind a share nor whether it
 //! still carries its payout right: see `docs/sharechain/signed-lines.md`.
-//!
-//! [`BCH_SHARE_VERSION_4`]: crate::shares::share_version::BCH_SHARE_VERSION_4
 
 use crate::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
 use crate::config::BitcoinCashNetwork;
@@ -71,6 +68,9 @@ use bitcoin::{Amount, BlockHash, OutPoint, PubkeyHash, ScriptBuf, Sequence, Tran
 use p2poolv2_wallet::bch_share::BchShareAddress;
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
+
+/// Names this rule in the share-chain rule tag of the protocol string.
+pub const BCH_SIGNED_LINES_RULE_TAG: &str = "signed-lines";
 
 /// Bytes of a wallet's signature: one that says how to recover the key, then
 /// R and S.

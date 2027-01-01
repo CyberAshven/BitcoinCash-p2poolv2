@@ -16,7 +16,7 @@ of a token share. The field layouts these rules read are in
 [05](05-validation.md). How work is summed for fork choice and PPLNS credit
 is in [05](05-validation.md) and [07](07-pplns-accounting.md).
 
-Source of truth: commit `b486e74f` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
+Source of truth: commit `9e04d7f3` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 All arithmetic in this section is integer arithmetic. A port MUST NOT use
 floating point in any rule below. The only floating-point code in this area
@@ -65,9 +65,9 @@ input:
 
 A target of 0 can never be met. It still flows through the rules: work
 (1.4) treats it as the hardest target, and the band (section 3) refuses a
-share whose `bits` decode to it. From share version 2 on the band check also
-refuses every form this decoder reads differently from BCHN, in `bits` and
-in `wanted_bits`, as not canonical (1.5).
+share whose `bits` decode to it. The band check also refuses every form this
+decoder reads differently from BCHN, in `bits` and in `wanted_bits`, as not
+canonical (1.5).
 
 ### 1.3 Compact encode
 
@@ -103,7 +103,7 @@ produce these values (`Target::to_work`, `src/pow.rs:235`; `U256::inverse`,
 
 `target_work` (`lib/shares/weak.rs:303`) is `work(T)` saturated to
 `2^128 - 1`. A share's work is `work(decode_compact(bits))`
-(`ShareHeader::get_work`, `lib/shares/share_block/mod.rs:264`). The
+(`ShareHeader::get_work`, `lib/shares/share_block/mod.rs:272`). The
 `difficulty` method (`src/pow.rs:261`) is for display only. At the chain
 ceiling `0x1c384bd7` it reads about 4.55 against mainnet's
 `0x1d00ffff`.
@@ -116,23 +116,19 @@ in each place:
 
 | Comparison | Kind | Source |
 |---|---|---|
-| `asert_bits` equals the ASERT result | compact `u32` equality | `validate_with_pool_difficulty`, `lib/shares/validation/mod.rs:2241` (the check at line 2257) |
-| A weak share's `bits` equals its `asert_bits` | compact `u32` equality | `validate_weak_share_header_for_target`, `lib/shares/validation/weak_shares.rs:500` |
+| `asert_bits` equals the ASERT result | compact `u32` equality | `validate_with_pool_difficulty`, `lib/shares/validation/mod.rs:2302` (the check at line 2318) |
+| A weak share's `bits` equals its `asert_bits` | compact `u32` equality | `validate_weak_share_header_for_target`, `lib/shares/validation/weak_shares.rs:536` |
 | Is a share mined at its minimum (`is_at_minimum`) | compact `u32` equality | `lib/shares/weak.rs:323` |
 | Band bounds, `wanted_bits` signals | decoded 256-bit targets | section 3 |
-| `bits` and `wanted_bits` are canonical, from share version 2 on | decode, encode again, compare as `u32` | `is_canonical_compact`, `lib/shares/canonical_compact.rs:38`; section 3.3 |
+| `bits` and `wanted_bits` are canonical | decode, encode again, compare as `u32` | `is_canonical_compact`, `lib/shares/canonical_compact.rs:43`; section 3.3 |
 | Weak target, asking | exact 256-bit targets, never compact | section 4 |
 | Proof of work | decoded target | 1.1 |
 
 Because of the first row, `asert_bits` is always a canonical encoder output,
-and so is every anchor ASERT reads. In a share that follows version 1,
-`bits` and `wanted_bits` are only compared by value, so a non-canonical form
-with the same value (`0x1d004000` decodes to the same target as
-`0x1c400000`) passes the band. It is not "at the minimum", though, under the
-second and third rows.
-
-In a share that follows version 2 or newer, `bits` and `wanted_bits` MUST
-each be canonical:
+and so is every anchor ASERT reads. Compared by value alone, a non-canonical
+`bits` with the same value (`0x1d004000` decodes to the same target as
+`0x1c400000`) would pass the band and yet not be "at the minimum" under the
+second and third rows. So `bits` and `wanted_bits` MUST each be canonical:
 
 ```text
 is_canonical(c: u32) -> bool:
@@ -195,7 +191,7 @@ the `canonical` flag (1.5). The work rows are under
 | `HALFLIFE` | 600 seconds | `lib/sim_overrides.rs:19`, read through `half_life` (line 100) |
 | `RADIX` | 65536 (`2^16`) | `lib/pool_difficulty.rs:39` |
 | Cubic coefficients | `195766423245049`, `971821376`, `5127`, rounding term `2^47` | `asert_target_with_easy_clamp`, `lib/pool_difficulty.rs:123` |
-| Chain ceiling (easiest share target) | `0x1c384bd7` (`MINI_ANCHOR_TARGET`) | `lib/shares/bch_genesis.rs:35`; `target_ceiling`, line 141 |
+| Chain ceiling (easiest share target) | `0x1c384bd7` (`MINI_ANCHOR_TARGET`) | `lib/shares/bch_genesis.rs:36`; `target_ceiling`, line 143 |
 | `BCH_ASERT_ANCHOR_TAG` | `"asert-parent"` | `lib/pool_difficulty.rs:43` |
 
 A sim build (`cfg(feature = "sim")`) may set another ideal time. It then
@@ -204,7 +200,7 @@ target and ceiling (`lib/sim_overrides.rs:82`, `:100`, `:181`). Production
 always uses 10, 600 and `0x1c384bd7`.
 
 `0x1b4188f5` (`MAX_TARGET_CONSENSUS`, `lib/pool_difficulty.rs:36`) and
-`0x1b384bd7` (`MAX_POOL_TARGET`, `lib/shares/share_block/mod.rs:47`) are the
+`0x1b384bd7` (`MAX_POOL_TARGET`, `lib/shares/share_block/mod.rs:48`) are the
 Bitcoin chain's clamp and ceiling. They do not apply to the production
 Bitcoin Cash chain. They appear below only because some reference test
 vectors use them.
@@ -217,8 +213,8 @@ parent is identified by `prev_share_blockhash`:
 
 | Input | Value | Source |
 |---|---|---|
-| `anchor` | the parent's `asert_bits` (its minimum, not its own `bits`) | `ShareHeader::minimum_bits`, `lib/shares/share_block/mod.rs:284`; `AsertParent::from_header`, `lib/pool_difficulty.rs:274` |
-| `td` (time delta) | `parent.time - grandparent.time`, as a signed 64-bit value. When the parent is the genesis share, which has no parent, `grandparent.time` is the genesis share's own time, so `td = 0` | `get_asert_parent`, `lib/shares/chain/chain_store_handle.rs:553` |
+| `anchor` | the parent's `asert_bits` (its minimum, not its own `bits`) | `ShareHeader::minimum_bits`, `lib/shares/share_block/mod.rs:292`; `AsertParent::from_header`, `lib/pool_difficulty.rs:274` |
+| `td` (time delta) | `parent.time - grandparent.time`, as a signed 64-bit value. When the parent is the genesis share, which has no parent, `grandparent.time` is the genesis share's own time, so `td = 0` | `get_asert_parent`, `lib/shares/chain/chain_store_handle.rs:583` |
 | `hd` (height delta) | 0 | `lib/pool_difficulty.rs:394` |
 | `halflife`, `ideal` | 600, 10 | 2.1 |
 | `easy_clamp` | `target_ceiling(genesis.bits)` = `0x1c384bd7` | `PoolDifficulty::target_ceiling`, `lib/pool_difficulty.rs:433` |
@@ -318,8 +314,8 @@ Notes for implementers:
 
 A share MUST carry `asert_bits` equal, as a `u32`, to the result of 2.3
 from its parent. If it does not, it is invalid (`validate_with_pool_difficulty`,
-`lib/shares/validation/mod.rs:2245`). A weak share MUST meet the same
-condition from its own parent (`lib/shares/validation/weak_shares.rs:518`).
+`lib/shares/validation/mod.rs:2306`). A weak share MUST meet the same
+condition from its own parent (`lib/shares/validation/weak_shares.rs:554`).
 The share's own `bits` may be harder than `asert_bits`, within the band
 (section 3). Its proof of work is checked against `decode_compact(bits)`.
 
@@ -395,17 +391,17 @@ follows the parent's signal, one step per share.
 
 | Name | Value | Source |
 |---|---|---|
-| `BAND_CAP_UNIT` | 1024 (a cap of 1) | `lib/shares/band.rs:43` |
-| `BAND_CAP_MAX_MULTIPLE` (`C_MAX`) | 64 | `lib/shares/band.rs:46` |
-| `BAND_CAP_MAX` | 65536 (64 x 1024) | `lib/shares/band.rs:49` |
-| `GENESIS_BAND_CAP` | 1024 | `lib/shares/band.rs:52` |
-| `BAND_STEP_DIVISOR` | 512 | `lib/shares/band.rs:57` |
-| `BCH_BAND_RULE_TAG` | `"band-c64"` | `lib/shares/band.rs:61` |
+| `BAND_CAP_UNIT` | 1024 (a cap of 1) | `lib/shares/band.rs:42` |
+| `BAND_CAP_MAX_MULTIPLE` (`C_MAX`) | 64 | `lib/shares/band.rs:45` |
+| `BAND_CAP_MAX` | 65536 (64 x 1024) | `lib/shares/band.rs:48` |
+| `GENESIS_BAND_CAP` | 1024 | `lib/shares/band.rs:51` |
+| `BAND_STEP_DIVISOR` | 512 | `lib/shares/band.rs:56` |
+| `BCH_BAND_RULE_TAG` | `"band-c64"` | `lib/shares/band.rs:60` |
 
 ### 3.2 Next band cap
 
-These are `next_band_cap` (`lib/shares/band.rs:124`), `work_multiple`
-(line 140) and `parent_wanted_more` (line 162). Inputs are the parent's
+These are `next_band_cap` (`lib/shares/band.rs:123`), `work_multiple`
+(line 139) and `parent_wanted_more` (line 161). Inputs are the parent's
 `asert_bits`, `wanted_bits` and `band_cap`. Use u64 for the cap and u512 for
 the target products.
 
@@ -429,39 +425,37 @@ next_band_cap(p) =
 
 ### 3.3 The band check
 
-This is `check_share_band` (`lib/shares/band.rs:250`), run on every Bitcoin
+This is `check_share_band` (`lib/shares/band.rs:248`), run on every Bitcoin
 Cash share and weak share after the `asert_bits` check of 2.5. The checks
 run in this order, and the first failure decides the error:
 
 | # | Condition that MUST hold | Error |
 |---|---|---|
-| 0 | From share version 2 on: `is_canonical(bits)`, then `is_canonical(wanted_bits)` (1.5) | `NonCanonicalBits`, `NonCanonicalWantedBits` |
+| 0 | `is_canonical(bits)`, then `is_canonical(wanted_bits)` (1.5) | `NonCanonicalBits`, `NonCanonicalWantedBits` |
 | 1 | `weak_ratio == next_weak_ratio(parent.weak_ratio, parent.weak_count, parent.weak_asking)` (4.3) | `WeakRatio` |
 | 2 | `band_cap == next_band_cap(parent)` | `BandCap` |
 | 3 | `decode(bits) <= decode(asert_bits)` | `EasierThanMinimum` |
 | 4 | `decode(bits) * band_cap >= decode(asert_bits) * 1024`, in u512, using the share's own `band_cap` | `HarderThanCap` |
 
-The version is the one in the share's own header, so a node that syncs the
-chain after the switch judges older shares as they were judged then. Beyond
-its form `wanted_bits` is never checked against anything. It only feeds the
-next share's cap (3.2) and the asking signal (4.4).
+Beyond its form `wanted_bits` is never checked against anything. It only
+feeds the next share's cap (3.2) and the asking signal (4.4).
 
 ### 3.4 Job targets (node policy, not consensus)
 
 To mine at `m / 1024` times the minimum's work, a node SHOULD do the
-following (`heavier_job_band`, `lib/shares/band.rs:324`):
+following (`heavier_job_band`, `lib/shares/band.rs:320`):
 
 - Set `bits = target_at_multiple(asert_bits, clamp(m, 1024, band_cap))`.
 - Set `wanted_bits` to the harder of `target_at_multiple(asert_bits, m)` and
   `bits` when `m` exceeds the cap. Otherwise set it to `bits`.
 
-`target_at_multiple` (line 341) works as follows:
+`target_at_multiple` (line 337) works as follows:
 
 1. It takes `ceil(T_asert * 1024 / m)`.
-2. `compact_at_or_above` (line 350) then picks the easiest compact value
+2. `compact_at_or_above` (line 346) then picks the easiest compact value
    whose decoded target is at least that. This is the truncating encoder's
    output, moved one mantissa step up when encoding lost precision.
-3. `next_compact_up` (line 363) carries a mantissa of `0x7fffff` into the
+3. `next_compact_up` (line 359) carries a mantissa of `0x7fffff` into the
    exponent as `0x008000`.
 
 The resulting target always stays inside the band.
@@ -469,7 +463,7 @@ The resulting target always stays inside the band.
 ### 3.5 Vectors
 
 These are asserted by unit tests in `lib/shares/band.rs`. Test constants
-(line 442):
+(line 437):
 
 - `MINIMUM = 0x1c400000`
 - `MINIMUM/2 = 0x1c200000`
@@ -508,7 +502,7 @@ cap is 4096 and `asert_bits = MINIMUM`:
 | `a_weak_ratio_one_step_from_the_parents_is_inside_the_band` (352) | parent ratio 256000 carrying 33 | ratio 255000 valid |
 | `a_weak_ratio_off_its_step_is_refused` (373) | another ratio | `WeakRatio { expected: 255000 }` |
 
-Job policy, `heavier_job_band(MINIMUM, 4096, m)` (lines 1051 to 1085):
+Job policy, `heavier_job_band(MINIMUM, 4096, m)` (lines 995 to 1029):
 
 | `m` | `bits` | `wanted_bits` |
 |---|---|---|
@@ -517,7 +511,7 @@ Job policy, `heavier_job_band(MINIMUM, 4096, m)` (lines 1051 to 1085):
 | 8192 | `MINIMUM/4` | `MINIMUM/8` |
 
 `next_compact_up(0x1c7fffff) = 0x1d008000`
-(`a_compact_step_up_carries_into_the_exponent`, line 1114).
+(`a_compact_step_up_carries_into_the_exponent`, line 1058).
 
 ## 4. Weak target controller
 
@@ -571,7 +565,7 @@ weak_target(P) =
 
 The ceiling is the validator's `target_ceiling`, which production nodes set
 to `target_ceiling(genesis.bits)` (`with_target_ceiling`,
-`lib/shares/validation/mod.rs:1106`; `lib/node/actor.rs:700`).
+`lib/shares/validation/mod.rs:1179`; `lib/node/actor.rs:811`).
 
 ### 4.3 Next weak ratio
 
@@ -619,8 +613,8 @@ and is not a rule.
 
 A weak share `W` on parent `P` MUST satisfy all of the following
 (`validate_weak_share_header_for_target`,
-`lib/shares/validation/weak_shares.rs:500`; `validate_weak_share_alone`,
-line 557; `validate_weak_share_proof_of_work`, line 591):
+`lib/shares/validation/weak_shares.rs:536`; `validate_weak_share_alone`,
+line 593; `validate_weak_share_proof_of_work`, line 624):
 
 1. `decode(W.bits) <= decode(ceiling)`.
 2. `P` is not the all-zero hash, i.e. `W` is mined on a real share.
@@ -702,12 +696,12 @@ target, and a port MUST NOT mix the two up. It is used only for these
 checks:
 
 - The format check of a token share's embedded Bitcoin Cash header
-  (`validate_token_share_asert`, `lib/shares/validation/mod.rs:1065`). It
+  (`validate_token_share_asert`, `lib/shares/validation/mod.rs:1141`). It
   applies only on Bitcoin Cash, only to shares with a token commitment, and
   only on mainnet and chipnet ([05](05-validation.md),
   [06](06-coinbase-and-commitments.md)).
 - The stratum job check (`template_meets_token_asert`,
-  `lib/stratum/work/notify.rs:468`).
+  `lib/stratum/work/notify.rs:466`).
 
 BCHN remains the authority on block validity.
 
@@ -716,17 +710,17 @@ BCHN remains the authority on block validity.
 | | Share-target ASERT (section 2) | Block nBits ASERT (`bch_asert.rs`) |
 |---|---|---|
 | Purpose | consensus share target `asert_bits` | band check of an embedded block header's nBits |
-| Anchor | the parent share, re-anchored every share | fixed: mainnet block 661,647, bits `0x1804dafe`, parent time 1,605,447,844; chipnet block 16,844, bits `0x1d00ffff`, parent time 1,605,451,779 (`BchAsert::MAINNET`, `CHIPNET`, lines 513, 492) |
+| Anchor | the parent share, re-anchored every share | fixed: mainnet block 661,647, bits `0x1804dafe`, parent time 1,605,447,844; chipnet block 16,844, bits `0x1d00ffff`, parent time 1,605,451,779 (`BchAsert::MAINNET`, `CHIPNET`, lines 515, 530) |
 | Half-life | 600 s | mainnet 172,800 s; chipnet 3,600 s |
 | Spacing | 10 s | 600 ticks, with an interval ratio for one-minute blocks (CHIP-2025-03) |
 | Integer width | u512 product | u256 (BCHN `arith_uint256`) |
 | Overflow on left shift | returns the share ceiling | returns the proof-of-work limit `2^224 - 1` |
-| Clamp | ceiling `0x1c384bd7` | proof-of-work limit (`bch_pow_limit`, line 450; `BCH_POW_LIMIT_BITS = 0x1d00ffff`, line 455) |
-| Out-of-range input | none refused | refuses a span from `2^47` on or below `600 - 2^47`, a zero reference or one above the limit, a negative tick delta, and intervals that do not divide 600 (`calculate_asert`, line 722) |
-| Compact decode | rust-bitcoin `from_compact` (1.2) | BCHN `SetCompact`, refusing negative, overflowing or zero values (`set_compact`, line 798) |
-| Compact encode | `to_compact_lossy` | BCHN `GetCompact` (`get_compact`, line 819), the same algorithm |
+| Clamp | ceiling `0x1c384bd7` | proof-of-work limit (`bch_pow_limit`, line 452; `BCH_POW_LIMIT_BITS = 0x1d00ffff`, line 457) |
+| Out-of-range input | none refused | refuses a span from `2^47` on or below `600 - 2^47`, a zero reference or one above the limit, a negative tick delta, and intervals that do not divide 600 (`calculate_asert`, line 716) |
+| Compact decode | rust-bitcoin `from_compact` (1.2) | BCHN `SetCompact`, refusing negative, overflowing or zero values (`set_compact`, line 792) |
+| Compact encode | `to_compact_lossy` | BCHN `GetCompact` (`get_compact`, line 813), the same algorithm |
 | Result | exact `u32` equality required | a band around the computed value |
-| Networks | all | mainnet and chipnet; regtest and scalenet have none (`for_network`, line 550) |
+| Networks | all | mainnet and chipnet; regtest and scalenet have none (`for_network`, line 552) |
 
 The exponent arithmetic is the same: truncating division, a flooring shift
 and the same cubic. Shifting by `shifts - 16` in one step, as
@@ -735,14 +729,14 @@ followed by `>> 16`.
 
 ### 5.2 The header band
 
-This is `check_header_bits` (`lib/shares/bch_asert.rs:624`). The header's
+This is `check_header_bits` (`lib/shares/bch_asert.rs:631`). The header's
 own time stands in for its parent's time.
 
 - Mainnet: the header passes when `computed / 2 <= target` and
   `target * 100 <= computed * 105`. The limits are `MAINNET_HARD_DIVISOR`
-  and `MAINNET_EASY` (lines 466, 439).
+  and `MAINNET_EASY` (lines 468, 477).
 - Chipnet: the header passes when `computed / 8 <= target <= computed * 8`
-  (lines 469, 444), or when nBits is exactly `0x1d00ffff`.
+  (lines 471, 482), or when nBits is exactly `0x1d00ffff`.
 - On both, the target MUST NOT exceed the proof-of-work limit.
 
 ### 5.3 Vectors
@@ -757,11 +751,11 @@ These are asserted in `lib/shares/bch_asert/tests.rs`.
   - `0x18026d7e` fails as too hard;
   - `0x18051925` fails as too easy;
   - `0x1d00ffff` fails.
-- `test_network_easy_edge_is_exactly_eight_times` (line 465): chipnet at
+- `test_network_easy_edge_is_exactly_eight_times` (line 412): chipnet at
   height anchor + 10,001, dated `anchor_parent_time + 600`, computes 1.
   - `set_compact(0x01080000) = 8` passes.
   - `set_compact(0x01090000) = 9` fails as too easy.
-- `compact_round_trips_as_bchn_does` (line 1049):
+- `compact_round_trips_as_bchn_does` (line 996):
   - `0x1804dafe`, `0x1d00ffff`, `0x01010000`, `0x1a2b3c4d` and `0x03008000`
     round-trip;
   - `get_compact(2^224 - 1) = 0x1d00ffff`;
@@ -771,16 +765,10 @@ These are asserted in `lib/shares/bch_asert/tests.rs`.
 
 ### Settled
 
-- Compact forms BCHN would refuse (`0x01800000`, exponents above 34) in
-  `bits` and `wanted_bits`: a share that follows version 2 or newer MUST be
-  refused for them (3.3). In a share that follows version 1 a port MUST
-  decode them as in 1.2 and accept them. There a share whose `bits` equals its minimum by value but not by
-  encoding passes the band but is not "at the minimum" (1.5). A port MUST
-  write canonical forms; `asert_bits` always is (2.5).
-- `wanted_bits` with the sign bit set, in a share that follows version 1,
-  decodes to target 0, counts as wanting `C_MAX`, and moves the next cap up
-  by the largest step. A port MUST apply it so. A share that follows version
-  2 or newer MUST be refused for it.
+- Compact forms BCHN would refuse (`0x01800000`, exponents above 34, the
+  sign bit set) in `bits` and `wanted_bits`: a share MUST be refused for
+  them, as for every form that is not canonical (3.3). A port MUST write
+  canonical forms; `asert_bits` always is (2.5).
 - No rule bounds the ASERT interval `td` beyond the median-time-past and
   future-time limits of [05](05-validation.md). A port MUST NOT add one; a
   share dated before its parent may lower the target by more than one
@@ -790,9 +778,7 @@ These are asserted in `lib/shares/bch_asert/tests.rs`.
   [difficulty.json](../vectors/difficulty.json). The intermediate ASERT
   columns of 2.6 (exponent, shifts, rem, factor) are informative; the
   Result column is authoritative.
-- The block nBits ASERT of a token share needs no pinned switch from share
-  version 2 on: the interval comes from the known header of the block the
-  share builds on ([05](05-validation.md) A11 and V9). Shares that follow
-  version 1 are also checked by the pins at the header gate, and mainnet's
-  one-minute switch (median time past 1810382400, 2027-05-15) has none, so
-  a version 1 token share built after it is refused.
+- The block nBits ASERT of a token share needs no pinned switch to
+  one-minute blocks (on mainnet median time past 1810382400, 2027-05-15):
+  the interval comes from the known header of the block the share builds on
+  ([05](05-validation.md) V9).

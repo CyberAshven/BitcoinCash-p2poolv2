@@ -142,12 +142,12 @@ because that signature is all that moves a share.
   transaction goes to this node's pool, and the answer leads to `?sent=<txid>`,
   which says what became of it. A 400 says what to change. The node takes 16 KiB
   at most, and nothing that another website sends (403).
-- **Before share version 4** the page shows the shares and writes no line.
 - **Its own limit:** visitors together send one transaction a second on average
   and 20 at once. That holds back neither peers nor `POST /share_transaction`.
   What the pool refuses because the share is in another waiting transaction does
-  not count. Somebody who moves more than ten shares of their own to and fro all
-  the time can still use the limit up; others then send from another node's page.
+  not count. Somebody who moves a few shares of their own to and fro all the time
+  can still use the limit up, on several nodes at once. `POST /share_transaction`
+  on one's own node still works then.
 
 The Help page (`/dashboard/help`) builds the settings for a miner
 (`docs/connecting-a-miner.md`). Its form is a `POST` to the same address, so

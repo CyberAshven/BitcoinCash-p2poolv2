@@ -334,7 +334,6 @@ struct PreparationSnapshot {
     anchor: BlockHash,
     bits: u32,
     previous_hash: BlockHash,
-    share_version: u32,
     weights: Option<Arc<PplnsWeights>>,
 }
 
@@ -381,28 +380,22 @@ impl MinerWindowSource {
     }
 
     /// Exact payout weights use the selected paying block's bits and
-    /// previous block and the version of the share being prepared, never the
-    /// dashboard's estimate from an older anchor header. Cache one snapshot;
-    /// lock ordering is preparation-cache then window, only on a blocking
-    /// task. Returns `Ok(None)` when the window paid no entry
-    /// (`WindowError::PaysNoEntry`) so the caller pays the paying share
-    /// alone.
+    /// previous block, never the dashboard's estimate from an older anchor
+    /// header. Cache one snapshot; lock ordering is preparation-cache then
+    /// window, only on a blocking task. Returns `Ok(None)` when the window
+    /// paid no entry (`WindowError::PaysNoEntry`) so the caller pays the
+    /// paying share alone.
     pub(crate) async fn preparation_weights(
         &self,
         anchor: BlockHash,
         bits: u32,
         previous_hash: BlockHash,
-        share_version: u32,
         chain_store_handle: &ChainStoreHandle,
     ) -> Result<Option<Arc<PplnsWeights>>, ApiError> {
         let mut cache = Arc::clone(&self.preparation).lock_owned().await;
         if let Some(snapshot) = cache.as_ref()
-            && (
-                snapshot.anchor,
-                snapshot.bits,
-                snapshot.previous_hash,
-                snapshot.share_version,
-            ) == (anchor, bits, previous_hash, share_version)
+            && (snapshot.anchor, snapshot.bits, snapshot.previous_hash)
+                == (anchor, bits, previous_hash)
         {
             return Ok(snapshot.weights.clone());
         }
@@ -416,7 +409,7 @@ impl MinerWindowSource {
                 bitcoin_block_difficulty(CompactTarget::from_consensus(bits), window.network());
             let weights = match window.get_weights_from_start_hash(
                 anchor,
-                PayingBlock::new(difficulty, previous_hash, share_version),
+                PayingBlock::new(difficulty, previous_hash),
                 &store,
             ) {
                 Ok(weights) => Some(Arc::new(weights)),
@@ -427,7 +420,6 @@ impl MinerWindowSource {
                 anchor,
                 bits,
                 previous_hash,
-                share_version,
                 weights: weights.clone(),
             });
             Ok(weights)
@@ -555,9 +547,7 @@ fn build_window_credits(
 /// anchor share's own bitcoin header carries the bits and the previous block
 /// this node last mined on, which the next share carries too unless a new
 /// bitcoin block arrives first, so `walk` is given the paying block they
-/// make. The next share follows the anchor's share version too, except the
-/// one share that switches the chain to the next version. The fixed Bitcoin
-/// window does not read them.
+/// make. The fixed Bitcoin window does not read them.
 fn with_window_at<T>(
     window: &RwLock<PplnsWindow>,
     anchor: BlockHash,
@@ -581,7 +571,6 @@ fn with_window_at<T>(
     let paying_block = PayingBlock::new(
         bitcoin_block_difficulty(anchor_header.bits, window.network()),
         anchor_header.prev_blockhash,
-        anchor_share.share_version.version,
     );
     walk(&mut window, paying_block).map_err(window_error)
 }
@@ -1160,7 +1149,6 @@ mod tests {
     use p2poolv2_lib::node::actor::NodeHandle;
     use p2poolv2_lib::shares::bch_headers::BchHeaderRules;
     use p2poolv2_lib::shares::share_block::ShareBlock;
-    use p2poolv2_lib::shares::share_version::BCH_SHARE_VERSION;
     use p2poolv2_lib::stratum::work::block_template::BlockTemplate;
     use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
     use p2poolv2_lib::test_utils::{
@@ -1424,7 +1412,6 @@ mod tests {
                 genesis.block_hash(),
                 bits,
                 template.previousblockhash.parse().unwrap(),
-                BCH_SHARE_VERSION,
                 &state.chain_store_handle,
             )
             .await
@@ -1961,7 +1948,6 @@ mod tests {
         let anchor = genesis.block_hash();
         let bits = genesis.header.bitcoin_header.bits.to_consensus();
         let previous_hash = genesis.header.bitcoin_header.prev_blockhash;
-        let share_version = genesis.header.share_version.version;
         state
             .chain_store_handle
             .init_or_setup_genesis(genesis)
@@ -1982,7 +1968,7 @@ mod tests {
         let store = state.chain_store_handle.clone();
         let request = tokio::spawn(async move {
             asked
-                .preparation_weights(anchor, bits, previous_hash, share_version, &store)
+                .preparation_weights(anchor, bits, previous_hash, &store)
                 .await
                 .map(|_| ())
         });

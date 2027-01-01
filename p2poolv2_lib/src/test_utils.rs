@@ -35,7 +35,7 @@ use crate::shares::share_block::{
     ShareBlock, ShareHeader, ShareTransaction, empty_bitcoin_coinbase,
 };
 #[cfg(any(test, feature = "test-utils"))]
-use crate::shares::share_version::ShareVersion;
+use crate::shares::share_version::{MAX_SUPPORTED_SHARE_VERSION, ShareVersion};
 #[cfg(any(test, feature = "test-utils"))]
 use crate::shares::transactions::coinbase::build_sharechain_coinbase_transaction;
 #[cfg(any(test, feature = "test-utils"))]
@@ -986,32 +986,6 @@ pub fn test_bch_prepared_with_payee_count(payee_count: u32) -> Arc<PreparedNotif
     ))
     .unwrap();
     test_bch_prepared_with_weights(template, test_bch_payee_weights(payee_count))
-}
-
-/// [`test_bch_prepared_with_payee_count`] on a share chain at share rule
-/// `version`.
-#[cfg(test)]
-pub(crate) fn test_bch_prepared_at_version(
-    payee_count: u32,
-    version: u32,
-) -> Arc<PreparedNotifyParams> {
-    let template = test_bch_prepared().template().as_ref().clone();
-    Arc::new(
-        test_bch_prepared_builder(
-            BlockHash::from_byte_array([0x33; 32]),
-            template,
-            PplnsWeights::without_levels(test_bch_payee_weights(payee_count)),
-            (None, None),
-            (None, None),
-            None,
-        )
-        .share_version(crate::shares::share_version::ShareVersion {
-            version,
-            desired_version: crate::shares::share_version::MAX_SUPPORTED_SHARE_VERSION,
-        })
-        .build()
-        .unwrap(),
-    )
 }
 
 /// A token-share payout snapshot with enough payees to exercise a payout
@@ -2991,6 +2965,21 @@ pub fn build_block_from_work_components(path: &str, nsecs: u64) -> ShareBlock {
     }
 }
 
+/// The version a share chain follows before a vote moves it to the newest one
+/// this build implements. While there is only version 1 this is version 0,
+/// which never existed: it keeps the vote tested before the first rule that
+/// needs it.
+#[cfg(any(test, feature = "test-utils"))]
+pub const SHARE_VERSION_BEFORE_NEWEST: u32 = MAX_SUPPORTED_SHARE_VERSION - 1;
+
+/// What a share of a chain at the newest version this build implements
+/// carries.
+#[cfg(any(test, feature = "test-utils"))]
+pub const NEWEST_SHARE_VERSION: ShareVersion = ShareVersion {
+    version: MAX_SUPPORTED_SHARE_VERSION,
+    desired_version: MAX_SUPPORTED_SHARE_VERSION,
+};
+
 #[cfg(any(test, feature = "test-utils"))]
 #[derive(Debug, Clone, Default)]
 pub struct TestShareBlockBuilder {
@@ -3208,7 +3197,7 @@ impl TestShareBlockBuilder {
     }
 
     /// Commit this limit on the coinbase (`shares::coinbase_limit`) instead of
-    /// none. Only a Bitcoin Cash share of version 3 or newer may carry one.
+    /// none. Only a Bitcoin Cash share carries one.
     pub fn coinbase_limit(mut self, coinbase_limit: CoinbaseLimit) -> Self {
         self.coinbase_limit = coinbase_limit;
         self

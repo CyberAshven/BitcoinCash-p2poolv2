@@ -467,8 +467,8 @@ impl Channel {
                     .map(|bytes| {
                         format!(
                             ". The newest job has a coinbase of {bytes} bytes: a device that \
-                             cannot read that many needs max-coinbase= in its login, which \
-                             works from share version 3 on (docs/miner-options.md)"
+                             cannot read that many needs max-coinbase= in its login \
+                             (docs/miner-options.md)"
                         )
                     })
                     .unwrap_or_default();
@@ -708,7 +708,6 @@ impl MiningChannels {
                 .is_some_and(|coinbase| !coinbase.merge_mining.is_empty())
             && let Some(asert) = self.ctx.token_asert()
             && let Err(reason) = asert.check_token_share_bits(
-                commitment.share_version.version,
                 CompactTarget::from_consensus(request.nbits),
                 request.ntime_start,
                 u64::from(job.blocktemplate.height),

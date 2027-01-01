@@ -53,13 +53,12 @@ The header also carries the weak ratio `weak_ratio`, which must equal one
 step from the parent's (`next_weak_ratio` in `shares/weak.rs`; 32 at
 genesis; [the step](small-miners-design.md#6-weak-shares-that-follow-the-asks)).
 Full validation, header sync and block receipt check the band and the weak
-ratio from the parent's header alone. From share version 2 on they also
-refuse a share whose `bits` or `wanted_bits` is not the canonical compact form
-of a target above zero (`shares/canonical_compact.rs`). Version 1 takes other
-forms: one target could be written in several ways, and a `wanted_bits` with
-the sign bit set read as the hardest target there is and moved the next cap
-up by the largest step. Bitcoin shares carry neither, and
-their target must equal the computed one.
+ratio from the parent's header alone. They also refuse a share whose `bits`
+or `wanted_bits` is not the canonical compact form of a target above zero
+(`shares/canonical_compact.rs`). Otherwise one target could be written in
+several ways, and a `wanted_bits` with the sign bit set would read as the
+hardest target there is and move the next cap up by the largest step. Bitcoin
+shares carry neither, and their target must equal the computed one.
 
 ### The payout level (Bitcoin Cash)
 
@@ -74,18 +73,17 @@ shares carry no level.
 ### The coinbase limit (Bitcoin Cash)
 
 A Stratum V1 device takes the whole coinbase of a job and has little room for
-it, while the coinbase grows by 34 bytes with every miner it pays. From share
-version 3 on a share may therefore say how long its own coinbase may be, and
-the payees that do not fit are paid through the payout tree, as in a token
-share ([Pool size](pool-size.md#a-shares-own-limit)).
+it, while the coinbase grows by 34 bytes with every miner it pays. A share may
+therefore say how long its own coinbase may be, and the payees that do not
+fit are paid through the payout tree, as in a token share
+([Pool size](pool-size.md#a-shares-own-limit)).
 
 The limit is a code from 0 to 31 in the same byte as the payout level: the
 level takes the low three bits, the code the five above. Code 0 is no limit,
-the normal case, and leaves the byte what it is in version 2. Code `c` above 0
-is `(4 + (c - 1) % 4) * 125 * 2^((c - 1) / 4)` bytes, divisions rounded down:
+the normal case, and leaves the byte as the level alone. Code `c` above 0 is
+`(4 + (c - 1) % 4) * 125 * 2^((c - 1) / 4)` bytes, divisions rounded down:
 500, 625, 750, 875, 1,000, 1,250 and so on up to 96,000
-(`shares/coinbase_limit.rs`). A share of version 1 or 2 with a code above 0
-does not decode, as before version 3 existed.
+(`shares/coinbase_limit.rs`).
 
 Every share may set any limit, or none. A node checks only that the coinbase
 is the one the limit leads to.
@@ -123,10 +121,9 @@ band agreed with Pickaxe around what BCH's aserti3-2d gives at the
 coinbase's height: from half to 1.05 times the computed target on mainnet,
 from an eighth to 8 times, or the proof-of-work limit, on chipnet. Full
 validation runs this check with the ticks of the known block the share builds
-on. A token share of version 1 is also checked on arrival, by the network's
-pinned switch heights; one of version 2 or newer is not, since only the known
-block says whether the network has switched to one-minute blocks. A node
-builds no token job its peers would refuse.
+on. The checks on arrival leave it out, since only that block says whether
+the network has switched to one-minute blocks. A node builds no token job its
+peers would refuse.
 Regtest skips it, and no-token shares are never checked: BCHN alone judges
 their blocks. See
 [Auxiliary work proofs](../bch-auxpow.md#the-asert-header-check).
@@ -208,10 +205,9 @@ adds its uncles' work as soon as it is organised, and on either chain a
 header that breaks the rules must not become a candidate.
 
 On Bitcoin Cash, in the payout zone, full validation also holds an uncle's
-header to the rules it would face as a share and that need the store, where
-the share or the uncle follows version 2 or newer: the share-version vote and,
-for an uncle of version 2 or newer, the token check against its own known block
-(`validate_uncle_headers`). During header sync an uncle arrives before the share that names it, since nodes send
+header to the rules it would face as a share and that need the store: the
+share-version vote, a known block to build on, and the token check against
+that block (`validate_uncle_headers`). During header sync an uncle arrives before the share that names it, since nodes send
 headers height by height and an uncle is lower than its nephew.
 
 ## Weak shares follow the rules (Bitcoin Cash)
@@ -312,10 +308,15 @@ and finality follow [Share transactions](transactions.md#rules), and:
 ## Share versions follow a vote
 
 Every Bitcoin Cash share says which share-chain rule version it follows and
-which version its node desires (the newest it implements). This lets a later
-rule change activate on the live chain by a vote of the miners' work, as P2Pool
-v1 did, instead of a flag day on a fresh chain (lessons V17;
-`shares/share_version.rs`):
+which version its node desires (the newest it implements).
+
+Until the mainnet share chain starts there is one version. Version 1 is every
+rule on this page, on every network, and a rule change goes into it by a flag
+day, on which the share chain starts anew. So mainnet starts with the rules
+chipnet has run, under the same number. From that start on a rule change is
+the next version, 2 and then 3. It activates on the live chain by a vote of
+the miners' work, as on P2Pool v1, first on chipnet and then on mainnet
+(lessons V17; `shares/share_version.rs`):
 
 - A share's version is its parent's, or one more than its parent's when at
   least 60% of the work in the vote span desires that version or a newer
@@ -334,35 +335,21 @@ The version is part of the share header and of the share commitment, so the
 proof of work binds it, and of the Job Declaration token. Bitcoin shares
 carry no version.
 
-A share chain starts at version 1. Version 2 is the first a vote can switch
-to, and changes three rules:
-
-1. the window's main chain is paid only with more than half of the window's
-   work ([Mining on the current chain](current-chain.md));
-2. `bits` and `wanted_bits` are canonical compact targets
-   ([The difficulty band](#the-difficulty-band-bitcoin-cash));
-3. a token share is checked by the known block it builds on, not by pinned
-   switch heights ([Token shares](#token-shares-pass-the-asert-header-check)).
-
-Version 3 adds one rule to those: a share may limit the length of its own
-coinbase ([The coinbase limit](#the-coinbase-limit-bitcoin-cash)). Version 4
-adds another: a share may carry transactions that their owner signed as a line
-of text ([Moving shares by signing a line of text](signed-lines.md)). A chain
-moves up one version at a time. A desire for version 4 counts as one for
-versions 2 and 3 too, so a chain at version 1 whose miners desire 4 passes
-through both on the way.
+A share chain starts at version 1 and moves up one version at a time. A
+desire for version 3 counts as one for version 2 too, so a chain at version 1
+whose miners desire 3 passes through 2 on the way. Three sets of rules had
+numbers of their own before they became part of version 1; the
+[rule history](rule-history.md#share-versions) lists them.
 
 Every share, uncle and weak share is held to the rules of the version in its
 own header, whenever it is checked. Bitcoin Cash nodes see none of this: a
-version 2 block is an ordinary Bitcoin Cash block.
+block is an ordinary Bitcoin Cash block whatever version its share follows.
 
-For a share of version 2 or newer the vote is checked before the share is
-stored, relayed or served, in header sync and block receipt as well as in
-full validation. A node disconnects a peer that pushes it a share of a
-version it does not implement, so a node that passed on a share switching
-without the votes would lose every peer still on the old version. A version 1
-share is checked in full validation only, as nodes without version 2 do, so
-both agree on which shares they store until the vote carries.
+The vote is checked before a share is stored, relayed or served, in header
+sync and block receipt as well as in full validation. A node disconnects a
+peer that pushes it a share of a version it does not implement, so a node
+that passed on a share switching without the votes would lose every peer
+still on the old version.
 
 Operators vote by upgrading: a node's shares desire the newest version its
 binary implements, with nothing to configure. The upgrade watch
@@ -384,8 +371,8 @@ A coinbase pays a share only if the Bitcoin Cash block the share builds on
 sits on the paying share's chain, or one block off it, and the paying share's
 BCH prev sizes the window. While the paying share's own chain holds less than
 half of the window's work, the coinbase also pays the work on the window's
-main chain, the chain with the most of that work on it; from share version 2
-on only when that is more than half. Genesis is never paid; when a
+main chain, the chain with the most of that work on it, if that is more than
+half. Genesis is never paid; when a
 window pays no entry at all, the block pays the paying share itself with its
 own address and cuts. A share that builds on the all-zero hash without being
 the chain's first share is invalid; a share whose window places work on a
@@ -422,8 +409,9 @@ chain holds that block
 
 Shares within `BCH_PAYOUT_DEPTH` (121,063 shares) of the tip are fully validated:
 every share a coinbase near the tip can pay. Deeper shares, met while a new
-node syncs, get every check above except the payout, uncle-body and share
-transaction checks (`is_within_payout_depth`, `validate_below_pplns_depth`).
+node syncs, get every check above except the payout checks, the token share
+check, and those on uncles' headers and bodies and on share transactions
+(`is_within_payout_depth`, `validate_below_pplns_depth`).
 The coinbase-at-index-0 rule is the exception among transaction rules: it
 runs at every depth.
 
