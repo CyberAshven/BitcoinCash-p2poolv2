@@ -3176,6 +3176,7 @@ mod tests {
     use crate::api::node_status::NodeWatch;
     use crate::api::server::AppConfig;
     use axum::http::{HeaderMap, Uri};
+    use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::PPLNS_WINDOW_SHARES;
     use p2poolv2_lib::store::block_tx_metadata::{ChainMembership, Status};
 
     pub(super) fn site() -> Site {
@@ -4612,7 +4613,9 @@ mod tests {
         assert!(page.contains("<summary>Who holds my money?</summary>"));
         assert!(page.contains("starts to count after about 17 minutes"));
         assert!(page.contains("about one every 10 seconds"));
-        assert!(page.contains("the work of about 3 blocks, at most 14 days."));
+        //* The coverage job tests the simulation's build, whose window is 80 shares.
+        let days = if PPLNS_WINDOW_SHARES == 80 { 0 } else { 14 };
+        assert!(page.contains(&format!("the work of about 3 blocks, at most {days} days.")));
         assert!(!page.contains("the operator owns the shares"));
     }
 

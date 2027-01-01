@@ -143,6 +143,7 @@ mod tests {
     use bitcoin::{Network, PubkeyHash, ScriptBuf};
     use p2poolv2_lib::accounting::payout::payout_tree::{PayoutTree, TreePayee};
     use p2poolv2_lib::address::bch_share::BchShareNetwork;
+    use p2poolv2_lib::address::share_owner::ShareOwner;
     use p2poolv2_lib::config::BitcoinCashNetwork;
     use p2poolv2_lib::shares::coinbase_limit::CoinbaseLimit;
     use p2poolv2_lib::shares::share_block::ShareBlock;
@@ -246,21 +247,22 @@ mod tests {
             },
             tree.root_output(),
         ];
-        let names_a_limit = ShareVersion {
-            version: BCH_SHARE_VERSION_3,
-            desired_version: BCH_SHARE_VERSION_3,
-        };
         let genesis = build_confirmed_test_chain(&chain, 0).await[0].block_hash();
-        let mut with_a_limit = TestShareBlockBuilder::new()
-            .prev_share_blockhash(genesis.to_string())
-            .share_version(names_a_limit)
-            .build();
-        with_a_limit.header.coinbase_limit = CoinbaseLimit::at_most(6_144).unwrap();
-        with_a_limit.bitcoin_coinbase.output = outputs.clone();
-        let mut without = TestShareBlockBuilder::new()
-            .prev_share_blockhash(with_a_limit.block_hash().to_string())
-            .build();
-        without.bitcoin_coinbase.output = outputs;
+        let share_on = |parent: BlockHash, coinbase_limit| {
+            let mut share = TestShareBlockBuilder::new()
+                .prev_share_blockhash(parent.to_string())
+                .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+                .share_version(ShareVersion {
+                    version: BCH_SHARE_VERSION_3,
+                    desired_version: BCH_SHARE_VERSION_3,
+                })
+                .coinbase_limit(coinbase_limit)
+                .build();
+            share.bitcoin_coinbase.output = outputs.clone();
+            share
+        };
+        let with_a_limit = share_on(genesis, CoinbaseLimit::at_most(6_144).unwrap());
+        let without = share_on(with_a_limit.block_hash(), CoinbaseLimit::NONE);
         for share in [&with_a_limit, &without] {
             confirm_test_block(&chain, share).await;
         }
