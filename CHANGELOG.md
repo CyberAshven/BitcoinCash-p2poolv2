@@ -1296,11 +1296,11 @@ genesis re-pin.
 - Wallet connections that nobody finishes no longer keep others from connecting
   a wallet. The node keeps 64 of each kind, and one that no wallet answers held
   its place for ten minutes, so 64 presses of a button closed the way for
-  everybody, the operator too. Eight places are now for the operator alone. When
-  none is left, the connection that no wallet has answered and whose page nobody
-  has looked at for the longest time makes room, once that is ten seconds.
-  A connection that has ended keeps its place until its page has shown the
-  result, or for ten seconds.
+  everybody, the operator too. Eight places are now for the operator's
+  transactions alone. When none is left, a connection makes room whose page has
+  shown how it ended, or else one that no wallet has answered and whose page
+  nobody has looked at for a minute. Somebody who answers as a wallet, or keeps
+  the pages loaded, can still take the places of other visitors.
 - WizardConnect works while one of its two relays is down. Wallets use
   `relay.riften.net` and `relay.cauldron.quest`, and the node knew only the
   first.

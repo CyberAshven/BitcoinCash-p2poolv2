@@ -131,8 +131,13 @@ pub(super) const MAX_SESSIONS: usize = 64;
 const OPERATOR_SESSIONS: usize = 8;
 
 /// How long a session keeps its place while nobody looks at its page. One that
-/// waits for a wallet loads itself anew every two seconds.
-const UNSEEN_WAIT: Duration = Duration::from_secs(10);
+/// waits for a wallet loads itself anew every two seconds, but not on a phone
+/// whose user is in the wallet.
+const UNSEEN_WAIT: Duration = Duration::from_secs(60);
+
+/// How many messages of a wallet may wait to be read, each of at most
+/// 256 KiB.
+pub(super) const UNREAD_MESSAGES: usize = 16;
 
 /// Which connector a status page belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -246,6 +251,17 @@ struct Session {
     seen: Instant,
 }
 
+/// Why a session can make room for a new one. The first of these goes first.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Spare {
+    /// It has ended, and its page has shown how.
+    Shown,
+    /// No wallet has answered it, and nobody looks at its page any more.
+    Left,
+    /// It has ended, and nobody came to see how.
+    Unseen,
+}
+
 impl Session {
     fn is_stale(&self, now: Instant) -> bool {
         self.job
@@ -253,22 +269,18 @@ impl Session {
             .is_ok_and(|job| now.duration_since(job.changed) >= SESSION_LIFETIME)
     }
 
-    /// Whether it has ended and its page has shown how, or had the time to.
-    fn is_done(&self, now: Instant) -> bool {
-        self.job.try_lock().is_ok_and(|job| {
-            let is_shown =
-                self.seen > job.changed || now.duration_since(job.changed) >= UNSEEN_WAIT;
-            is_shown && !job.is_live()
-        })
-    }
-
-    /// Whether no wallet has answered it and nobody looks at its page any more.
-    fn is_left(&self, now: Instant) -> bool {
-        now.duration_since(self.seen) >= UNSEEN_WAIT
-            && self
-                .job
-                .try_lock()
-                .is_ok_and(|job| matches!(job.status, JobStatus::Pairing { .. }))
+    /// Why it can make room now, if it can, and since when it was quiet.
+    fn spare(&self, now: Instant) -> Option<(Spare, Instant)> {
+        let job = self.job.try_lock().ok()?;
+        let quiet_since = self.seen.max(job.changed);
+        let is_quiet = now.duration_since(quiet_since) >= UNSEEN_WAIT;
+        let why = match job.status {
+            JobStatus::Pairing { .. } => is_quiet.then_some(Spare::Left),
+            _ if job.is_live() => None,
+            _ if self.seen > job.changed => Some(Spare::Shown),
+            _ => is_quiet.then_some(Spare::Unseen),
+        };
+        why.map(|why| (why, quiet_since))
     }
 }
 
@@ -296,9 +308,6 @@ impl Sessions {
             MAX_SESSIONS - OPERATOR_SESSIONS
         };
         sessions.retain(|_, session| !session.is_stale(now));
-        if sessions.len() >= places {
-            sessions.retain(|_, session| !session.is_done(now));
-        }
         if sessions.len() >= places && !make_room(&mut sessions, is_operators, now) {
             return Err(
                 "Too many wallet connections are waiting. Try again in a few minutes.".to_string(),
@@ -355,15 +364,16 @@ impl Sessions {
     }
 }
 
-/// End the session that was left for the longest time, if there is one. A
-/// visitor's cannot push out an operator's.
+/// End the session that can best be spared, if there is one. A visitor's cannot
+/// push out an operator's.
 fn make_room(sessions: &mut HashMap<String, Session>, is_operators: bool, now: Instant) -> bool {
-    let longest_left = sessions
+    let most_spare = sessions
         .iter()
-        .filter(|(_, session)| session.is_left(now) && (is_operators || !session.is_operators))
-        .min_by_key(|(_, session)| session.seen)
-        .map(|(token, _)| token.clone());
-    let ended = longest_left.and_then(|token| sessions.remove(&token));
+        .filter(|(_, session)| is_operators || !session.is_operators)
+        .filter_map(|(token, session)| Some((session.spare(now)?, token)))
+        .min()
+        .map(|(_, token)| token.clone());
+    let ended = most_spare.and_then(|token| sessions.remove(&token));
     if let Some(session) = &ended {
         session.work.abort();
     }
@@ -537,19 +547,75 @@ mod tests {
         assert!(pair(&sessions, "new", false).await);
         assert!(sessions.get("new").await.is_some());
         assert!(sessions.get("done-0").await.is_none());
+        assert!(sessions.get("done-1").await.is_some(), "one is enough");
+    }
+
+    /// Put the end of the session under `token` on its page.
+    async fn end(sessions: &Sessions, token: &str) {
+        let ended = sessions.sessions.lock().await[token].job.clone();
+        ended.lock().await.show(failed());
     }
 
     /// Its user would not hear whether the pool has the transaction.
     #[tokio::test(start_paused = true)]
     async fn a_page_shows_the_end_before_it_makes_room() {
         let sessions = full_of_visitors().await;
-        let ended = sessions.sessions.lock().await["visitor-3"].job.clone();
-        ended.lock().await.show(failed());
+        end(&sessions, "visitor-3").await;
         assert!(!pair(&sessions, "too-early", false).await);
         tokio::time::advance(Duration::from_millis(1)).await;
         assert!(sessions.get("visitor-3").await.is_some());
         assert!(pair(&sessions, "new", false).await);
         assert!(sessions.get("visitor-3").await.is_none());
+    }
+
+    /// Its user has a minute to come back from the wallet.
+    #[tokio::test(start_paused = true)]
+    async fn an_end_waits_for_somebody_to_look() {
+        let sessions = full_of_visitors().await;
+        tokio::time::advance(UNSEEN_WAIT).await;
+        for index in 1..VISITOR_SESSIONS {
+            assert!(sessions.get(&format!("visitor-{index}")).await.is_some());
+        }
+        end(&sessions, "visitor-0").await;
+        assert!(!pair(&sessions, "too-early", false).await);
+        tokio::time::advance(UNSEEN_WAIT).await;
+        assert!(pair(&sessions, "new", false).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_end_that_nobody_has_seen_makes_room_last() {
+        let sessions = full_of_visitors().await;
+        end(&sessions, "visitor-0").await;
+        end(&sessions, "visitor-1").await;
+        tokio::time::advance(UNSEEN_WAIT).await;
+        assert!(sessions.get("visitor-1").await.is_some());
+        assert!(pair(&sessions, "new-0", false).await);
+        assert!(sessions.get("visitor-1").await.is_none());
+        for index in 1..VISITOR_SESSIONS - 1 {
+            assert!(pair(&sessions, &format!("new-{index}"), false).await);
+        }
+        let left = sessions.sessions.lock().await;
+        assert!(left.contains_key("visitor-0"));
+        assert_eq!(left.len(), VISITOR_SESSIONS);
+        drop(left);
+        assert!(pair(&sessions, "one-more", false).await);
+        assert!(sessions.get("visitor-0").await.is_none());
+    }
+
+    /// It would read that its connection does not exist, and send the
+    /// transaction again.
+    #[tokio::test(start_paused = true)]
+    async fn a_visitor_leaves_an_operators_result_alone() {
+        let sessions = Sessions::default();
+        assert!(pair(&sessions, "operator", true).await);
+        end(&sessions, "operator").await;
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(sessions.get("operator").await.is_some());
+        for index in 1..VISITOR_SESSIONS {
+            assert!(pair(&sessions, &format!("visitor-{index}"), false).await);
+        }
+        assert!(!pair(&sessions, "one-visitor-more", false).await);
+        assert!(sessions.get("operator").await.is_some());
     }
 
     #[tokio::test]

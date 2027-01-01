@@ -17,8 +17,8 @@
 //! answer from its relay inbox when the user opens it.
 
 use super::connector::{
-    Connector, ICON_URL, Job, JobStatus, Sessions as StatusSessions, WalletRelay, chain_id,
-    random_bytes, send, status_page_for, token, unix_now, wanted_network_class,
+    Connector, ICON_URL, Job, JobStatus, Sessions as StatusSessions, UNREAD_MESSAGES, WalletRelay,
+    chain_id, random_bytes, send, status_page_for, token, unix_now, wanted_network_class,
 };
 use super::login::{self, HELP};
 use super::wizard::{self, Errand, Stop};
@@ -75,9 +75,6 @@ const SIGNING_WAIT: Duration = Duration::from_secs(10 * 60);
 const SESSION_TTL: u64 = 7 * 24 * 60 * 60;
 /// A session delete and its response stay in the relay for a day.
 const SESSION_DELETE_TTL: u64 = 24 * 60 * 60;
-/// How many messages of a wallet may wait to be read, each of at most
-/// 256 KiB.
-const UNREAD_MESSAGES: usize = 16;
 /// The code with which either side ends a session.
 const USER_DISCONNECTED: i64 = 6000;
 /// The relay's codes for having too much to do and for trouble of its own. Both

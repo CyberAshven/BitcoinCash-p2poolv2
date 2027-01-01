@@ -468,9 +468,9 @@ node holds no transactions and the service is off.
   that has waited for 25 minutes gives up. WizardConnect wallets use two relays,
   and the node takes the second when it cannot reach the first. Of each kind
   the node keeps 64 connections at once, eight of them for the operator's tickets;
-  when no place is left, the one that no wallet has answered and whose page
-  nobody has looked at for the longest time makes room, once that is ten
-  seconds. A node that hides its IP address reaches the wallets' relays through
+  when no place is left, one makes room whose page has shown how it ended, or
+  else one that no wallet has answered and whose page nobody has looked at for a
+  minute. A node that hides its IP address reaches the wallets' relays through
   Tor ([P2P network](../p2p-network.md#onion-peers)). The form for a miner's login
   on the help page connects a wallet the same way, asks for its addresses and
   no signature, and ends the connection
