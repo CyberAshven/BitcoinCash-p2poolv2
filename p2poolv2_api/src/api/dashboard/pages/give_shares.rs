@@ -376,9 +376,9 @@ fn sent_answer(sent: &Sent) -> Html {
             "Done.",
             html! {
                 @if let Some((count, receiver)) = moved {
-                    "It moved " (count_of(*count as u64, "share")) " to " code { (receiver) } ". "
-                    a href=(give_href(receiver)) { "The list of that address" } " shows which shares blocks pay "
-                    "for." br;
+                    "It moved " (count_of(*count as u64, "share")) " to " code { (receiver) } br;
+                    a href=(give_href(receiver)) { "The list of that address" } " shows which shares blocks pay for."
+                    br;
                 }
                 "It is in " a href=(share_href(share)) { "share " (height) } ", with "
                 (count_of(u64::from(*shares_above), "share")) " on top of it. "

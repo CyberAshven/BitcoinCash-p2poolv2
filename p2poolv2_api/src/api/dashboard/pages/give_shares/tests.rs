@@ -230,6 +230,14 @@ fn a_gift_leads_to_the_list_of_who_got_it() {
     assert!(page.contains(&list), "{page}");
 }
 
+/// On a phone the address fills its lines, and a period after it would begin
+/// the next one.
+#[test]
+fn nothing_follows_the_address_of_who_got_it() {
+    let page = page(Step::Sent(carried(3)));
+    assert!(page.contains(&format!("{RECEIVER}</code><br>")), "{page}");
+}
+
 /// Other nodes may have it still, and a signature has no end.
 #[test]
 fn a_gift_this_node_does_not_know_can_still_happen() {
