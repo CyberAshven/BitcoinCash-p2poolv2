@@ -15,7 +15,7 @@ outputs it does not have yet. Message layouts are in
 are in [05-validation.md](05-validation.md); the limits are summarised in
 [09-limits-and-anti-spam.md](09-limits-and-anti-spam.md).
 
-Source of truth: commit `64dc1805` (branch `alpha`). All paths are relative
+Source of truth: commit `9e04d7f3` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Terms and what is protocol
@@ -27,7 +27,7 @@ to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 | Candidate chain | The most-work chain of headers the node knows, bodies or not. Header sync extends it. |
 | Confirmed chain | The candidate chain as far as every body is stored and fully validated ([05-validation.md](05-validation.md)). The handshake and "current" read its tip. |
 | Servable | A share the node knows whose status is not `Pending` and not `Invalid` (`lib/store/block_tx_metadata.rs:65`, `Status`). |
-| Share-chain peer | A connected peer that sent this node a `Handshake` and is not connected only through a Kademlia lookup (`lib/request_response_handler`: `lib/node/request_response_handler/mod.rs:344`, `is_share_chain_peer`). Shares, weak shares, share transactions and announcements go only to these (`lib/node/mod.rs:1087`, `share_chain_peers`). |
+| Share-chain peer | A connected peer that sent this node a `Handshake` and is not connected only through a Kademlia lookup (`lib/request_response_handler`: `lib/node/request_response_handler/mod.rs:361`, `is_share_chain_peer`). Shares, weak shares, share transactions and announcements go only to these (`lib/node/mod.rs:1088`, `share_chain_peers`). |
 | Push | Sending a share, weak share or transaction whole, as a request the receiver answers with `Ack`. |
 | Announce | Sending only hashes in an `Inventory`; the receiver fetches what it lacks. |
 
@@ -59,12 +59,12 @@ peer sees:
 
 | Behaviour | Current | Not current | Source |
 |---|---|---|---|
-| Relay a share received from a peer | Yes, once (section 7) | No | `lib/node/p2p_message_handlers/receivers/block_receiver.rs:666`, `should_relay` |
-| Relay a share this node mined | Yes | Yes | `lib/node/validation_worker.rs:422`, `validate_and_emit` (`:530`) |
+| Relay a share received from a peer | Yes, once (section 7) | No | `lib/node/p2p_message_handlers/receivers/block_receiver.rs:664`, `should_relay` |
+| Relay a share this node mined | Yes | Yes | `lib/node/validation_worker.rs:423`, `validate_and_emit` (`:529`) |
 | Ask a peer for headers of an unknown parent, uncle or announced hash | Yes | No | `lib/node/p2p_message_handlers/receivers/request_missing_blocks.rs:24`, `request_headers_for_missing_blocks` |
-| Fetch bodies from the peer that sent the headers | Preferred | Round robin | `lib/node/p2p_message_handlers/receivers/share_headers.rs:778`, `trigger_block_fetch` |
-| Sync retry timer (section 4.6) | Off | Every 60 s | `lib/node/actor.rs:1027` |
-| Stratum accepts miners (section 13) | Yes | Waits | `lib/stratum/server.rs:380`, `wait_for_chain_sync` |
+| Fetch bodies from the peer that sent the headers | Preferred | Round robin | `lib/node/p2p_message_handlers/receivers/share_headers.rs:772`, `trigger_block_fetch` |
+| Sync retry timer (section 4.6) | Off | Every 60 s | `lib/node/actor.rs:1114` |
+| Stratum accepts miners (section 13) | Yes | Waits | `lib/stratum/server.rs:381`, `wait_for_chain_sync` |
 
 Weak shares and share transactions are relayed whether or not the node is
 current.
@@ -78,7 +78,7 @@ without waiting (section 13).
 
 On every new connection that is not a Kademlia lookup, each side sends
 `Handshake` with its confirmed tip height and hash
-(`lib/node/mod.rs:1381`, and `:1361` when upgrading a lookup-only peer;
+(`lib/node/mod.rs:1382`, and `:1362` when upgrading a lookup-only peer;
 `lib/node/p2p_message_handlers/senders/handshake.rs:21`,
 `build_handshake_message`; layout in [01-transport-and-handshake.md](01-transport-and-handshake.md)).
 A node whose store has no confirmed tip sends no `Handshake` at all
@@ -89,10 +89,10 @@ On receiving a `Handshake` (`lib/node/p2p_message_handlers/receivers/handshake.r
 `handle_handshake`), a node:
 
 1. Answers `Ack`.
-2. Marks the sender a share-chain peer (`lib/node/request_response_handler/mod.rs:481`).
+2. Marks the sender a share-chain peer (`lib/node/request_response_handler/mod.rs:498`).
    If the connection is only this node's own Kademlia lookup, it stops
-   here: no sync (`:491`). On the peer's first handshake it sends its block
-   fetcher every share-chain peer (`:503`; section 5.2).
+   here: no sync (`:508`). On the peer's first handshake it sends its block
+   fetcher every share-chain peer (`:520`; section 5.2).
 3. Does nothing more if the peer's tip hash equals its own confirmed tip
    hash (`handshake.rs:93`).
 4. Does nothing more if it holds the peer's tip with status `BlockValid`
@@ -138,7 +138,7 @@ New node N                                              Peer P
 ### 4.1 Locator
 
 A locator is a list of share hashes, newest first, that tells the server
-what the requester already has (`lib/shares/chain/chain_store_handle.rs:1145`,
+what the requester already has (`lib/shares/chain/chain_store_handle.rs:1150`,
 `build_locator`). The reference node builds it as follows (reference
 policy; any list of known hashes, newest first, works with a reference
 server):
@@ -168,7 +168,7 @@ A decoder accepts up to `MAX_HEADERS_IN_RESPONSE + MAX_BLOCKS_PER_HEIGHT`,
 620, headers and as many distinct branches (`lib/node/messages.rs:44`,
 `MAX_SHARE_HEADER_BATCH_LENGTH`; `lib/store/dag_store.rs:45`,
 `MAX_BLOCKS_PER_HEIGHT`), the slack a protocol 1.0.0 server may overshoot
-by. Bitcoin Cash peers speak 1.1.0 only (`lib/node/behaviour/request_response.rs:162`)
+by. Bitcoin Cash peers speak 1.1.0 only (`lib/node/behaviour/request_response.rs:166`)
 and a 1.1.0 server never overshoots.
 
 ### 4.3 Serving `GetShareHeaders` (protocol 1.1.0)
@@ -188,8 +188,8 @@ A server MUST answer every `GetShareHeaders` with one `ShareHeaders`
    is the genesis header alone.
 2. **Walk.** Heights ascending from the start, up to and including
    `min(start + 600, top confirmed height)`; at each height every servable
-   share, in a fixed total order of their hashes (`lib/store/mod.rs:972`,
-   `get_blockhashes_from_height`; `:1025`, `servable_blockhashes_sorted`).
+   share, in a fixed total order of their hashes (`lib/store/mod.rs:1010`,
+   `get_blockhashes_from_height`; `:1063`, `servable_blockhashes_sorted`).
    There is no per-height cap. The reference order sorts the hashes as
    32-byte strings in internal byte order, byte 0 first (the derived `Ord`
    of `BlockHash`): neither numeric value order nor display order. The
@@ -228,22 +228,22 @@ The requester processes each page in order
 2. An empty page ends header sync with that peer: go to body fetch
    (section 5).
 3. Check the whole page in memory before storing any of it
-   (`share_headers.rs:507`, `validate_dag_connectivity_and_difficulty`):
+   (`share_headers.rs:501`, `validate_dag_connectivity_and_difficulty`):
    - every parent outside the page (an anchor) is known here, else
-     `MissingExternalParents` (`:676`, `find_chain_anchors`);
+     `MissingExternalParents` (`:670`, `find_chain_anchors`);
    - for each header in page order: the arrival checks and the coinbase
      proof against the page's branch for it; its parent earlier in the
      page or known here, else `MissingParentInBatch`; its timestamp
-     against up to 11 ancestors (`:617`, `collect_ancestor_times`); its
+     against up to 11 ancestors (`:611`, `collect_ancestor_times`); its
      minimum bits equal to the ASERT target from its parent; the
      difficulty band against its parent's band fields; every uncle it
      names earlier in the page or known here, else `MissingUncle`
-     (`:649`, `check_uncles_known`). The rules themselves are in
+     (`:643`, `check_uncles_known`). The rules themselves are in
      [04-difficulty.md](04-difficulty.md) and
      [05-validation.md](05-validation.md);
    - the best anchor's chain work plus the page's work is at least one
-     share at the easiest target (`:724`, `validate_cumulative_work`;
-     `lib/shares/share_block/mod.rs:51`, `MIN_CUMULATIVE_CHAIN_WORK_MULTIPLIER` = 1).
+     share at the easiest target (`:718`, `validate_cumulative_work`;
+     `lib/shares/share_block/mod.rs:52`, `MIN_CUMULATIVE_CHAIN_WORK_MULTIPLIER` = 1).
 4. On a **missing parent, anchor or uncle** (retryable), send the same
    peer a new `GetShareHeaders` whose locator starts 100 heights below the
    lowest anchor height of the page (`share_headers.rs:40`,
@@ -265,21 +265,21 @@ The requester processes each page in order
 
 - **Page of 600 or more headers:** send the same peer `GetShareHeaders`
   with `locator = [last header's hash]`, `stop` all zeros,
-  `resume_after = last header's hash` (`share_headers.rs:818`,
+  `resume_after = last header's hash` (`share_headers.rs:812`,
   `request_next_headers`).
 - **Page of fewer than 600:** header sync with that peer is done. Fetch
   the missing bodies (section 5), scanning from the height of the last
   confirmed ancestor of the page's first header, so fork shares at or
-  below the confirmed tip are included (`share_headers.rs:742`,
-  `trigger_or_request`; `lib/shares/chain/chain_store_handle.rs:1318`,
+  below the confirmed tip are included (`share_headers.rs:736`,
+  `trigger_or_request`; `lib/shares/chain/chain_store_handle.rs:1323`,
   `find_fork_point_height`).
 - **Refused branch or deep-split stop (reference policy):** when organising
   a batch (in either the `Ok` or `Err` path) hits a trusted-share or
-  reorg-floor refusal (`lib/store/mod.rs:724`, `header_sync_refusal`), the
+  reorg-floor refusal (`lib/store/mod.rs:731`, `header_sync_refusal`), the
   node stops paging headers from that peer, marks it refused until
-  disconnect (`SwarmSend::PeerBranchRefused`, `lib/node/actor.rs:1087`),
+  disconnect (`SwarmSend::PeerBranchRefused`, `lib/node/actor.rs:1174`),
   excludes it from block fetching, and asks the next non-refused peer
-  immediately while behind (`actor.rs:1530`, `request_headers_from_next_peer`).
+  immediately while behind (`actor.rs:1636`, `request_headers_from_next_peer`).
   A second share at a trusted height is no such hit while its own parent is
   not refused (`is_uncle_beside_trusted_share`): honest peers serve it as an
   uncle of the trusted chain. A share on top of it is one.
@@ -295,12 +295,12 @@ the share target, so a flood of siblings only slows sync in proportion.
 
 While the node is not current (and not paused on a deep split), every 60
 seconds it sends a depth-0 `GetShareHeaders` to one non-refused share-chain
-peer (`lib/node/actor.rs:1027`, `SYNC_RETRY_INTERVAL`; `:1499`,
+peer (`lib/node/actor.rs:1114`, `SYNC_RETRY_INTERVAL`; `:1605`,
 `on_sync_retry_tick`). The timer restarts whenever a `GetShareHeaders` is
 sent through the swarm channel (unless dropped because the peer is refused
 or the node is stopped on a deep split); the requests the handshake handler
 and the retry tick itself send directly do not restart it, and a tick is
-skipped if the confirmed tip changed since the previous tick (`:1554`,
+skipped if the confirmed tip changed since the previous tick (`:1660`,
 `confirmed_tip_progressed`). This rescues a dropped page, a peer that went
 away, a rejected page or a dropped body. Reference policy.
 
@@ -316,7 +316,7 @@ candidate tip, plus any uncle those headers name that lacks a body
 `:354`, `missing_data_scan_start`). The prune floor is
 `candidate tip height - prune depth` (`lib/store/prune_blocks.rs:52`,
 `prune_height_for_tip`; `BCH_PRUNE_DEPTH`,
-`lib/accounting/payout/sharechain_pplns/pplns_window.rs:439`): bodies
+`lib/accounting/payout/sharechain_pplns/pplns_window.rs:436`): bodies
 below it are never fetched, and a peer MUST NOT require them.
 
 Separately, when a body is stored, the parents of its carried weak shares
@@ -330,14 +330,14 @@ Reference policy (`lib/node/request_response_handler/block_fetcher/mod.rs`):
 | Rule | Value | Source |
 |---|---|---|
 | Request | `GetData::Block(hash)`, one hash per request | `dispatch_pending_requests`, `:602` |
-| Preferred peer | While current: the peer whose headers or share named the hash. While not current, for a carried weak share's parent (section 8), or for a retry (section 5.3): none | `share_headers.rs:778`; `handle_fetch_blocks`, `block_fetcher/mod.rs:369`; `queue_blocks`, `:402` |
+| Preferred peer | While current: the peer whose headers or share named the hash. While not current, for a carried weak share's parent (section 8), or for a retry (section 5.3): none | `share_headers.rs:772`; `handle_fetch_blocks`, `block_fetcher/mod.rs:369`; `queue_blocks`, `:402` |
 | Without a preferred peer, or when it is full | Round robin over the peers in the fetcher, skipping full ones, refused peers, and peers that failed the hash (section 5.3) | `peer_selector.rs:103`, `select_peer_for_block`; `:81`, `select_peer_excluding` |
-| Peers in the fetcher | Every non-refused share-chain peer, sent to the fetcher whenever one sends its first handshake or stops being lookup only, so round robin covers peers whose header sync has not ended; also any non-refused peer whose header page or share led to a fetch; refused peers are removed until disconnect (`handle_peer_refused`, `:343`), and a deep-split stop drains queues and halts dispatch (`handle_deep_split_stopped`, `:350`) | `handle_peers_updated`, `:325`; `handle_fetch_blocks`, `:369`; `handle_peer_removed`, `:534`; `lib/node/request_response_handler/mod.rs:326`, `update_block_fetcher_peers` |
+| Peers in the fetcher | Every non-refused share-chain peer, sent to the fetcher whenever one sends its first handshake or stops being lookup only, so round robin covers peers whose header sync has not ended; also any non-refused peer whose header page or share led to a fetch; refused peers are removed until disconnect (`handle_peer_refused`, `:343`), and a deep-split stop drains queues and halts dispatch (`handle_deep_split_stopped`, `:350`) | `handle_peers_updated`, `:325`; `handle_fetch_blocks`, `:369`; `handle_peer_removed`, `:534`; `lib/node/request_response_handler/mod.rs:343`, `update_block_fetcher_peers` |
 | In flight per peer | 16 | `MAX_IN_FLIGHT_PER_PEER`, `:27` |
 | Timeout | 10 s, checked every 5 s | `REQUEST_TIMEOUT`, `:34`; `TICK_INTERVAL`, `:37` |
-| Batch | Hashes are queued in batches of 1,000; the next batch starts when the current one has no request pending or in flight | `FETCH_BATCH_SIZE`, `:46`; `refill_pending_from_backlog`, `:576` |
-| Duplicates | A hash already queued or in flight is not queued again | `queue_blocks`, `:402` |
-| Parked | At most 1,000 hashes every peer failed, each asked of every peer again after 60 s | `MAX_PARKED_BLOCKS`, `:59`; `PARKED_RETRY_INTERVAL`, `:53` |
+| Batch | Hashes are queued in batches of 1,000; the next batch starts when the current one has no request pending or in flight | `FETCH_BATCH_SIZE`, `:47`; `refill_pending_from_backlog`, `:593` |
+| Duplicates | A hash already queued or in flight is not queued again | `queue_blocks`, `:419` |
+| Parked | At most 1,000 hashes every peer failed, each asked of every peer again after 60 s | `MAX_PARKED_BLOCKS`, `:60`; `PARKED_RETRY_INTERVAL`, `:54` |
 
 ### 5.3 Completion and retry
 
@@ -424,18 +424,18 @@ relay (sections 9 and 10), goes through the same path
    [05-validation.md](05-validation.md)). A body that fails the gate is
    never stored and ends no fetch, so its hash stays fetchable.
    - Pushed as a request: the request fails and the reference node
-     disconnects the sender (`lib/service/mod.rs:120`, `run_peer_service`).
+     disconnects the sender (`lib/service/mod.rs:122`, `run_peer_service`).
    - Received as a `GetData` response: dropped, no disconnect, and the
      share is asked of another peer (section 5.3).
    - Only its time is ahead of the local clock: dropped, and the sender
-     kept (`:248`, `drop_share_ahead_of_clock`). If it was the asked peer,
+     kept (`:250`, `drop_share_ahead_of_clock`). If it was the asked peer,
      another one is asked.
-3. **Block receiver** (`lib/node/p2p_message_handlers/receivers/block_receiver.rs:886`,
+3. **Block receiver** (`lib/node/p2p_message_handlers/receivers/block_receiver.rs:884`,
    `process_share_block_at`):
    - already `BlockValid` or `Invalid` here: ignore;
-   - its height known and below the prune floor: drop (`:933`);
+   - its height known and below the prune floor: drop (`:931`);
    - it carries only a weak share summary but is within the payout depth
-     of the candidate tip: drop this copy (`:916`; `:457`,
+     of the candidate tip: drop this copy (`:914`; `:457`,
      `below_payout_depth`). A whole copy that already waits in the buffer
      (section 8) stays there, and if the asked peer sent the pruned one,
      another peer is asked for a whole one (section 5.3);
@@ -446,12 +446,12 @@ relay (sections 9 and 10), goes through the same path
    - otherwise run the header checks that need the parent: ASERT minimum,
      difficulty band, timestamps, uncle rules, the Bitcoin Cash prev is
      a known header, and the share-version vote (`:598`,
-     `validate_header_before_storing`; `:618`, `validate_bch_prev_known`). Failure drops the body without a verdict;
+     `validate_header_before_storing`; `:616`, `validate_bch_prev_known`). Failure drops the body without a verdict;
    - store the body and organise its header in one write, relay it if
      section 7 allows, ask for the missing parents of its carried weak
      shares (section 8), queue it for full validation, then retry every
-     buffered descendant it unblocks (`:797`, `store_and_emit_validation`;
-     `:975`, `drive_descendants`).
+     buffered descendant it unblocks (`:795`, `store_and_emit_validation`;
+     `:973`, `drive_descendants`).
 
 Full validation follows and either marks the share `BlockValid` or
 `Invalid` ([05-validation.md](05-validation.md)); a full-validation
@@ -470,7 +470,7 @@ send the announcer `GetShareHeaders` (`lib/node/p2p_message_handlers/receivers/i
 
 A share received from a peer is relayed exactly once, at the moment its
 body is first stored, when all of these hold
-(`block_receiver.rs:666`, `should_relay`):
+(`block_receiver.rs:664`, `should_relay`):
 
 - its body was not stored before (a second copy is never relayed);
 - its parent is not `Invalid` here;
@@ -479,9 +479,9 @@ body is first stored, when all of these hold
 The relay happens after the header checks of section 6 and **before full
 validation**, as BIP152 high-bandwidth compact blocks do. Full validation
 then marks the share; nothing is relayed again
-(`lib/node/validation_worker.rs:422`, `validate_and_emit`). A share this
+(`lib/node/validation_worker.rs:423`, `validate_and_emit`). A share this
 node mined is relayed once, after its own full validation, whether or not
-the node is current (`validation_worker.rs:530`).
+the node is current (`validation_worker.rs:529`).
 
 A compatible peer SHOULD relay at the same point. Relaying only after full
 validation is allowed but adds a validation delay per hop and raises the
@@ -491,11 +491,11 @@ stale rate. A peer MUST NOT relay a share that failed the arrival gate.
 
 The relay goes to every share-chain peer not already known to have the
 share (`lib/node/p2p_message_handlers/senders/share_block.rs:178`,
-`send_share_block_broadcast`; `lib/node/actor.rs:1353`). A peer is known
+`send_share_block_broadcast`; `lib/node/actor.rs:1462`). A peer is known
 to have a share once it sent it to this node (as a push, a response or a
 block `Inventory`) or this node sent it to that peer; the reference node
 remembers the last 100 such hashes per peer
-(`lib/node/request_response_handler/mod.rs:433`, `record_peer_knowledge`;
+(`lib/node/request_response_handler/mod.rs:450`, `record_peer_knowledge`;
 `lib/node/request_response_handler/peer_block_knowledge.rs:11`,
 `MAX_KNOWN_BLOCKS_PER_PEER`). Reference policy; the effect a peer can rely
 on is that the sender of a share does not get it back from the next hop.
@@ -505,7 +505,7 @@ on is that the sender of a share does not get it back from the next hop.
 The relaying node chooses the message for each share
 (`share_block.rs:223`, `relay_message`). The compact forms are used only
 for a share whose owner is a Bitcoin Cash P2PKH (`carries_band`,
-`lib/shares/share_block/mod.rs:278`), which every Bitcoin Cash share is;
+`lib/shares/share_block/mod.rs:286`), which every Bitcoin Cash share is;
 any other share goes as `ShareBlock`:
 
 | Share | Message |
@@ -536,7 +536,7 @@ the share carries none. A message that carries a share's body
 the same way for each weak share in that body, from the weak share's BCH
 prev and the BCH prev of its own parent, once for each distinct pair of
 parent and BCH prev (`ChainStoreHandle::carried_bch_headers`,
-`lib/shares/chain/chain_store_handle.rs:792`). A receiver checks each
+`lib/shares/chain/chain_store_handle.rs:797`). A receiver checks each
 carried weak share's BCH prev (V14 and section 7.2.1 of
 [05](05-validation.md)), and a block that lost an orphan race with weak
 shares but no share mined on it reaches a node that never had it in no
@@ -599,14 +599,14 @@ what it keeps for shares whose ancestors it lacks; the reference node:
 
 - **Drops** a body that names any ancestor it does not know even as a
   header, and has not buffered either (`block_receiver.rs:505`,
-  `ancestors_known`; `:944`). Buffering it would let cheap fake parents
+  `ancestors_known`; `:942`). Buffering it would let cheap fake parents
   crowd out honest shares. While current, the push handler then asks the
   sender for headers (section 7.4, step 4); the share comes back through
   header sync and block fetch. A body asked for because a stored share needs
   it is the exception (below).
 - **Buffers** a body whose ancestors are all known as headers or buffered,
-  but not all stored as bodies (`:951`, `add_to_pending`), and releases it
-  when they arrive (`:975`, `drive_descendants`).
+  but not all stored as bodies (`:949`, `add_to_pending`), and releases it
+  when they arrive (`:973`, `drive_descendants`).
 
 | Pending buffer | Value | Source |
 |---|---|---|
@@ -629,7 +629,7 @@ the body's checks read them ([05-validation.md](05-validation.md) section
 the bodies of the shares from its parent down to the confirmed chain. Once a
 body is stored, the reference node asks for each such parent it holds no
 body of, by hash, round robin over the peers in the block fetcher
-(`block_receiver.rs:690`, `request_missing_weak_parents`;
+(`block_receiver.rs:688`, `request_missing_weak_parents`;
 `lib/node/request_response_handler/block_fetcher/mod.rs:87`,
 `FetchFromAnyPeer`). Header sync never serves an `Invalid` share (section
 4.3), yet a weak share mined on one may pass before the share's body is
@@ -642,7 +642,7 @@ halves of the pool met again through a third node: header sync asks from the
 peer's own tip, so it need not bring that branch. The reference node
 therefore buffers a body it asked for this way whether or not it knows the
 body's own parent and uncles, and asks by hash for each of those it holds no
-body of (`block_receiver.rs:771`, `process_needed_share`; `:523`,
+body of (`block_receiver.rs:769`, `process_needed_share`; `:523`,
 `missing_bodies`). It walks down the branch like this until it meets a share
 it has stored, then stores the branch from there up. A peer SHOULD walk down
 in the same way: one that drops the parent for want of the share below it can
@@ -651,7 +651,7 @@ never check the carrier, and its confirmed chain ends there.
 An answer can be lost, refused or evicted, and a restart empties the buffer.
 So when a check of a stored share, or the payout window, cannot read a share
 because the reference node has not stored it, the failure names that share and
-the node asks for it again (`:726`, `request_missing_shares`). The walk and
+the node asks for it again (`:724`, `request_missing_shares`). The walk and
 these repeats ask for each hash at most once every 60 s, and for at most 1,024
 hashes in that time
 (`lib/node/p2p_message_handlers/receivers/block_receiver/needed_shares.rs:14`,
@@ -752,7 +752,7 @@ travel. The receiver
    handles it as a plain body (section 6).
 2. Rebuilds the outputs from the PPLNS window anchored at the share's
    parent, the header and the carried total, and keeps the coinbase input
-   as sent (`lib/shares/validation/mod.rs:2233`,
+   as sent (`lib/shares/validation/mod.rs:2265`,
    `rebuild_coinbase_without_payouts`).
 3. **Protocol:** goes on only if the rebuilt coinbase's txid equals the
    txid the header's coinbase proof gives (`validation/mod.rs:2262`). The
@@ -789,19 +789,19 @@ receiver's weak pool.
 
 A weak share this node's miners found is checked like any other, pooled,
 and pushed whole as `WeakShare` to every share-chain peer
-(`lib/node/actor.rs:567`, `plan_weak_share_relay`; `:1271`,
+(`lib/node/actor.rs:583`, `plan_weak_share_relay`; `:1380`,
 `send_local_weak_share`). Each peer answers `Ack`.
 
 ### 11.2 Weak shares from peers: announce
 
 A weak share received from a peer that passes its checks is announced by
-hash, not pushed again (`lib/node/actor.rs:567`). Every 200 ms the node
+hash, not pushed again (`lib/node/actor.rs:583`). Every 200 ms the node
 sends each share-chain peer one `Inventory(WeakShareHashes)` with up to
 640 queued hashes, leaving out the hashes that peer itself sent this node,
-and sends nothing to a peer left with an empty list (`actor.rs:472`,
-`WEAK_ANNOUNCE_INTERVAL`; `:532`, `flush`; `:1289`,
-`flush_weak_announcements`, called at `:1207`). At most 122,880 hashes wait;
-the oldest is dropped past that (`:465`, `MAX_PENDING_WEAK_ANNOUNCEMENTS`). With no
+and sends nothing to a peer left with an empty list (`actor.rs:488`,
+`WEAK_ANNOUNCE_INTERVAL`; `:548`, `flush`; `:1398`,
+`flush_weak_announcements`, called at `:1294`). At most 122,880 hashes wait;
+the oldest is dropped past that (`:481`, `MAX_PENDING_WEAK_ANNOUNCEMENTS`). With no
 share-chain peer, hashes wait for the next interval. Interval and batch
 are reference policy; a receiver MUST accept any inventory and SHOULD
 expect at most 640 hashes in it.
@@ -917,22 +917,22 @@ Share transactions ([03-share-format.md](03-share-format.md),
 
 - A transaction the local pool accepts, from the node's API or a peer, is
   sent as `Transaction` to every share-chain peer except the one it came
-  from (`lib/node/actor.rs:1244`, `on_relay_transaction`). Each peer answers
+  from (`lib/node/actor.rs:1353`, `on_relay_transaction`). Each peer answers
   `Ack` (`lib/node/p2p_message_handlers/mod.rs:343`,
   `handle_share_transaction`).
-- The receiver offers it to its pool (`lib/shares/transaction_pool.rs:487`,
+- The receiver offers it to its pool (`lib/shares/transaction_pool.rs:503`,
   `submit`). A transaction already in the pool is not relayed again, which
-  ends the relay (`:496`). One the pool refuses is dropped without
+  ends the relay (`:512`). One the pool refuses is dropped without
   penalising the peer: it may only have lost a race.
 - Pool bounds (reference policy): 1,000 transactions, 4 MiB, 50 KiB each,
-  three hours (`transaction_pool.rs:46`, `:48`, `:50`, `:52`). Peers'
+  three hours (`transaction_pool.rs:47`, `:49`, `:51`, `:53`). Peers'
   transactions share one token bucket of 10 a second with bursts of 100,
-  for all peers together (`:62`, `PEER_TRANSACTIONS_PER_SECOND`; `:64`,
-  `PEER_TRANSACTION_BURST`; `:273`). Those that visitors of its dashboard
+  for all peers together (`:63`, `PEER_TRANSACTIONS_PER_SECOND`; `:65`,
+  `PEER_TRANSACTION_BURST`; `:281`). Those that visitors of its dashboard
   send share another one of 1 a second with bursts of 20
   (`VISITOR_TRANSACTIONS_PER_SECOND`, `VISITOR_TRANSACTION_BURST`). A copy of a
   pool transaction and one that spends the same output take no token. The relay
-  queue holds 256 (`:66`).
+  queue holds 256 (`:71`).
 - `Inventory(TransactionHashes)` is acknowledged and ignored
   (`inventory.rs:55`). `GetData::Txid` is answered with `NotFound` of the
   same txid (`lib/node/p2p_message_handlers/mod.rs:112`;
@@ -1195,9 +1195,9 @@ not to all in turn, and more keys for the same work change nothing.
 ## 13. Stratum: waiting for sync
 
 With `[stratum] wait_for_chain_sync = true`, the default
-(`p2poolv2_config/src/lib.rs:2254`, `default_wait_for_chain_sync`), the
+(`p2poolv2_config/src/lib.rs:2269`, `default_wait_for_chain_sync`), the
 stratum server does not open its ports until the node is current, checking
-once a second (`lib/stratum/server.rs:380`, `wait_for_chain_sync`; `:385`,
+once a second (`lib/stratum/server.rs:381`, `wait_for_chain_sync`; `:386`,
 `CHAIN_CURRENT_TIMEOUT`). It checks only at start: if the node later stops
 being current, connected miners stay and new ones are still accepted.
 With `false` the ports open at once. The first node of a new share chain
@@ -1219,17 +1219,17 @@ timers of this section:
 | Timer | Value | Source | Kind |
 |---|---|---|---|
 | Current if confirmed tip is at most | 300 s old | `chain_store_handle.rs:58` | Policy |
-| Sync retry while not current | 60 s | `actor.rs:1027` | Policy |
+| Sync retry while not current | 60 s | `actor.rs:1114` | Policy |
 | Block request timeout | 10 s (equal to the libp2p request timeout, `REQUEST_TIMEOUT_SECS` in `lib/node/behaviour/mod.rs`) | `block_fetcher/mod.rs:34` | Policy |
 | Parked block retry | 60 s, checked every 5 s | `block_fetcher/mod.rs:53` | Policy |
 | Share that a check lacks, asked for again | 60 s after the last time, when a check or the payout window names it | `block_receiver/needed_shares.rs:39` | Policy |
 | Weak share fetch timeout | 10 s | `weak_share_fetch.rs:47` | Policy |
 | Weak share fill wait | 10 s | `weak_share_fill.rs:30` | Policy |
-| Weak share announce interval | 200 ms | `actor.rs:472` | Policy |
+| Weak share announce interval | 200 ms | `actor.rs:488` | Policy |
 | Prefill window | 400 ms | `share_block.rs:43` | Policy |
 | Pending body age | 600 s | `block_receiver.rs:58` | Policy |
 | Held weak share age | 480 s | `weak_pool.rs:97` | Policy |
-| Stratum sync check | 1 s | `server.rs:385` | Policy |
+| Stratum sync check | 1 s | `server.rs:386` | Policy |
 | Out-of-band notes asked for | 10 min, one peer at a time | `ASK_EVERY`, `lib/out_of_band/notes/book.rs` | Policy |
 | Out-of-band payload timeout | 15 s a request; 60 s and 1 s for each 32 KiB in all | `CHUNK_DEADLINE`, `FETCH_DEADLINE`, same file | Policy |
 | Out-of-band messages of a peer at fault ignored | 24 h | `SHUN_SPAN`, same file | Policy |
@@ -1261,7 +1261,7 @@ What a compatible peer MUST do to interoperate:
 ### Settled
 
 - A server MUST serve headers up to its confirmed tip, as the reference
-  does (`lib/store/mod.rs:972`). Serving candidate headers above it is not
+  does (`lib/store/mod.rs:1010`). Serving candidate headers above it is not
   defined, and a server SHOULD NOT; a peer whose bodies lag its headers
   therefore serves fewer headers than it holds.
 - A `ShareHeaders` page that fails a non-retryable check, or a fetched body
