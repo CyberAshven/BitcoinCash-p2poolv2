@@ -320,32 +320,25 @@ async fn spawn_session(
         initial,
         back,
     )));
-    if !out_of_band
-        .walletconnect
-        .jobs()
-        .add(token.clone(), job.clone())
-        .await
-    {
-        return Err(
-            "Too many wallet connections are waiting. Try again in a few minutes.".to_string(),
-        );
-    }
+    let shown = job.clone();
     let notes = out_of_band.notes.clone();
     let sessions = out_of_band.walletconnect.clone();
     let relay = RelayConfig::from_env(out_of_band.wallet_relay_proxy.clone());
-    tokio::spawn(async move {
+    let work = async move {
         let outcome = match saved {
-            Some(kept) => run_in_turn(&job, kept, errand, &notes, &sessions, &relay).await,
+            Some(kept) => run_in_turn(&shown, kept, errand, &notes, &sessions, &relay).await,
             None => {
                 run_session_on(
-                    &job, None, pairing, errand, &notes, &sessions, reuse, &relay,
+                    &shown, None, pairing, errand, &notes, &sessions, reuse, &relay,
                 )
                 .await
             }
         };
         let status = outcome.unwrap_or_else(|reason| JobStatus::Failed { reason });
-        job.lock().await.show(status);
-    });
+        shown.lock().await.show(status);
+    };
+    let sessions = out_of_band.walletconnect.jobs();
+    sessions.start(token.clone(), job, reuse, work).await?;
     Ok(token)
 }
 

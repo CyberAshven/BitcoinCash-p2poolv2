@@ -18,7 +18,7 @@ use super::connector::{
     Job, Sessions as StatusSessions, WalletRelay, random_bytes, status_page_for, token, unix_now,
 };
 #[cfg(test)]
-use super::connector::{MAX_SESSIONS, SESSION_LIFETIME, job_page, relay_at};
+use super::connector::{job_page, relay_at};
 use super::login::{self, HELP};
 use super::{FORM, PAGE, Way, told};
 use crate::api::dashboard::DashboardState;
@@ -286,10 +286,6 @@ impl Sessions {
         self.paired.lock().await.take_if(|kept| kept.is(pairing));
     }
 
-    pub(super) async fn add(&self, token: String, job: Arc<Mutex<Job>>) -> bool {
-        self.jobs.add(token, job).await
-    }
-
     #[cfg(test)]
     pub(crate) async fn get(&self, token: &str) -> Option<Job> {
         self.jobs.get(token).await
@@ -505,20 +501,18 @@ async fn spawn_session(
         }
     };
     let job = Arc::new(Mutex::new(Job::new(initial, back)));
-    if !out_of_band.wizard.add(token.clone(), job.clone()).await {
-        return Err(
-            "Too many wallet connections are waiting. Try again in a few minutes.".to_string(),
-        );
-    }
+    let shown = job.clone();
     let notes = out_of_band.notes.clone();
     let keep = reuse.then(|| out_of_band.wizard.clone());
     let relay = WalletRelay {
         url: RELAY_URL.to_string(),
         proxy: out_of_band.wallet_relay_proxy.clone(),
     };
-    tokio::spawn(async move {
-        run_session(&job, pairing, errand, &notes, &relay, keep.as_ref()).await;
-    });
+    let work = async move {
+        run_session(&shown, pairing, errand, &notes, &relay, keep.as_ref()).await;
+    };
+    let sessions = out_of_band.wizard.jobs();
+    sessions.start(token.clone(), job, reuse, work).await?;
     Ok(token)
 }
 
@@ -1350,7 +1344,6 @@ mod tests {
     use bitcoin::bip32::{ChildNumber, Xpriv, Xpub};
     use bitcoin::hashes::Hash;
     use bitcoin::sign_message::MessageSignature;
-    use std::time::Instant;
     use tokio_tungstenite::connect_async;
 
     fn fake_submitted(txid: Txid) -> Submitted {
@@ -2061,66 +2054,6 @@ mod tests {
             }
             _ => panic!("expected a visitor voucher"),
         }
-    }
-
-    #[tokio::test]
-    async fn finished_sessions_do_not_block_new_ones() {
-        let sessions = Sessions::default();
-        for index in 0..MAX_SESSIONS {
-            let job = Arc::new(Mutex::new(Job::new(
-                JobStatus::Failed {
-                    reason: "done".to_string(),
-                },
-                PAGE,
-            )));
-            assert!(sessions.add(format!("done-{index}"), job).await);
-        }
-        let job = Arc::new(Mutex::new(Job::new(
-            JobStatus::Pairing {
-                uri: "u".to_string(),
-                qr: String::new(),
-            },
-            PAGE,
-        )));
-        assert!(sessions.add("new".to_string(), job).await);
-        assert!(sessions.get("new").await.is_some());
-        assert!(sessions.get("done-0").await.is_none());
-
-        let live = Sessions::default();
-        for index in 0..MAX_SESSIONS {
-            let job = Arc::new(Mutex::new(Job::new(
-                JobStatus::Pairing {
-                    uri: "u".to_string(),
-                    qr: String::new(),
-                },
-                PAGE,
-            )));
-            assert!(live.add(format!("live-{index}"), job).await);
-        }
-        let over = Arc::new(Mutex::new(Job::new(
-            JobStatus::Pairing {
-                uri: "u".to_string(),
-                qr: String::new(),
-            },
-            PAGE,
-        )));
-        assert!(!live.add("over".to_string(), over).await);
-    }
-
-    #[tokio::test]
-    async fn stale_sessions_are_pruned() {
-        let sessions = Sessions::default();
-        let job = Arc::new(Mutex::new(Job::new(
-            JobStatus::Failed {
-                reason: "old".to_string(),
-            },
-            PAGE,
-        )));
-        job.lock().await.changed = Instant::now()
-            .checked_sub(SESSION_LIFETIME + Duration::from_secs(1))
-            .unwrap();
-        assert!(sessions.add("old".to_string(), job).await);
-        assert!(sessions.get("old").await.is_none());
     }
 
     #[test]
