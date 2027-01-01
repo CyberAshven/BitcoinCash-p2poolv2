@@ -145,6 +145,12 @@ count in red at zero.
   ranked by share units burned per byte, then arrival (decision 15). A full
   pool evicts the lowest only for one that outranks it; a conflicting spend
   is refused (first seen wins).
+- Visitors of a public node send share transactions from its page "Give shares
+  away", one a second and 20 at once for all of them together. A conflicting
+  spend does not count, so one share is not enough to hold the others off.
+  Somebody who moves more than ten shares of their own to and fro all the time
+  still can. Peers have a limit of their own, the operator has none, and the page
+  of any other node does the same.
 - Vardiff sums saturate, and `maximum_difficulty` defaults to 2^32, so a
   very large `d=` cannot overflow.
 

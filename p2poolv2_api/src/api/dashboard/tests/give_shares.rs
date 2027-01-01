@@ -15,7 +15,7 @@ use base64::prelude::BASE64_STANDARD;
 use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::{Message, Secp256k1, SecretKey};
 use bitcoin::sign_message::{MessageSignature, signed_msg_hash};
-use bitcoin::{Amount, OutPoint, PublicKey, Txid};
+use bitcoin::{Amount, OutPoint, PublicKey, Transaction, Txid, absolute, transaction};
 use futures::StreamExt;
 use p2poolv2_lib::accounting::payout::sharechain_pplns::PplnsWindow;
 use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
@@ -28,7 +28,8 @@ use p2poolv2_lib::shares::bch_trade::Coin;
 use p2poolv2_lib::shares::share_block::ShareBlock;
 use p2poolv2_lib::shares::share_version::{BCH_SHARE_VERSION_3, BCH_SHARE_VERSION_4, ShareVersion};
 use p2poolv2_lib::shares::transaction_pool::{
-    RelayReceiver, ShareTransactionPool, VISITOR_TRANSACTION_BURST,
+    PoolRejection, RelayReceiver, ShareTransactionPool, TransactionSource,
+    VISITOR_TRANSACTION_BURST,
 };
 use p2poolv2_lib::test_utils::{
     build_confirmed_chain_owned_by, coinbase_outpoint, confirm_test_block,
@@ -122,10 +123,7 @@ impl GivingNode {
             .prev_share_blockhash(shares[TIP_HEIGHT - 1].block_hash().to_string())
             .share_owner(ShareOwner::CashP2pkh(GIVER.key_hash()))
             .time(1_700_000_000 + TIP_HEIGHT as u32)
-            .share_version(ShareVersion {
-                version,
-                desired_version: version,
-            })
+            .share_version(both_at(version))
             .build();
         confirm_test_block(&chain, &tip).await;
         shares.push(tip);
@@ -148,6 +146,46 @@ impl GivingNode {
             _relayed: relayed,
             _folders: [chain_dir, store_dir, metrics_dir],
         }
+    }
+
+    /// Confirm the giver's next share, of version 4 with what waits in the
+    /// pool, and return its hash.
+    async fn mine(&mut self) -> String {
+        let tip = self.shares[self.shares.len() - 1].block_hash();
+        let waiting = self.pool.select_for_share(tip);
+        let next = waiting
+            .into_iter()
+            .fold(
+                TestShareBlockBuilder::new()
+                    .prev_share_blockhash(tip.to_string())
+                    .share_owner(ShareOwner::CashP2pkh(GIVER.key_hash()))
+                    .time(1_700_000_000 + self.shares.len() as u32)
+                    .share_version(both_at(BCH_SHARE_VERSION_4)),
+                |share, given| share.add_transaction(given.0),
+            )
+            .build();
+        confirm_test_block(&self.state.chain_store_handle, &next).await;
+        let hash = next.block_hash().to_string();
+        self.shares.push(next);
+        hash
+    }
+
+    /// Use up what visitors may send at once, with nothing that a pool takes.
+    fn use_up_the_visitors_limit(&self) {
+        let nothing = Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: Vec::new(),
+            output: Vec::new(),
+        };
+        let is_refused_for_the_limit = |_| {
+            matches!(
+                self.pool
+                    .submit(nothing.clone(), TransactionSource::Visitor),
+                Err(PoolRejection::RateLimited)
+            )
+        };
+        assert!((0..2 * VISITOR_TRANSACTION_BURST).any(is_refused_for_the_limit));
     }
 
     /// The output of the share at `height`, as the form names it.
@@ -178,10 +216,15 @@ impl GivingNode {
 
     /// The line of [`Self::gift`].
     fn line_to(&self, to: [u8; 20], heights: &[usize]) -> String {
-        self.gift(to, heights).line(&LineChain {
+        self.gift(to, heights).line(&self.line_chain())
+    }
+
+    /// The share chain that every line names.
+    fn line_chain(&self) -> LineChain {
+        LineChain {
             network: BitcoinCashNetwork::Chipnet,
             genesis: self.shares[0].block_hash(),
-        })
+        }
     }
 
     /// Open the page with this `query`.
@@ -223,6 +266,14 @@ impl GivingNode {
         ];
         fields.extend(ticked.iter().map(|outpoint| ("share", outpoint.as_str())));
         self.send(&fields).await
+    }
+}
+
+/// The version of a share whose miner asks for no other one.
+fn both_at(version: u32) -> ShareVersion {
+    ShareVersion {
+        version,
+        desired_version: version,
     }
 }
 
@@ -346,6 +397,19 @@ async fn a_link_does_not_fill_in_who_gets_the_shares() {
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains(r#"name="to""#));
     assert!(!page.contains(&to), "{page}");
+}
+
+/// Among a hundred boxes the owner easily misses one that a stranger's link
+/// ticked.
+#[tokio::test]
+async fn a_link_ticks_no_single_share() {
+    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let from = url_component(&GIVER.share_address());
+    let share = url_component(&node.outpoint(2).to_string());
+    let (status, page) = node.open(&format!("?from={from}&share={share}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains(&checkbox(node.outpoint(2))));
+    assert!(!page.contains(" checked"), "{page}");
 }
 
 #[tokio::test]
@@ -475,26 +539,26 @@ async fn what_the_pool_refuses_says_why() {
     assert_eq!(node.pool.len(), 1);
 }
 
-/// Anyone may open the page of a public node. What is sent from there has a
-/// limit of its own, and is refused in time.
+/// Anyone may open the page of a public node, so what is sent from there has a
+/// limit for all together. Each second makes room for one more, which a slow
+/// test machine may find, but hardly three times in a row.
 #[tokio::test]
-async fn who_sends_too_much_is_told_to_wait() {
+async fn who_comes_after_too_many_is_told_to_wait() {
     let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
     let node = &node;
-    let answers: Vec<String> = futures::stream::iter(0..2 * VISITOR_TRANSACTION_BURST as u8)
-        .then(|number| async move {
-            let to = [number; 20];
-            let signature = GIVER.sign(&node.line_to(to, &[3]));
+    let answers: Vec<String> = futures::stream::iter(1..=3)
+        .then(|height| async move {
+            let signature = GIVER.sign(&node.line(&[height]));
+            node.use_up_the_visitors_limit();
             let (_, page, _) = node
-                .give(&GIVER, &[3], &share_address(to), &signature)
+                .give(&GIVER, &[height], &share_address(RECEIVER), &signature)
                 .await;
             page
         })
         .collect()
         .await;
     let told_to_wait = |page: &String| page.contains("too many transactions at once");
-    assert!(answers.iter().any(told_to_wait), "{}", answers[39]);
-    assert_eq!(node.pool.len(), 1);
+    assert!(answers.iter().any(told_to_wait), "{}", answers[2]);
 }
 
 /// What the page says when the `heights` of the giver go to `to`. The list
@@ -576,7 +640,7 @@ async fn there_is_no_line_to_sign_before_version_4() {
 /// From the pool into a share, and what a node says that never heard of it.
 #[tokio::test]
 async fn the_page_says_what_became_of_it() {
-    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let mut node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
     let signature = GIVER.sign(&node.line(&[3, 2]));
     let to = share_address(RECEIVER);
     let (_, _, headers) = node.give(&GIVER, &[3, 2], &to, &signature).await;
@@ -588,18 +652,11 @@ async fn the_page_says_what_became_of_it() {
     assert!(page.contains("waits for the next share"), "{page}");
     assert!(page.contains(r#"http-equiv="refresh""#));
 
-    let tip = node.shares[TIP_HEIGHT].block_hash();
-    let given = node.pool.select_for_share(tip).remove(0).0;
-    let carrier = TestShareBlockBuilder::new()
-        .prev_share_blockhash(tip.to_string())
-        .time(1_700_000_001 + TIP_HEIGHT as u32)
-        .add_transaction(given)
-        .build();
-    confirm_test_block(&node.state.chain_store_handle, &carrier).await;
+    let carrier = node.mine().await;
 
     let (status, page) = node.open(query).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(page.contains(&share_href(&carrier.block_hash().to_string())));
+    assert!(page.contains(&share_href(&carrier)));
     assert!(
         page.contains(&format!("share {}", TIP_HEIGHT + 1)),
         "{page}"
@@ -615,6 +672,55 @@ async fn the_page_says_what_became_of_it() {
 
     let (status, _) = node.open("?sent=no-id").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A share that was given away sits on an output of a later share. It goes by
+/// the height it was mined at all the same, and needs no 100 shares on top.
+#[tokio::test]
+async fn who_got_a_share_can_give_it_on() {
+    let heir = Wallet {
+        secret: [0x18; 32],
+        is_short_form: true,
+    };
+    let mut node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    let first = GIVER.sign(&node.line_to(heir.key_hash(), &[3]));
+    let (status, _, _) = node.give(&GIVER, &[3], &heir.share_address(), &first).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    node.mine().await;
+    let received = OutPoint::new(
+        node.shares[TIP_HEIGHT + 1].transactions[1].compute_txid(),
+        0,
+    );
+
+    let page = node.list(&heir.share_address()).await;
+    assert!(page.contains(&checkbox(received)), "{page}");
+    assert!(page.contains("<td>3</td>"), "{page}");
+
+    let coin = ShareCoin {
+        coin: Coin {
+            outpoint: received,
+            value: Amount::from_sat(SHARE_UNITS),
+        },
+        height: 3,
+    };
+    let give = MessageAction::Give { to: RECEIVER };
+    let line = UnsignedMessageSpend::new(give, &[coin], Amount::ZERO)
+        .unwrap()
+        .line(&node.line_chain());
+    let (from, to) = (heir.share_address(), share_address(RECEIVER));
+    let (share, signature) = (received.to_string(), heir.sign(&line));
+    let mut fields = vec![("from", from.as_str()), ("to", &to), ("share", &share)];
+    let (status, page, _) = node.send(&fields).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains(&line), "{page}");
+
+    fields.push(("signature", &signature));
+    let (status, page, _) = node.send(&fields).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{page}");
+    node.mine().await;
+    assert_eq!(node.shares[TIP_HEIGHT + 2].transactions.len(), 2);
+    let page = node.list(&to).await;
+    assert!(page.contains("<td>3</td>"), "{page}");
 }
 
 /// A website could keep a node that its visitor runs busy.

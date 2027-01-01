@@ -196,7 +196,9 @@ fn choose(view: &GiveView, choice: &Choice) -> Html {
                 " in all, and one can move " (DEEP_ENOUGH) "."
             }
         } @else if can_give {
-            form.transaction-form method="post" action=(PAGE) {
+            //* Or Firefox ticks the same rows again after a reload, and by then
+            //* they may be other shares.
+            form.transaction-form method="post" action=(PAGE) autocomplete="off" {
                 input type="hidden" name="from" value=(view.from);
                 input type="hidden" name="newest" value=(choice.newest);
                 (shares_table(view, choice, true))
@@ -260,13 +262,13 @@ fn shares_table(view: &GiveView, choice: &Choice, has_boxes: bool) -> Html {
         }
         p.form-note {
             "Paid now says whether a block found now pays for the share. One that is too old for that earns "
-            "nothing more."
+            "nothing, unless the difficulty of Bitcoin Cash rises and the blocks reach back to it."
         }
     }
 }
 
 fn share_row(share: &ShareOutput, choice: &Choice, has_boxes: bool) -> Html {
-    let obstacle = share.obstacle(choice.next_height);
+    let obstacle = share.height_to_move(choice.next_height).err();
     let height = share
         .coinbase_root_height
         .map_or_else(|| "—".to_string(), |height| height.to_string());
@@ -357,9 +359,11 @@ fn sent_answer(sent: &Sent) -> Html {
             "wait",
             "This node does not know it.",
             html! {
-                "It was not sent here, this node was started again since, or another transaction moved one of "
-                "the shares first. " a href=(PAGE) { "Look at the shares again" } " to see which of them are "
-                "still there."
+                "It was not sent here, or this node dropped it: after a restart, after three hours without a "
+                "share that took it, or because its pool was full. Or one of the shares moved another way first, "
+                "and the gift is void. " a href=(PAGE) { "Look at the shares again" } " to see which are still "
+                "there. As long as all of them are, another node can still carry the gift out. To call it off, "
+                "give one of them to another address of your own."
             },
         ),
         Sent::Carried {
@@ -372,7 +376,9 @@ fn sent_answer(sent: &Sent) -> Html {
             "Done.",
             html! {
                 @if let Some((count, receiver)) = moved {
-                    "It moved " (count_of(*count as u64, "share")) " to " code { (receiver) } br;
+                    "It moved " (count_of(*count as u64, "share")) " to " code { (receiver) } ". "
+                    a href=(give_href(receiver)) { "The list of that address" } " shows which shares blocks pay "
+                    "for." br;
                 }
                 "It is in " a href=(share_href(share)) { "share " (height) } ", with "
                 (count_of(u64::from(*shares_above), "share")) " on top of it. "

@@ -109,22 +109,21 @@ pub struct ShareOutput {
 }
 
 impl ShareOutput {
-    /// Why its holder cannot give the share away in the share at
-    /// `next_height`, if so.
-    pub(crate) fn obstacle(&self, next_height: u32) -> Option<&'static str> {
+    /// The height that the share goes by when it moves, or why its holder
+    /// cannot give it away in the share at `next_height`.
+    pub(crate) fn height_to_move(&self, next_height: u32) -> Result<u32, &'static str> {
         let is_too_new = self
             .first_spendable_height
             .is_some_and(|first| first > next_height);
         if self.spent {
-            Some("spent")
+            Err("spent")
         } else if self.htlc_locked {
-            Some("locked for a sale")
+            Err("locked for a sale")
         } else if is_too_new {
-            Some("too new")
-        } else if !self.spendable {
-            Some("expired")
+            Err("too new")
         } else {
-            None
+            let height = self.coinbase_root_height.ok_or("of unknown age")?;
+            self.spendable.then_some(height).ok_or("expired")
         }
     }
 }
@@ -804,15 +803,24 @@ mod tests {
             .unwrap();
         let buyers = listing(&state, rights, held_by(BUYER)).await.unwrap();
 
-        assert_eq!(miners.outputs[0].obstacle(5), Some("too new"));
-        assert_eq!(miners.outputs[1].obstacle(5), Some("spent"));
-        assert_eq!(sellers.outputs[0].obstacle(5), Some("locked for a sale"));
-        assert_eq!(buyers.outputs[0].obstacle(5), None);
+        assert_eq!(miners.outputs[0].height_to_move(5), Err("too new"));
+        assert_eq!(miners.outputs[1].height_to_move(5), Err("spent"));
+        assert_eq!(
+            sellers.outputs[0].height_to_move(5),
+            Err("locked for a sale")
+        );
+        assert_eq!(buyers.outputs[0].height_to_move(5), Ok(1));
         let expired = ShareOutput {
             spendable: false,
             ..buyers.outputs.into_iter().next().unwrap()
         };
-        assert_eq!(expired.obstacle(5), Some("expired"));
+        assert_eq!(expired.height_to_move(5), Err("expired"));
+        let without_its_history = ShareOutput {
+            coinbase_root_height: None,
+            last_spendable_height: None,
+            ..expired
+        };
+        assert_eq!(without_its_history.height_to_move(5), Err("of unknown age"));
     }
 
     /// The store confirms shares before the window caches them. Who asks in

@@ -137,10 +137,11 @@ async fn give(
     answered.unwrap_or_else(|error| error_page(state, error))
 }
 
-/// What the page's address asks for. It never says who gets the shares:
-/// whoever made a link could have put an address of their own into it.
+/// What the page's address asks for. It names no single share to give, nor who
+/// gets them: whoever made a link could have chosen both.
 async fn open(state: &Arc<AppState>, fields: &Fields) -> Result<Response, ApiError> {
     let order = Order {
+        ticked: Vec::new(),
         to: String::new(),
         ..Order::read(fields)?
     };
@@ -354,14 +355,9 @@ fn coin_to_give(
     outpoint: OutPoint,
     next_height: u32,
 ) -> Result<ShareCoin, String> {
-    if let Some(obstacle) = output.obstacle(next_height) {
-        return Err(format!(
-            "The share on {outpoint} cannot move: it is {obstacle}."
-        ));
-    }
     let height = output
-        .coinbase_root_height
-        .ok_or_else(|| format!("This node does not know the height of the share on {outpoint}."))?;
+        .height_to_move(next_height)
+        .map_err(|obstacle| format!("The share on {outpoint} cannot move: it is {obstacle}."))?;
     Ok(ShareCoin {
         coin: Coin {
             outpoint,
@@ -438,11 +434,14 @@ async fn follow(
 /// Where the share transaction `txid` is, as far as this node knows.
 fn look_up(state: &AppState, chain: LineChain, txid: &Txid) -> Result<Sent, ApiError> {
     let store = &state.chain_store_handle;
+    //* The pool first: a transaction goes from there into a share, so one that
+    //* does so in between is not missed in both.
+    let waits = state.node_handle.holds_share_transaction(txid);
     let carrier = store
         .get_confirmed_block_for_txid(txid)
         .map_err(read_error)?;
     let Some((share, height)) = carrier else {
-        return Ok(match state.node_handle.holds_share_transaction(txid) {
+        return Ok(match waits {
             true => Sent::Waits,
             false => Sent::Unknown,
         });

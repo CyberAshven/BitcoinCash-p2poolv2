@@ -930,7 +930,8 @@ Share transactions ([03-share-format.md](03-share-format.md),
   for all peers together (`:62`, `PEER_TRANSACTIONS_PER_SECOND`; `:64`,
   `PEER_TRANSACTION_BURST`; `:273`). Those that visitors of its dashboard
   send share another one of 1 a second with bursts of 20
-  (`VISITOR_TRANSACTIONS_PER_SECOND`, `VISITOR_TRANSACTION_BURST`). The relay
+  (`VISITOR_TRANSACTIONS_PER_SECOND`, `VISITOR_TRANSACTION_BURST`). A copy of a
+  pool transaction and one that spends the same output take no token. The relay
   queue holds 256 (`:66`).
 - `Inventory(TransactionHashes)` is acknowledged and ignored
   (`inventory.rs:55`). `GetData::Txid` is answered with `NotFound` of the

@@ -398,7 +398,8 @@ port = 46884
 # open to whoever reaches this port, as suits a node that only you reach.
 # On a public node visitors can also send transactions from the page "Get a
 # transaction mined", once a miner's signature, a payment to relay_address or an
-# envelope answers for them ([out_of_band] below).
+# envelope answers for them ([out_of_band] below). On "Give shares away" they
+# move shares of their own with a line signed in their wallet.
 # public_dashboard = false
 # Serve a self-hosted frontend: a folder with its build (index.html plus its
 # files, from TypeScript, Rust/WASM or anything that builds to static files).

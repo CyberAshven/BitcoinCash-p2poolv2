@@ -160,8 +160,8 @@ have the seller lock shares in a contract whose way back goes to somebody else.
   such a lock, as it takes one signed by a key, because it harms nobody but the
   signer. The command below refuses to make one.
 - **A signed line has no end.** Whoever has the signed transaction can hand it
-  in while the shares are unspent and not expired. Giving the shares to an
-  address of your own makes it worthless.
+  in while the shares are unspent and not expired. Giving one of its shares to
+  another address of your own makes it worthless.
 
 ## Making one
 

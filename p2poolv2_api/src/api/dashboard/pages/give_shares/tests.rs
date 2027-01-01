@@ -190,6 +190,15 @@ fn older_shares_start_where_this_page_ends() {
     assert!(page.contains("Older shares"));
 }
 
+/// Firefox keeps ticks over a reload and puts them into the same rows, where
+/// other shares may be by then.
+#[test]
+fn a_reload_ticks_nothing() {
+    let page = page(Step::Choose(choice(vec![share_output(4_900)])));
+    let form = format!(r#"method="post" action="{PAGE}" autocomplete="off">"#);
+    assert!(page.contains(&form), "{page}");
+}
+
 /// What was ticked and where the list was go along until the line is signed.
 #[test]
 fn the_form_with_the_signature_repeats_the_choice() {
@@ -210,6 +219,23 @@ fn the_form_with_the_signature_repeats_the_choice() {
 fn a_gift_counts_once_100_shares_are_on_top() {
     assert!(page(Step::Sent(carried(99))).contains("Count on it once"));
     assert!(!page(Step::Sent(carried(100))).contains("Count on it once"));
+}
+
+/// An output can move without the payout of its share, and the receiver's list
+/// has only those that brought it along.
+#[test]
+fn a_gift_leads_to_the_list_of_who_got_it() {
+    let page = page(Step::Sent(carried(3)));
+    let list = format!(r#"href="{PAGE}?from={RECEIVER}""#);
+    assert!(page.contains(&list), "{page}");
+}
+
+/// Other nodes may have it still, and a signature has no end.
+#[test]
+fn a_gift_this_node_does_not_know_can_still_happen() {
+    let page = page(Step::Sent(Sent::Unknown));
+    assert!(page.contains("another node can still carry the gift out"));
+    assert!(page.contains("give one of them to another address of your own"));
 }
 
 /// The page can be asked for any share transaction, a sale for example.

@@ -506,9 +506,11 @@ impl ShareTransactionPool {
     /// it with `PoolRejection::PoolFull` otherwise.
     ///
     /// Transactions from peers and from visitors are rate limited, each
-    /// apart from the other, except copies of one the pool already has, which
-    /// several peers relay. A transaction already in the pool is reported as
-    /// such and not relayed again, which is what ends a relay.
+    /// apart from the other, except what one look at the pool settles: copies
+    /// of a transaction it already has, which several peers relay, and second
+    /// spends, or one share would do to use up what the others may send. A
+    /// transaction already in the pool is reported as such and not relayed
+    /// again, which is what ends a relay.
     pub fn submit(
         &self,
         transaction: Transaction,
@@ -520,6 +522,12 @@ impl ShareTransactionPool {
             if state.contains(&txid) {
                 return Ok(SubmitOutcome::AlreadyInPool(txid));
             }
+            if let Some((outpoint, conflicting)) = state.conflict(&transaction) {
+                return Err(PoolRejection::Conflict {
+                    outpoint,
+                    txid: conflicting,
+                });
+            }
             let tokens = match source {
                 TransactionSource::Local => None,
                 TransactionSource::Visitor => Some(&mut state.visitor_tokens),
@@ -527,12 +535,6 @@ impl ShareTransactionPool {
             };
             if tokens.is_some_and(|tokens| !tokens.try_take(now_millis())) {
                 return Err(PoolRejection::RateLimited);
-            }
-            if let Some((outpoint, conflicting)) = state.conflict(&transaction) {
-                return Err(PoolRejection::Conflict {
-                    outpoint,
-                    txid: conflicting,
-                });
             }
         }
         let size = check_transaction_shape(&transaction)?;
@@ -1454,6 +1456,27 @@ mod tests {
             TransactionSource::Peer(PeerId::random())
         ));
         assert!(!is_rate_limited(1_001, TransactionSource::Local));
+    }
+
+    /// One share, given to a new address each time, would otherwise be enough
+    /// to keep everybody else from using the page of a public node.
+    #[tokio::test]
+    async fn a_second_spend_uses_up_no_rate_limit() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_chain_owned_from(
+            &chain_store_handle,
+            ShareOwner::CashP2pkh(seller().pubkey_hash()),
+            100,
+        )
+        .await;
+        let (pool, _relay_rx) = ShareTransactionPool::new(chain_store_handle);
+        let lock = |amount| pool.submit(lock_of(&blocks[1], amount), TransactionSource::Visitor);
+        lock(40_000_000).unwrap();
+
+        let is_a_conflict =
+            |more: u64| matches!(lock(40_000_000 + more), Err(PoolRejection::Conflict { .. }));
+
+        assert!((1..=10 * VISITOR_TRANSACTION_BURST).all(is_a_conflict));
     }
 
     /// A visitor is no peer that has the transaction already, so every peer
