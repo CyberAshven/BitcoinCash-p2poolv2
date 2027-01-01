@@ -526,7 +526,8 @@ fn a_workless_note_asks_its_peer_again_once_when_the_key_gets_work() {
         pool.book.take_actions(),
         vec![Action::Send(peers[0], OutOfBandMessage::GetNotes)]
     );
-    // The other key still had no work at that count, so it is forgotten.
+    // The other key still had no work at that count, so it was forgotten;
+    // the next count gives it work and asks nobody.
     pool.book.on_work(
         ShareWork::of([(hash_of(1), 100), (other_key.pubkey_hash(), 100)]),
         pool.now,
@@ -547,14 +548,18 @@ fn a_key_that_used_up_its_tickets_is_not_remembered() {
     let mut pool = Pool::with_work(vec![(hash_of(1), 1)]);
     let peers = pool.peers(2);
     let payloads = [payload(1), payload(2), payload(3)];
-    for payload in &payloads[..2] {
-        assert_eq!(
-            pool.note(peers[0], &note(payload, 1, 5_000)),
-            vec![ask(peers[0], payload, 0)]
-        );
-        pool.serve(peers[0], payload, 0);
-        pool.refuse(payload, under_bar());
-    }
+    assert_eq!(
+        pool.note(peers[0], &note(&payloads[0], 1, 5_000)),
+        vec![ask(peers[0], &payloads[0], 0)]
+    );
+    pool.serve(peers[0], &payloads[0], 0);
+    pool.refuse(&payloads[0], under_bar());
+    assert_eq!(
+        pool.note(peers[0], &note(&payloads[1], 1, 5_000)),
+        vec![ask(peers[0], &payloads[1], 0)]
+    );
+    pool.serve(peers[0], &payloads[1], 0);
+    pool.refuse(&payloads[1], under_bar());
     assert_eq!(pool.left(1), 0);
     assert_eq!(
         pool.note(peers[0], &note(&payloads[2], 1, 5_000)),
@@ -573,7 +578,8 @@ fn a_key_that_used_up_its_tickets_is_not_remembered() {
     );
 }
 
-/// One key has one entry in the list of keys without work.
+/// One key has one entry in the list of keys without work, pointing at the
+/// peer that announced it last; a peer that leaves is forgotten.
 #[test]
 fn one_key_has_one_entry_in_the_workless_list() {
     let mut pool = Pool::with_work(Vec::new());
@@ -582,11 +588,12 @@ fn one_key_has_one_entry_in_the_workless_list() {
     let note = note(&payload, 1, 5_000);
     assert_eq!(pool.note(peers[0], &note), Vec::new());
     assert_eq!(pool.note(peers[1], &note), Vec::new());
+    pool.book.on_peer_left(peers[0], pool.now);
     pool.book
         .on_work(ShareWork::of([(hash_of(1), 100)]), pool.now);
     assert_eq!(
         pool.book.take_actions(),
-        vec![Action::Send(peers[0], OutOfBandMessage::GetNotes)]
+        vec![Action::Send(peers[1], OutOfBandMessage::GetNotes)]
     );
 }
 

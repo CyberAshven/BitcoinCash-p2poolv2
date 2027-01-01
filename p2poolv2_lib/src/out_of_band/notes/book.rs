@@ -906,6 +906,7 @@ impl NoteBook {
     /// Fetch nothing more from `peer`.
     fn forget_source(&mut self, peer: PeerId, now: Instant) {
         self.early.remove(&peer);
+        self.workless.retain(|(_, known)| *known != peer);
         let served: Vec<Txid> = self
             .entries
             .iter()
@@ -958,9 +959,8 @@ impl NoteBook {
         if became_ready {
             self.ask_every_peer(now);
         }
-        let remembered = std::mem::take(&mut self.workless);
         let mut asked_peers: Vec<PeerId> = Vec::new();
-        for (key, peer) in remembered {
+        while let Some((key, peer)) = self.workless.pop_front() {
             if !became_ready && self.work.worth(&key) > 0 && !asked_peers.contains(&peer) {
                 self.ask(peer, now);
                 asked_peers.push(peer);
@@ -1361,7 +1361,10 @@ impl NoteBook {
     /// before its work was counted. One key has one entry; past
     /// [`MAX_WORKLESS_KEYS`] the oldest goes.
     fn remember_workless(&mut self, key: KeyHash, peer: PeerId) {
-        if self.workless.iter().any(|(known, _)| *known == key) {
+        if let Some(position) = self.workless.iter().position(|(known, _)| *known == key) {
+            if let Some((_, known)) = self.workless.get_mut(position) {
+                *known = peer;
+            }
             return;
         }
         while self.workless.len() >= MAX_WORKLESS_KEYS {
