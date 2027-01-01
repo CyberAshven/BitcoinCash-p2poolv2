@@ -145,15 +145,26 @@ fn shares_are_taken_back_in_the_wallet_of_the_seller() {
     Published::with_contract("take_back", "take-back").assert_made(SELLER_CHIPNET_WALLET);
 }
 
-/// The contract opens the way back above height 5000. Who hands the
+/// The contract opens the way back above height 4200. Who hands the
 /// transaction in before gets a refusal and may look for a mistake.
 #[test]
 fn a_take_back_says_from_which_height_it_is_valid() {
     let take_back = Published::with_contract("take_back", "take-back");
     let asked = run(&take_back.command).unwrap();
     let made = take_back.signed(take_back.signature()).unwrap();
-    assert_eq!(asked["valid_from_height"], 5_001);
-    assert_eq!(made["valid_from_height"], 5_001);
+    assert_eq!(asked["valid_from_height"], 4_201);
+    assert_eq!(made["valid_from_height"], 4_201);
+}
+
+/// The share chain takes such a lock. Nobody could take the shares back.
+#[test]
+fn a_lock_whose_way_back_opens_after_the_shares_expire_is_refused() {
+    let lock = Published::with_contract("lock_with_the_highest_refund_height", "lock");
+    let refused = run(&lock.command).unwrap_err();
+    assert!(
+        refused.contains("the way back opens at share 500000000, and the share of height 4100"),
+        "{refused}"
+    );
 }
 
 /// The next command takes them as `--coin`.
@@ -246,7 +257,7 @@ fn a_line_names_the_share_chain_it_is_for() {
     let asked = run(&gift().with(&format!("--genesis {genesis}")).command).unwrap();
     let line = asked["line"].as_str().unwrap();
     assert!(
-        line.starts_with("P2Pool BCH mainnet (01234567): give 1 of my shares (height 4100) to "),
+        line.starts_with("P2Pool BCH mainnet (01234567): give 1 of my shares to p2pool:q"),
         "{line}"
     );
 }

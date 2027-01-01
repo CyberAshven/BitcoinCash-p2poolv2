@@ -1724,7 +1724,7 @@ mod tests {
         let reason = refused.unwrap_err().to_string();
         assert!(
             reason.contains("did not sign this line")
-                && reason.contains("give 1 of my shares (height 1) to "),
+                && reason.contains(" share units, height 1, digest "),
             "{reason}"
         );
     }

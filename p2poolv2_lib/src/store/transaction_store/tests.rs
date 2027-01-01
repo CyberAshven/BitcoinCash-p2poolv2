@@ -7,8 +7,10 @@ use crate::test_utils::{
     TestShareBlockBuilder, coinbase_outpoint, give_with_a_signed_line, test_funding_transaction,
 };
 use bitcoin::Amount;
+use bitcoin::consensus::encode::deserialize_hex;
 use bitcoin::hashes::Hash;
 use bitcoin::pow::Work;
+use serde_json::Value;
 use tempfile::{TempDir, tempdir};
 
 #[test]
@@ -2542,6 +2544,19 @@ fn shares_moved_with_a_signed_line_keep_their_own_roots() {
     );
 }
 
+/// A node that started late has no row for the one it never fetched. The other
+/// one still has its own root, and shares that spend it are valid.
+#[test]
+fn a_share_the_store_lacks_hides_only_its_own_root() {
+    let node = TwoShares::on(Chain::BitcoinCash);
+    let [known, mut lacking] = node.shares;
+    lacking.coin.outpoint = OutPoint::new(Txid::from_byte_array([0x42; 32]), 0);
+    assert_eq!(
+        node.roots_of(&[], TwoShares::gift_of(&[known, lacking])),
+        [CoinbaseRoot::Height(500), CoinbaseRoot::Unknown]
+    );
+}
+
 /// The second gift spends outputs the store has not committed yet.
 #[test]
 fn shares_moved_twice_in_one_share_keep_their_own_roots() {
@@ -2593,6 +2608,71 @@ fn on_bitcoin_the_bytes_of_a_signed_line_take_the_oldest_root() {
     let gift = TwoShares::gift_of(&node.shares);
     let oldest = CoinbaseRoot::Height(100);
     assert_eq!(node.roots_of(&[], gift), [oldest, oldest]);
+}
+
+/// The published share transaction `name`, stored on top of the outputs it
+/// spends: the roots its own outputs get, and those the vector gives them.
+fn stored_and_published_roots(group: &str, name: &str) -> [Vec<CoinbaseRoot>; 2] {
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../../docs/porting/vectors/message_spends.json"
+    ))
+    .unwrap();
+    let vector = &vectors[group][name];
+    let height = |height: &Value| CoinbaseRoot::Height(height.as_u64().unwrap() as u32);
+    let node = TwoShares::on(Chain::BitcoinCash);
+    let outputs_cf = node.store.db.cf_handle(&ColumnFamily::Outputs).unwrap();
+    vector["spent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .for_each(|spent| {
+            let txid: Txid = spent["txid"].as_str().unwrap().parse().unwrap();
+            let script = bitcoin::ScriptBuf::from_hex(spent["script"].as_str().unwrap()).unwrap();
+            let stored = StoredTxOut {
+                tx_out: bitcoin::TxOut {
+                    value: Amount::from_sat(spent["value"].as_u64().unwrap()),
+                    script_pubkey: script,
+                },
+                is_coinbase: false,
+                coinbase_root: height(&spent["height"]),
+            };
+            let key = outpoint_key(&txid, spent["vout"].as_u64().unwrap() as u32);
+            let row = consensus::serialize(&stored);
+            node.store
+                .db
+                .put_cf(&outputs_cf, key.as_bytes(), row)
+                .unwrap();
+        });
+    let transaction = deserialize_hex(vector["transaction"].as_str().unwrap()).unwrap();
+    let published = vector["output_heights"].as_array().unwrap();
+    [
+        node.roots_of(&[], transaction),
+        published.iter().map(height).collect(),
+    ]
+}
+
+/// A second implementation that stores other heights decides each of these
+/// transactions alike, and writes another line for the next one.
+#[test]
+fn published_transactions_store_the_published_heights() {
+    let accepted = |name| {
+        let [stored, published] = stored_and_published_roots("accepted", name);
+        assert_eq!(stored, published, "{name}");
+    };
+    accepted("give");
+    accepted("give_one_on_mainnet");
+    accepted("lock");
+    accepted("claim");
+    accepted("take_back");
+    accepted("lock_with_the_lowest_refund_height");
+    accepted("lock_with_the_highest_refund_height");
+}
+
+#[test]
+fn a_published_transaction_its_key_signs_stores_the_lowest_height() {
+    let [stored, published] = stored_and_published_roots("ordinary", "transfer");
+    assert_eq!(stored, published);
+    assert_eq!(stored, [CoinbaseRoot::Height(4_100); 2]);
 }
 
 /// Genesis coinbase outputs really have root height 0, so `Height(0)` must

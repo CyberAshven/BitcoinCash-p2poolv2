@@ -439,7 +439,7 @@ fn ways(notes: &NotesStatus, checked: &Checked, view: &TransactionView) -> Html 
         p.form-note {
             "Both need shares that count in the last week behind the address you sign with. The signature "
             "moves no coins and is good for this transaction only. Sent is sent: you cannot take it back here. "
-            "Only an ordinary payment that spends one of its coins stops it."
+            "Only an ordinary payment that spends one of its coins stops it. " (lines_that_move_shares())
         }
         details open[!swaps || !can_sign] {
             summary { "Other ways" }
@@ -449,6 +449,16 @@ fn ways(notes: &NotesStatus, checked: &Checked, view: &TransactionView) -> Html 
             }))
             (envelope(checked))
         }
+    }
+}
+
+/// What sets the line of a ticket apart from one that moves shares, which the
+/// same key signs in the same window (`docs/sharechain/signed-lines.md`).
+fn lines_that_move_shares() -> Html {
+    html! {
+        "After the colon the line says " code { "my shares" } ". A line that says " code { "give" } ", "
+        code { "lock" } ", " code { "claim" } " or " code { "take back" }
+        " there can move your shares: no page needs one to send a transaction."
     }
 }
 

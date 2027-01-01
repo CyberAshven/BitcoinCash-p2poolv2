@@ -5,14 +5,14 @@
 //! Share transactions a wallet signs as a line of text.
 //!
 //! A share belongs to a key of the miner's own Bitcoin Cash wallet. No wallet
-//! signs a share transaction, but every wallet signs a line of text, in
+//! signs a share transaction, but many wallets sign a line of text, in
 //! Bitcoin's signed-message format. So beside the signatures [`bch_script`]
 //! checks, a share of version [`BCH_SHARE_VERSION_4`] or newer may carry a
 //! transaction whose owner signed one line that says in plain words what it
 //! does:
 //!
 //! ```text
-//! P2Pool BCH mainnet (e51d6c0a): give 3 of my shares (height 4100, 4250, 4175) to p2pool:q..., fee 0 of 300000000 share units, digest <64 hex>
+//! P2Pool BCH mainnet (e51d6c0a): give 3 of my shares to p2pool:q..., fee 0 of 300000000 share units, height 4100, 4250, 4175, digest <64 hex>
 //! ```
 //!
 //! Every node writes the line itself, from the transaction and from what it
@@ -38,7 +38,11 @@
 //! one by one: output `i` keeps the root height of input `i`, by which it
 //! expires, and holds at most its units. The line names every share by that
 //! height, in the order of the inputs, because shares are worth more or less
-//! by their age. What the words leave out is fixed (version, lock time and
+//! by their age. Only the digest stands behind this list, which a page can
+//! make as long as it likes: in a wallet that shows the start of a line, more
+//! shares push nothing else out of sight.
+//!
+//! What the words leave out is fixed (version, lock time and
 //! sequences) or in the digest, which commits to the share chain, to every
 //! output made and to the id of every output spent.
 //!
@@ -47,6 +51,7 @@
 //!
 //! [`BCH_SHARE_VERSION_4`]: crate::shares::share_version::BCH_SHARE_VERSION_4
 
+use crate::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
 use crate::config::BitcoinCashNetwork;
 use crate::node::behaviour::request_response::genesis_tag;
 use crate::out_of_band::voucher::key_hash_of;
@@ -177,36 +182,21 @@ impl MessageAction {
         ScriptBuf::from_bytes(script)
     }
 
-    /// What the line says happens to the shares with these root `heights`.
-    fn words(&self, network: BitcoinCashNetwork, heights: &[u32]) -> String {
-        let shares = heights.len();
-        let named = heights
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
+    /// What the line says happens to this many `shares`.
+    fn words(&self, network: BitcoinCashNetwork, shares: usize) -> String {
         let address =
             |hash: &[u8; 20]| BchShareAddress::new(network.share_network(), *hash).encode();
         match self {
-            Self::Give { to } => {
-                format!(
-                    "give {shares} of my shares (height {named}) to {}",
-                    address(to)
-                )
-            }
+            Self::Give { to } => format!("give {shares} of my shares to {}", address(to)),
             Self::Lock(contract) => format!(
-                "lock {shares} of my shares (height {named}) for {} to claim with the secret \
-                 whose SHA256 is {}, or for me to take back above share height {}",
+                "lock {shares} of my shares for {} to claim with the secret whose SHA256 is {}, \
+                 or for me to take back above share height {}",
                 address(&contract.claim_pubkey_hash),
                 contract.secret_hash.to_lower_hex_string(),
                 contract.refund_height
             ),
-            Self::Claim { .. } => {
-                format!("claim {shares} of the shares locked for me (height {named})")
-            }
-            Self::TakeBack(_) => {
-                format!("take back {shares} of the shares I locked (height {named})")
-            }
+            Self::Claim { .. } => format!("claim {shares} of the shares locked for me"),
+            Self::TakeBack(_) => format!("take back {shares} of the shares I locked"),
         }
     }
 }
@@ -285,8 +275,9 @@ pub fn verify_transaction(
         .map_err(BchScriptError::Message)
 }
 
-/// Whether the first input of `transaction` has one of the four scripts with
-/// a signature of a line. Only a share whose version carries them may hold it.
+/// Whether `transaction` has one of the four forms: their first unlocking
+/// script and, in a gift, a first output to a share address. Only a share whose
+/// version carries them may hold it.
 pub fn is_signed_as_a_line(transaction: &Transaction) -> bool {
     MessageSpend::read(transaction).is_some()
 }
@@ -299,7 +290,8 @@ struct MessageSpend {
 
 impl MessageSpend {
     /// The action and its signature, or `None` when the first unlocking script
-    /// is none of the four.
+    /// is none of the four, or the one of a gift whose first output is no share
+    /// address.
     fn read(transaction: &Transaction) -> Option<Self> {
         let pushes = minimal_pushes(transaction.input.first()?.script_sig.as_bytes())?;
         let (signature, arguments) = pushes.split_first()?;
@@ -448,9 +440,11 @@ impl UnsignedMessageSpend {
     /// Do `action` with `shares`, one output for each, and burn `fee` share
     /// units.
     ///
-    /// The fee comes out of the first share that keeps its dust threshold.
-    /// Whether the shares belong to the one who signs, and have the heights
-    /// they are named by, shows when the share chain checks the transaction.
+    /// The fee comes out of the first share that keeps its dust threshold. A
+    /// lock has to open its way back while all the shares can be spent, which
+    /// the share chain does not ask. Whether the shares belong to the one who
+    /// signs, and have the heights they are named by, shows when the share
+    /// chain checks the transaction.
     pub fn new(
         action: MessageAction,
         shares: &[ShareCoin],
@@ -466,6 +460,9 @@ impl UnsignedMessageSpend {
             && secret_hash(secret) != contract.secret_hash
         {
             return Err(TradeError::WrongSecret);
+        }
+        if let MessageAction::Lock(contract) = &action {
+            check_way_back(contract, shares)?;
         }
         let spent = shares
             .iter()
@@ -532,6 +529,31 @@ fn named_twice(shares: &[ShareCoin]) -> Option<OutPoint> {
         .find(|outpoint| !named.insert(*outpoint))
 }
 
+/// Refuse a lock whose way back opens when the oldest of `shares` has expired:
+/// nobody could take that one home.
+fn check_way_back(contract: &HtlcContract, shares: &[ShareCoin]) -> Result<(), TradeError> {
+    let opens = contract.refund_height + 1;
+    let too_late = shares
+        .iter()
+        .map(|share| share.height)
+        .min()
+        .map(|height| {
+            (
+                height,
+                ChainDepths::BITCOIN_CASH.last_spendable_height(height),
+            )
+        })
+        .filter(|(_, last)| opens > *last);
+    match too_late {
+        Some((height, last)) => Err(TradeError::WayBackTooLate {
+            opens,
+            height,
+            last,
+        }),
+        None => Ok(()),
+    }
+}
+
 /// Take `fee` units out of the first of `outputs`, which all have the same
 /// locking script, that is no dust afterwards.
 fn burn(outputs: &mut [TxOut], fee: Amount) -> Result<(), TradeError> {
@@ -594,6 +616,9 @@ impl Units {
 
 /// The line for a `transaction` that does `action`, written from `source`: the
 /// one text whose signature moves the shares.
+///
+/// The list of heights is the one part whose length is not bounded, so nothing
+/// that a person has to read stands behind it.
 fn line(
     source: &LineSource,
     action: &MessageAction,
@@ -601,11 +626,16 @@ fn line(
     units: &Units,
 ) -> String {
     let LineSource { chain, heights } = source;
+    let named = heights
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
     format!(
-        "P2Pool BCH {} ({}): {}, fee {} of {} share units, digest {}",
+        "P2Pool BCH {} ({}): {}, fee {} of {} share units, height {named}, digest {}",
         chain.network.name(),
         genesis_tag(chain.genesis),
-        action.words(chain.network, heights),
+        action.words(chain.network, heights.len()),
         units.fee.to_sat(),
         units.spent.to_sat(),
         digest(chain.genesis, transaction)

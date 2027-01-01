@@ -12,6 +12,10 @@ use p2poolv2_lib::out_of_band::notes::{KeyStatus, RelayingStatus};
 use p2poolv2_lib::out_of_band::service::{OutOfBandStatus, Quote};
 use p2poolv2_lib::store::mined_payload::{EarnedPayload, MinedPayload};
 
+/// What both pages with a line to sign say of the lines that move shares.
+pub(super) const NAMES_WHAT_MOVES_SHARES: &str = "A line that says <code>give</code>, \
+    <code>lock</code>, <code>claim</code> or <code>take back</code> there can move your shares";
+
 /// A share key that may announce.
 fn key() -> KeyStatus {
     KeyStatus {
@@ -276,6 +280,13 @@ fn a_node_without_a_relayer_key_still_offers_wallet_sending() {
     assert!(page.contains("Sign with WalletConnect"));
     assert!(page.contains("Sign with CashConnect"));
     assert!(!page.contains("<details open><summary>Other ways"));
+}
+
+/// The same key signs the lines that move shares, in the same wallet window.
+#[test]
+fn a_miner_reads_which_lines_move_shares() {
+    let page = page(&view(Some(checked(15_200))));
+    assert!(page.contains(NAMES_WHAT_MOVES_SHARES));
 }
 
 /// Without a template there is no expiry to sign, so neither signed way is

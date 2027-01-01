@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
+use crate::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
 use crate::out_of_band::note::{Claim, Purpose};
 use crate::out_of_band::voucher::{signature_from_base64, ticket_text};
 use crate::shares::bch_script::{sig_checks, verify_outputs};
@@ -20,7 +21,8 @@ use serde_json::Value;
 /// `docs/porting/spec/05-validation.md`. A program apart from this code wrote
 /// them and their lines, and Electron Cash's own code signed the lines. Each
 /// refused one has a right signature of its own line, so that only the rule
-/// its test names refuses it.
+/// its test names refuses it. The tests of the store look at the heights that
+/// the outputs get.
 const VECTORS: &str = include_str!("../../../../docs/porting/vectors/message_spends.json");
 const GENESIS_VECTORS: &str = include_str!("../../../../docs/porting/vectors/genesis.json");
 
@@ -154,8 +156,9 @@ fn a_wallet_gives_shares_by_signing_a_line() {
     assert_eq!(verify_outputs(&vector.transaction), Ok(()));
     assert_eq!(
         vector.line(),
-        "P2Pool BCH chipnet (ebfe6801): give 3 of my shares (height 4100, 4250, 4175) to \
+        "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to \
          tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, \
+         height 4100, 4250, 4175, \
          digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe"
     );
     assert_eq!(
@@ -171,9 +174,9 @@ fn a_wallet_gives_one_share_on_mainnet_and_burns_a_fee() {
     assert_eq!(verify_outputs(&vector.transaction), Ok(()));
     assert_eq!(
         vector.line(),
-        "P2Pool BCH mainnet (e51d6c0a): give 1 of my shares (height 4100) to \
+        "P2Pool BCH mainnet (e51d6c0a): give 1 of my shares to \
          p2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgv35yhuyvh, fee 546 of 100000000 share units, \
-         digest 5631a5e9be914db9d09b0ed6286a220ce734ccdb34c75582dd3c498de8ba4dfc"
+         height 4100, digest 5631a5e9be914db9d09b0ed6286a220ce734ccdb34c75582dd3c498de8ba4dfc"
     );
     assert_eq!(
         vector.unsigned().signed(&vector.signature()),
@@ -188,11 +191,12 @@ fn a_wallet_locks_shares_by_signing_a_line() {
     assert_eq!(verify_outputs(&vector.transaction), Ok(()));
     assert_eq!(
         vector.line(),
-        "P2Pool BCH chipnet (ebfe6801): lock 2 of my shares (height 4100, 4250) for \
+        "P2Pool BCH chipnet (ebfe6801): lock 2 of my shares for \
          tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9 to claim with the secret whose \
          SHA256 is 425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c, or for me \
-         to take back above share height 5000, fee 1000 of 170000000 share units, \
-         digest 01f53e0ee83ab6888c7dc9896ab06bd336760187c5c9c5cd0a9cd5febf0a0786"
+         to take back above share height 4200, fee 1000 of 170000000 share units, \
+         height 4100, 4250, \
+         digest 96a4dfc97e3d389a6548e2bc996715c1dbb38557efc732b15ac68c6734792797"
     );
     assert_eq!(
         vector.unsigned().signed(&vector.signature()),
@@ -207,8 +211,8 @@ fn a_wallet_claims_shares_by_signing_a_line() {
     assert_eq!(verify_outputs(&vector.transaction), Ok(()));
     assert_eq!(
         vector.line(),
-        "P2Pool BCH chipnet (ebfe6801): claim 2 of the shares locked for me (height 4100, 4250), \
-         fee 0 of 169999000 share units, \
+        "P2Pool BCH chipnet (ebfe6801): claim 2 of the shares locked for me, \
+         fee 0 of 169999000 share units, height 4100, 4250, \
          digest 95b25bc66e198fd87f4288bf38b223ba53e21a1a33ce0375fc4ee2139b53963f"
     );
     assert_eq!(
@@ -224,14 +228,30 @@ fn a_wallet_takes_shares_back_by_signing_a_line() {
     assert_eq!(verify_outputs(&vector.transaction), Ok(()));
     assert_eq!(
         vector.line(),
-        "P2Pool BCH chipnet (ebfe6801): take back 2 of the shares I locked (height 4100, 4250), \
-         fee 0 of 169999000 share units, \
-         digest 4e3dd107f103f2cfa5e2c6a894d13616e3d1131273b0d8b95b64fd9cf158d5b2"
+        "P2Pool BCH chipnet (ebfe6801): take back 2 of the shares I locked, \
+         fee 0 of 169999000 share units, height 4100, 4250, \
+         digest 08ccbb64ea6b47788fa0d28d79fc81e4913cad6e9ecac821358fdf8308fc8330"
     );
     assert_eq!(
         vector.unsigned().signed(&vector.signature()),
         vector.transaction
     );
+}
+
+/// Whoever builds the transaction decides how many shares it names. In a
+/// wallet that shows only the start of a line, a long list of heights would
+/// push what stands behind it out of sight.
+#[test]
+fn more_shares_push_nothing_out_of_sight() {
+    let chain = Vector::accepted("lock").source.chain;
+    let contract = HtlcContract::new([1; 32], [2; 20], [3; 20], 100).unwrap();
+    let before_the_heights = |shares: u8| {
+        let shares: Vec<ShareCoin> = (0..shares).map(|byte| share(byte, 100_000_000)).collect();
+        let lock = MessageAction::Lock(contract);
+        let unsigned = UnsignedMessageSpend::new(lock, &shares, Amount::ZERO).unwrap();
+        unsigned.line(&chain).find(", height 1, ").unwrap()
+    };
+    assert_eq!(before_the_heights(200), before_the_heights(100));
 }
 
 /// The heights a contract may open the way back at, first and last.
@@ -241,12 +261,12 @@ fn a_lock_opens_the_way_back_from_height_17_to_499999999() {
     let highest = Vector::accepted("lock_with_the_highest_refund_height");
     assert_eq!(lowest.verdict(), Ok(()));
     assert_eq!(highest.verdict(), Ok(()));
-    assert!(lowest.line().contains("take back above share height 17,"));
-    assert!(
-        highest
-            .line()
-            .contains("take back above share height 499999999,")
-    );
+    let opens_above = |vector: Vector, height: &str| {
+        let words = format!("take back above share height {height}, ");
+        vector.text("line").contains(&words)
+    };
+    assert!(opens_above(lowest, "17"));
+    assert!(opens_above(highest, "499999999"));
 }
 
 #[test]
@@ -309,6 +329,19 @@ fn a_transfer_signed_as_today_stays_valid() {
     );
 }
 
+/// Its signatures have 65 bytes with their type, like one of a line, and it
+/// has as many outputs as inputs.
+#[test]
+fn a_transaction_its_key_signs_itself_is_no_line() {
+    let transfer = Vector::read("ordinary", "transfer");
+    assert!(!is_signed_as_a_line(&transfer.transaction));
+    assert_eq!(transfer.verdict(), Ok(()));
+    assert_eq!(
+        verify_transaction(&transfer.transaction, &transfer.spent, None),
+        Ok(())
+    );
+}
+
 #[test]
 fn a_claim_signed_as_today_stays_valid() {
     let key = |secret| TradeKey::new(PrivateKey::from_slice(secret, NetworkKind::Test).unwrap());
@@ -355,7 +388,7 @@ fn a_signed_line_counts_a_sig_check_for_each_input() {
 fn a_key_in_long_form_is_refused() {
     assert_eq!(
         Vector::refused("key_in_long_form").refusal(),
-        MessageSpendError::FirstByte(27)
+        MessageSpendError::FirstByte(28)
     );
 }
 
@@ -373,7 +406,7 @@ fn a_first_byte_above_34_is_refused() {
 fn a_first_byte_below_31_is_refused_for_a_key_in_short_form() {
     assert_eq!(
         Vector::refused("first_byte_too_low").refusal(),
-        MessageSpendError::FirstByte(27)
+        MessageSpendError::FirstByte(28)
     );
 }
 
@@ -672,8 +705,8 @@ fn a_lock_time_below_the_refund_height_takes_nothing_back() {
     assert_eq!(
         Vector::refused("take_back_too_early").refusal(),
         MessageSpendError::LockTime {
-            lock_time: 4_999,
-            expected: 5_000
+            lock_time: 4_199,
+            expected: 4_200
         }
     );
 }
@@ -685,8 +718,8 @@ fn a_lock_time_above_the_refund_height_is_refused() {
     assert_eq!(
         Vector::refused("take_back_later").refusal(),
         MessageSpendError::LockTime {
-            lock_time: 5_001,
-            expected: 5_000
+            lock_time: 4_201,
+            expected: 4_200
         }
     );
 }
@@ -747,12 +780,13 @@ fn a_signature_without_its_first_byte_is_refused() {
     );
 }
 
-/// Every published refusal has its test above.
+/// Every published transaction has its test above.
 #[test]
-fn no_published_refusal_is_left_out() {
+fn no_published_transaction_is_left_out() {
     let vectors: Value = serde_json::from_str(VECTORS).unwrap();
     assert_eq!(vectors["refused"].as_object().unwrap().len(), 40);
     assert_eq!(vectors["accepted"].as_object().unwrap().len(), 7);
+    assert_eq!(vectors["ordinary"].as_object().unwrap().len(), 1);
 }
 
 /// A miner signs a ticket for an out-of-band transaction with the same key
@@ -873,10 +907,35 @@ fn a_fee_that_would_leave_dust_is_refused() {
     );
 }
 
+/// The way back is open above its height, so the last one that lets the older
+/// share come home is one below that share's last.
+#[test]
+fn a_lock_that_opens_the_way_back_too_late_is_not_made() {
+    let last = ChainDepths::BITCOIN_CASH.last_spendable_height(1);
+    let younger = ShareCoin {
+        height: 2,
+        ..share(2, 100_000_000)
+    };
+    let locked = |refund_height| {
+        let contract = HtlcContract::new([1; 32], [2; 20], [3; 20], refund_height).unwrap();
+        let lock = MessageAction::Lock(contract);
+        UnsignedMessageSpend::new(lock, &[younger, share(1, 100_000_000)], Amount::ZERO).err()
+    };
+    assert_eq!(locked(last - 1), None);
+    assert_eq!(
+        locked(last),
+        Some(TradeError::WayBackTooLate {
+            opens: last + 1,
+            height: 1,
+            last
+        })
+    );
+}
+
 /// An output under the contract needs 576 units, 30 more than a key's.
 #[test]
 fn a_share_with_too_few_units_for_the_contract_is_not_locked() {
-    let contract = HtlcContract::new([1; 32], [2; 20], [3; 20], 5_000).unwrap();
+    let contract = HtlcContract::new([1; 32], [2; 20], [3; 20], 100).unwrap();
     let locked = |units| {
         let lock = MessageAction::Lock(contract);
         UnsignedMessageSpend::new(lock, &[share(1, units)], Amount::ZERO).err()

@@ -73,8 +73,10 @@ const COINBASE_ROOT_UNKNOWN_TAG: u8 = 1;
 /// true root gives. See `docs/architecture/pruning.md`, "Missing Input at
 /// Write Time".
 ///
-/// `Unknown` is the bottom value: a transaction with any `Unknown` input
-/// writes `Unknown` outputs. It stays distinct from `Height(0)`, which genesis
+/// `Unknown` is the bottom value: where the outputs take the oldest root of all
+/// inputs, one `Unknown` input makes all of them `Unknown`. Where each takes the
+/// root of its own input (`Store::coinbase_roots_of_outputs`), it makes only
+/// that one `Unknown`. It stays distinct from `Height(0)`, which genesis
 /// coinbase outputs really have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoinbaseRoot {
@@ -205,7 +207,7 @@ impl OutputOrigin {
     /// spend it.
     pub fn last_spendable_height(self, depths: ChainDepths) -> Option<u32> {
         self.coinbase_root_height()
-            .map(|height| height.saturating_add(depths.payout_depth as u32))
+            .map(|height| depths.last_spendable_height(height))
     }
 }
 
@@ -674,10 +676,9 @@ impl Store {
     /// transactions outside of a block context.
     ///
     /// `block_height` is used to set `coinbase_root` on outputs: coinbase
-    /// outputs get the block height directly, spending tx outputs get the
-    /// oldest root across their inputs (`coinbase_roots_of_outputs` has the
-    /// one exception), or `CoinbaseRoot::Unknown` when an input is missing. A
-    /// missing input is never an error here: the store
+    /// outputs get the block height directly, spending tx outputs what
+    /// `coinbase_roots_of_outputs` says, where an input that is missing counts
+    /// as `CoinbaseRoot::Unknown`. It is never an error here: the store
     /// cannot tell an output that never existed from one below its prune
     /// height that it never fetched, so validation gives the verdict.
     ///
@@ -744,7 +745,8 @@ impl Store {
     ///
     /// All take the oldest root across the inputs, because their units mix. A
     /// Bitcoin Cash transaction signed as a line moves shares one by one and
-    /// mixes none, so there output `i` keeps the root of input `i`. The
+    /// mixes none, so there output `i` keeps the root of input `i`, and an
+    /// input that is missing leaves the other outputs theirs. The
     /// transaction's bytes alone say which it is, as every output row is a
     /// function of its txid; whether a share may hold it, validation says.
     fn coinbase_roots_of_outputs(

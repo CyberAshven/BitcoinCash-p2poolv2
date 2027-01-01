@@ -4274,7 +4274,7 @@ mod tests {
         assert!(
             error.to_string().contains(
                 "the owner of the shares did not sign this line: \
-                 P2Pool BCH chipnet (07070707): give 1 of my shares (height 4100) to tp2pool:q"
+                 P2Pool BCH chipnet (07070707): give 1 of my shares to tp2pool:q"
             ),
             "{error}"
         );
@@ -4302,7 +4302,12 @@ mod tests {
         };
         let error = gift.verdict().unwrap_err();
         assert_eq!(error.kind(), FailureKind::Consensus);
-        assert!(error.to_string().contains("(height 4101)"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains(" share units, height 4101, digest "),
+            "{error}"
+        );
     }
 
     /// Such an output is expired, and `check_prevouts` says the same of it.

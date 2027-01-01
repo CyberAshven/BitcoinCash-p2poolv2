@@ -69,6 +69,12 @@ pub enum TradeError {
     /// The secret does not hash to the contract's secret hash.
     #[error("the secret does not match the contract's secret hash")]
     WrongSecret,
+    /// The way back out of the contract opens after a share has expired.
+    #[error(
+        "the way back opens at share {opens}, and the share of height {height} can be spent only \
+         up to share {last}"
+    )]
+    WayBackTooLate { opens: u32, height: u32, last: u32 },
     /// Satoshi amounts overflowed.
     #[error("amounts overflow")]
     Overflow,
