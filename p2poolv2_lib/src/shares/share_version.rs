@@ -72,18 +72,16 @@ pub const BCH_SHARE_VERSION_2: u32 = 2;
 /// both limits. Without a limit the share is as one of version 2.
 pub const BCH_SHARE_VERSION_3: u32 = 3;
 
-/// The first share rule version whose shares may carry transactions signed as
-/// a line of text (`shares::bch_message_spend`), beside every rule before it.
-///
-/// It is written and tested but not in force:
-/// [`MAX_SUPPORTED_SHARE_VERSION`] is below it, so no share desires it, no
-/// vote can switch a chain to it and a share that claims it is refused.
+/// Share rule version 4. A share of it, or of a newer version, follows every
+/// rule of version 3 with one addition: it may carry transactions that their
+/// owner signed as a line of text, in a wallet that keeps its key
+/// (`shares::bch_message_spend`).
 pub const BCH_SHARE_VERSION_4: u32 = 4;
 
 /// The newest share rule version this build implements, which its shares
 /// desire. A later rule change raises it and keeps the old rules for shares
 /// of the old version.
-pub const MAX_SUPPORTED_SHARE_VERSION: u32 = BCH_SHARE_VERSION_3;
+pub const MAX_SUPPORTED_SHARE_VERSION: u32 = BCH_SHARE_VERSION_4;
 
 /// Shares below a parent that a vote reaches: three days of 10-second
 /// shares, the span P2Pool v1 on Bitcoin Cash used (its `CHAIN_LENGTH`).
