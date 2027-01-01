@@ -1304,6 +1304,10 @@ genesis re-pin.
 - WizardConnect works while one of its two relays is down. Wallets use
   `relay.riften.net` and `relay.cauldron.quest`, and the node knew only the
   first.
+- CashConnect wallets can pair with the node. It named the network as
+  WalletConnect does (`bch:bitcoincash`), while CashConnect takes the address
+  prefix alone, so Cashonize refused every pairing and asked for a wallet on
+  another network.
 - A CashConnect wallet hears when a connection is over. It went on showing
   P2Poolv2 as connected.
 - Two tickets of an operator over one WizardConnect pairing no longer get in

@@ -30,7 +30,7 @@ use tokio::time::{Instant, timeout};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::warn;
 
-/// The CAIP-2 chain id for `network`, as the wallet connectors carry it.
+/// The CAIP-2 chain id for `network`, as WalletConnect carries it.
 pub(super) fn chain_id(network: BitcoinCashNetwork) -> &'static str {
     match network {
         BitcoinCashNetwork::Mainnet => "bch:bitcoincash",

@@ -23,8 +23,8 @@
 //! answer from its relay inbox when the user opens it.
 
 use super::connector::{
-    Connector, ICON_URL, Job, JobStatus, Sessions as StatusSessions, WalletRelay, chain_id,
-    random_bytes, send, status_page_for, token, unix_now,
+    Connector, ICON_URL, Job, JobStatus, Sessions as StatusSessions, WalletRelay, random_bytes,
+    send, status_page_for, token, unix_now,
 };
 use super::wizard::{self, Stop};
 use super::{FORM, PAGE};
@@ -1003,7 +1003,7 @@ async fn run_session_on<P: wizard::Pool>(
     let dapp_pubkey = keys.public_key().to_hex();
     let cursor = if reuse { sessions.cursor().await } else { None };
     let mut relay = Relay::connect(relay, &dapp_pubkey, cursor).await?;
-    let chain = chain_id(finish.network());
+    let chain = finish.network().cashaddr_prefix();
     let paired = match saved {
         Some(session) => Ok(session),
         None => establish_session(&mut relay, &keys, secret_hex, chain, reuse, sessions).await,
@@ -1375,7 +1375,7 @@ mod tests {
                 Some("sessionProposal")
             );
             let proposal = &response["payload"];
-            assert_eq!(proposal["chain"], "bch:bchtest");
+            assert_eq!(proposal["chain"], "bchtest");
             assert_eq!(proposal["dapp"]["name"], "P2Poolv2");
             assert_eq!(proposal["dapp"]["icon"], ICON_URL);
             let action = &proposal["template"]["actions"]["signTicket"];
