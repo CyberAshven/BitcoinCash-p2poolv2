@@ -502,7 +502,11 @@ impl Facts {
                     value: "Wrong chain".to_string(),
                     ..self.bitcoin_node_in_sync(report)
                 }
-                .with_message(obstacle),
+                .with_message(if self.for_operator {
+                    obstacle.as_str()
+                } else {
+                    "It is on another chain than this pool."
+                }),
                 None => self
                     .bitcoin_node_not_ready(report)
                     .unwrap_or_else(|| self.bitcoin_node_in_sync(report)),

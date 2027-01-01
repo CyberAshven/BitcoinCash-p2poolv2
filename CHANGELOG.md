@@ -122,8 +122,9 @@ genesis re-pin.
   `GET /found_block?hash=` returns one accepted found block, and
   `GET /found_block_shares?hashes=` answers which shares carry an accepted
   find. `/found_blocks` keeps its array shape for the TUI and older callers.
-  The node reads the blocks of the page and the window, and works the averages
-  out once per find. No share-chain rule or store schema change.
+  The node reads the blocks of the page and the window and each block's
+  coinbase tag once, and works the averages out once per find. No share-chain
+  rule or store schema change.
 - The WASM dashboard shows what each payee in the PPLNS window would earn if
   a block were found now: a Payouts card with the five biggest payees and a
   page with all of them, from the new `GET /payouts?page=`. Donation and fee
@@ -192,12 +193,15 @@ genesis re-pin.
 - Whom the pool pays, on the node's own pages: a Payouts card and a page with
   every payee of the next block, from the same calculation as `GET /payouts`;
   on a found block's page the payments it made, read from its coinbase; and on
-  a miner's page what the pool's ten newest blocks paid to that address. A
-  block that lost its race keeps its page, which says that it paid nobody.
+  a miner's page what the pool's ten newest blocks paid to that address. Where
+  a block may pay through a payout tree that this node does not have, both say
+  so. A block that lost its race keeps its page, which says that it paid
+  nobody.
 - What each share of a miner adds to its next payout, in satoshis, on the
   node's own pages. They listed two weights of 14 and 15 digits instead, in two
   different units. `GET /miner` gives `coinbase_value` and each share's
-  `payout_fraction` for it.
+  `payout_fraction` for it. Below the miner's payout level the page says that
+  this is an average, and that a draw pays it.
 - The node's Help page answers what a new miner asks: whether the miner works,
   when it is paid and how much, what shares, the window, uncles, weak shares
   and the payout draw are, and who holds the money. The overview of a node
@@ -208,9 +212,9 @@ genesis re-pin.
 - `node_check_level` in the Prometheus metrics gives the checks of
   `/node_status`, 0 for good to 2 for urgent. The deployment page shows two ways
   to be told of trouble, and how to put nginx or Caddy in front of a node.
-- The Ansible nginx role keeps the overview for a second, so the node draws it
-  once a second at most for each kind of browser, however many visitors have it
-  open. Whoever is signed in gets their own.
+- The Ansible nginx role keeps each address of the overview for a second, so the
+  node draws it once a second at most for each kind of browser, however many
+  visitors have it open. Whoever is signed in gets their own.
 - The node serves `/robots.txt`: search engines may read the front page and the
   help, not the miners' pages nor the chart's endless links. A `robots.txt` in
   `web_root` is not served any more. Every page has a short description, which
@@ -699,9 +703,7 @@ genesis re-pin.
   rule (`docs/stratum.md`, "The coinbase tag").
 - `/found_blocks?num=N` returns the N most recent found blocks (1 to 100),
   read newest first from the end of the store without walking the rest, from
-  upstream `64934868` and `9afcdeff`. The response stays a bare array. Without
-  `num` it lists the newest 100: `/found_blocks/summary` counts them all and
-  pages through the older ones.
+  upstream `64934868` and `9afcdeff`. The response stays a bare array.
 - Orphaned pool blocks are tracked. A block BCHN accepted is checked again
   each time BCHN's best block changes, until BCHN finalizes its height
   (6,000 ticks); a block a Bitcoin Cash reorganisation takes out of BCHN's
@@ -921,6 +923,9 @@ genesis re-pin.
 
 ### Changed
 
+- `/found_blocks` without `num` lists the newest 100 found blocks. It listed
+  every one. `/found_blocks/summary` counts them all and pages through the
+  older ones.
 - The overview reloads every 10 seconds, about once per share, where it took
   30. A reload leaves you where you have scrolled to, and the search box leads
   to a page of its own that does not reload while you type. The node's status
@@ -2179,7 +2184,14 @@ genesis re-pin.
   shows the host name its visitor asked by. It repeats no name with characters
   that a host name cannot have.
 - When the node cannot answer, the reason goes to its log, and the visitor gets
-  a plain sentence.
+  a plain sentence. An error or a warning of the Bitcoin Cash node stands in its
+  own words for the operator alone.
+- The dashboard's error pages no longer repeat the words of the address that was
+  asked for. Anybody can make a link, and the page showed its words as the
+  node's own.
+- A byte of a coinbase tag that is no printable ASCII reads as `?` in the log,
+  the API and both dashboards. Another program can write any bytes there, among
+  them some that turn the direction of a text or steer a terminal.
 - A peer's version is shown up to its first space and with at most 64
   characters.
 - Reading the API can no longer hold up share processing. The REST API and

@@ -995,7 +995,8 @@ fn build_response(
 /// The payments a month of a payee at `level` with `drawn_fraction` of the
 /// window, on the pool's `pool_blocks`: one a block when its slice reaches the
 /// level, and otherwise the part of the blocks whose draw it wins, its slice
-/// over [`drawn_payment`].
+/// over [`drawn_payment`]. None without a slice, as that of a miner who gives
+/// everything away.
 fn expected_payments_a_month(
     window_credits: &WindowCredits,
     drawn_fraction: f64,
@@ -1005,7 +1006,9 @@ fn expected_payments_a_month(
     let slice = pool_blocks.amount_per_block(drawn_fraction);
     let payment = drawn_payment(window_credits, level, pool_blocks);
     let blocks_a_month = pool_blocks.blocks_per_second * MONTH_SECONDS;
-    if slice >= level_amount(level) as f64 || slice >= payment {
+    if slice <= 0.0 {
+        0.0
+    } else if slice >= level_amount(level) as f64 || slice >= payment {
         blocks_a_month
     } else {
         blocks_a_month * slice / payment
@@ -2327,6 +2330,41 @@ mod tests {
         let payments = expected_payments_a_month(&window_credits, 0.01, 5, pool_blocks);
 
         assert!((payments - 30.0).abs() < 1e-9, "{payments}");
+    }
+
+    /// Its shares give it a payout level and everything they earn to somebody
+    /// else, and no other payee is drawn at that level: the pot is empty.
+    #[test]
+    fn a_miner_who_gives_everything_away_expects_no_payment() {
+        let window_credits = WindowCredits {
+            anchor_height: 200,
+            newest_height: Some(100),
+            oldest_height: Some(0),
+            window_share_count: 101,
+            window_weight: 100,
+            weight_scale: 1,
+            by_payout_address: HashMap::from([(
+                PayoutAddress::from(Address::p2pkh(
+                    PubkeyHash::from_byte_array([0x55; 20]),
+                    Network::Regtest,
+                )),
+                MinerCredits {
+                    weight: 0,
+                    payout_level: Some(5),
+                    ..MinerCredits::default()
+                },
+            )]),
+            by_share_owner: HashMap::new(),
+        };
+        let pool_blocks = PoolBlocks {
+            coinbase_value: 1_000_000,
+            blocks_per_second: ONE_BLOCK_A_DAY,
+            slice_growth: 1.0,
+        };
+
+        let payments = expected_payments_a_month(&window_credits, 0.0, 5, pool_blocks);
+
+        assert_eq!(payments, 0.0);
     }
 
     /// Slices of 30,000 and 24,000 satoshis at level 6, 34,944, and one of

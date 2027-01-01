@@ -755,7 +755,8 @@ through the older ones.
 
 `coinbase_tag` is the coinbase tag of the share that carried the block,
 read from the share body in the node's store; it is `null` when that
-body has been pruned. The WASM dashboard reads it from
+body has been pruned. Another program can put any bytes into a tag: each one
+that is no printable ASCII reads as `?`. The WASM dashboard reads it from
 `/found_blocks/summary` and `/found_block`, so opening a block page or
 the Blocks chart's donut never fires a `/share?hash=` lookup per block.
 
@@ -778,7 +779,9 @@ Invalid values answer `400`. `total` is the number of accepted found blocks
 in all, not just the page. `effort_averages` holds `newest_10`,
 `newest_50`, `newest_100` and `all`: the mean of each find's work over its
 network difficulty, skipping finds without a positive difficulty, or `null`
-when no find in that slice qualifies.
+when no find in that slice qualifies. The node works them out again when the
+finds change. While one request does that, the others get the averages from
+before, or `null` when there are none yet.
 
 `window` is present only when the request named one. Its `seconds` echoes
 the query, `chart_blocks` lists `{bitcoin_height, bitcoin_time}` for accepted

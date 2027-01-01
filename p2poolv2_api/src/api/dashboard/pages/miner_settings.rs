@@ -217,7 +217,7 @@ fn settings_to_copy(settings: &Settings) -> Html {
     html! {
         div.settings-answer #(ANSWER_ID) {
             h3 { "Your settings" }
-            p.changed-since role="status" { "You changed a choice: press Show the settings again." }
+            p.changed-since role="status" { "You changed the form: press Show the settings again." }
             p { strong { (settings.path.join(STEP)) } }
             @for problem in &settings.problems {
                 p.verdict.bad role="alert" id=[problem.field.map(problem_id)] { (problem.text) }

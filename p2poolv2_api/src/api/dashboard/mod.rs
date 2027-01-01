@@ -31,12 +31,13 @@ pub(crate) mod share_series_cache;
 mod style_guard;
 
 use crate::api::auth::is_operator;
-use crate::api::block_effort::{EffortAverages, EffortAveragesCache, shown_effort};
+use crate::api::block_effort::{EffortAverages, shown_effort};
 use crate::api::endpoints::MAX_NUM_SHARES_IN_RESPONSE;
 use crate::api::endpoints::found_blocks::count_tags;
 use crate::api::endpoints::miner::{miner_report, payouts_report};
 use crate::api::endpoints::share::build_share_output;
 use crate::api::error::ApiError;
+use crate::api::found_block_cache::{CoinbaseTagCache, FoundBlockCache};
 use crate::api::node_status::{ShareChainFacts, running_status};
 use crate::api::server::{AppConfig, AppState, WebOptions, hide_peer_addresses};
 use crate::api::store_read::run_store_read;
@@ -109,13 +110,13 @@ Disallow: /
 const MAX_SETTINGS_FORM_BYTES: usize = 4096;
 
 /// What the dashboard handlers share: the API's state, the history its
-/// sampler fills, the sharechain tab's cached shares and the average efforts
-/// kept between requests.
+/// sampler fills, the sharechain tab's cached shares and what is kept of the
+/// pool's blocks between requests.
 pub(crate) struct DashboardState {
     pub(crate) app: Arc<AppState>,
     pub(crate) history: Arc<HashrateHistory>,
     pub(crate) share_series: Arc<ShareSeriesCache>,
-    pub(crate) effort_averages: Arc<EffortAveragesCache>,
+    pub(crate) found_blocks: Arc<FoundBlockCache>,
 }
 
 /// The dashboard's routes, ready to merge into the API's share chain
@@ -125,7 +126,7 @@ pub(crate) fn router(
     app: Arc<AppState>,
     history: Arc<HashrateHistory>,
     share_series: Arc<ShareSeriesCache>,
-    effort_averages: Arc<EffortAveragesCache>,
+    found_blocks: Arc<FoundBlockCache>,
 ) -> Router<Arc<AppState>> {
     Router::new()
         .route("/robots.txt", get(|| async { ROBOTS }))
@@ -154,7 +155,7 @@ pub(crate) fn router(
             app,
             history,
             share_series,
-            effort_averages,
+            found_blocks,
         }))
 }
 
@@ -177,7 +178,7 @@ pub(crate) fn login_routes(
     app: Arc<AppState>,
     history: Arc<HashrateHistory>,
     share_series: Arc<ShareSeriesCache>,
-    effort_averages: Arc<EffortAveragesCache>,
+    found_blocks: Arc<FoundBlockCache>,
 ) -> Router<Arc<AppState>> {
     Router::new()
         .route("/signin", get(signin))
@@ -187,7 +188,7 @@ pub(crate) fn login_routes(
             app,
             history,
             share_series,
-            effort_averages,
+            found_blocks,
         }))
 }
 
@@ -275,12 +276,16 @@ async fn no_page(State(dashboard): State<Arc<DashboardState>>, uri: Uri) -> Resp
     }
     error_page(
         &dashboard.app,
-        ApiError::NotFound(format!("There is no page at {path}.")),
+        ApiError::NotFound("There is no page at this address.".to_string()),
     )
 }
 
 /// An error as a dashboard page with the matching status. A 503 says when
 /// to ask again, as the REST API's does.
+///
+/// The words of `error` repeat nothing that came with the request but a hash or
+/// a number: anybody can make a link, and its text would stand here as if this
+/// node said it.
 fn error_page(state: &AppState, error: ApiError) -> Response {
     reloading_error_page(state, error, &Loading::default())
 }
@@ -594,7 +599,7 @@ struct OverviewBlocks {
 /// tab `chart_key` draws. The rest of the list is counted, not read.
 fn overview_blocks(
     state: &AppState,
-    effort_averages: &EffortAveragesCache,
+    cache: &FoundBlockCache,
     chart_key: &str,
     window: ChartWindow,
     now: u64,
@@ -604,7 +609,9 @@ fn overview_blocks(
         .get_latest_found_blocks(RECENT_BLOCKS, usize::MAX)?;
     let mut blocks = OverviewBlocks {
         found: latest.counted,
-        effort_averages: effort_averages.averages(&state.chain_store_handle, &latest)?,
+        effort_averages: cache
+            .effort_averages
+            .averages(&state.chain_store_handle, &latest)?,
         newest: latest
             .found_blocks
             .iter()
@@ -614,7 +621,8 @@ fn overview_blocks(
     };
     let (found_blocks, network) = window_blocks(state, window, now)?;
     if chart_key == "blocks" {
-        blocks.finders = Some(block_finders(state, &found_blocks, network));
+        let tags = &cache.coinbase_tags;
+        blocks.finders = Some(block_finders(state, tags, &found_blocks, network));
     } else {
         blocks.chart = found_blocks
             .iter()
@@ -658,10 +666,11 @@ fn window_blocks(
 /// each coinbase tag claims, the others by the rest of the network.
 fn block_finders(
     state: &AppState,
+    coinbase_tags: &CoinbaseTagCache,
     found_blocks: &[FoundBlock],
     network: NetworkBlocks,
 ) -> Distribution {
-    let tag_counts = count_tags(found_blocks, &state.chain_store_handle);
+    let tag_counts = count_tags(found_blocks, &state.chain_store_handle, coinbase_tags);
     let tags = tag_counts
         .iter()
         .map(|counted| (counted.tag.as_deref(), counted.count));
@@ -685,7 +694,7 @@ struct FoundBlocksPage {
 
 fn found_blocks_page(
     state: &AppState,
-    effort_averages: &EffortAveragesCache,
+    cache: &FoundBlockCache,
     page: Option<usize>,
 ) -> Result<FoundBlocksPage, StoreError> {
     let chain = &state.chain_store_handle;
@@ -700,7 +709,7 @@ fn found_blocks_page(
         found: latest.counted,
         paging,
         rows,
-        effort_averages: effort_averages.averages(chain, &latest)?,
+        effort_averages: cache.effort_averages.averages(chain, &latest)?,
     })
 }
 
@@ -910,7 +919,7 @@ async fn overview(
     let workers_on = pages::series_opt_in_on(query.workers.as_deref());
     let is_operator = is_operator(state, &web, &headers);
     let extra_fees = out_of_band::extra_fees(state, is_operator).await;
-    let effort_averages = Arc::clone(&dashboard.effort_averages);
+    let found_blocks = Arc::clone(&dashboard.found_blocks);
     let chain = read_store(state, move |state| {
         let trusted = status_from_store(
             state.chain_store_handle.store_handle().store(),
@@ -925,7 +934,7 @@ async fn overview(
             // first. A block outside the sample history (a restart gap, or a page
             // opened right after one) is skipped by the chart rather than drawn
             // left of the axis.
-            overview_blocks(state, &effort_averages, chart_key, window, now)
+            overview_blocks(state, &found_blocks, chart_key, window, now)
                 .inspect_err(|error| {
                     tracing::warn!("Dashboard could not read found blocks: {error}");
                 })
@@ -1083,9 +1092,9 @@ async fn blocks(
 ) -> Response {
     let state = &dashboard.app;
     let loading = list_loading(query.page, query.auto.as_deref(), &uri, &headers);
-    let effort_averages = Arc::clone(&dashboard.effort_averages);
+    let found_blocks = Arc::clone(&dashboard.found_blocks);
     let page = read_store(state, move |state| {
-        found_blocks_page(state, &effort_averages, query.page)
+        found_blocks_page(state, &found_blocks, query.page)
     })
     .await
     .and_then(|page| page.map_err(found_blocks_error));
@@ -1163,7 +1172,7 @@ async fn block(
     let Ok(block_hash) = BlockHash::from_str(&hash) else {
         return error_page(
             state,
-            ApiError::BadRequest(format!("Not a block hash: {hash}")),
+            ApiError::BadRequest("The address of this page has no block hash.".to_string()),
         );
     };
     let view = read_store(state, move |state| {
@@ -1220,12 +1229,13 @@ struct MinerPageQuery {
     auto: Option<String>,
 }
 
-/// What the pool's newest blocks paid to `address`. Empty for a share chain
+/// What the pool's newest blocks paid to `address`, `None` where this node
+/// lacks the payout tree that may have paid it. Empty for a share chain
 /// address: its shares name the address that is paid.
 async fn received_payments(
     state: &Arc<AppState>,
     address: &str,
-) -> Result<Vec<(FoundBlock, u64)>, ApiError> {
+) -> Result<Vec<(FoundBlock, Option<u64>)>, ApiError> {
     let Ok(payee) = address.parse::<PayoutAddress>() else {
         return Ok(Vec::new());
     };
@@ -1278,8 +1288,8 @@ async fn miner(
             return error_page(
                 state,
                 ApiError::BadRequest(format!(
-                    "{typed} is neither a hash nor an address on {network}: check it for a \
-                     mistyped character."
+                    "That is neither a hash nor an address on {network}: check it for a mistyped \
+                     character."
                 )),
             );
         }

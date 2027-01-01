@@ -217,6 +217,31 @@ fn pickaxe_needs_no_network_on_mainnet() {
     );
 }
 
+/// Nobody is sent off with a command for another network without a word.
+#[test]
+fn a_network_pickaxe_does_not_know_is_pointed_out() {
+    let through_pickaxe = Choices {
+        device: Device::Sv1,
+        ..Choices::default()
+    };
+    let notes_on = |network, choices: &Choices| {
+        let instance = Instance {
+            network,
+            ..chipnet_instance()
+        };
+        settings(choices, &instance).notes.join(" ")
+    };
+
+    for network in [BitcoinCashNetwork::Regtest, BitcoinCashNetwork::Scalenet] {
+        let note = format!("instance is on {}:", network.name());
+        assert!(notes_on(network, &through_pickaxe).contains(&note));
+        assert!(!notes_on(network, &Choices::default()).contains(&note));
+    }
+    for network in [BitcoinCashNetwork::Mainnet, BitcoinCashNetwork::Chipnet] {
+        assert!(!notes_on(network, &through_pickaxe).contains("knows mainnet and chipnet only"));
+    }
+}
+
 /// Knuth declares the jobs, so its own devices name only the worker.
 #[test]
 fn an_sv2_miner_on_knuth_goes_straight_to_it() {

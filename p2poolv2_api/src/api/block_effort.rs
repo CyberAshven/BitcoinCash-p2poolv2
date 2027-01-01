@@ -9,7 +9,7 @@ use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
 use p2poolv2_lib::store::found_block::{EffortSnapshot, FoundBlock, LatestFoundBlocks};
 use p2poolv2_lib::store::writer::StoreError;
 use serde::Serialize;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 /// The effort of `block` as the API and the dashboard show it: the pool's work
 /// for it over the difficulty the chain required at its height, which
@@ -78,23 +78,34 @@ type AveragedFinds = (usize, Option<FoundBlock>);
 #[derive(Default)]
 pub(crate) struct EffortAveragesCache {
     kept: Mutex<Option<(AveragedFinds, EffortAverages)>>,
+    /// Held by the one request that works them out again. No other waits for
+    /// it: each has one of the few store reads that the API does at a time.
+    recount: Mutex<()>,
 }
 
 impl EffortAveragesCache {
     /// The averages of the finds `chain_store_handle` holds, `latest` being
-    /// the newest of them and the count of all.
+    /// the newest of them and the count of all. While another request works
+    /// them out again, those from before, if any.
     pub(crate) fn averages(
         &self,
         chain_store_handle: &ChainStoreHandle,
         latest: &LatestFoundBlocks,
     ) -> Result<EffortAverages, StoreError> {
         let finds = (latest.counted, latest.found_blocks.first().cloned());
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((averaged, averages)) = kept.as_ref()
+        let kept = self.kept().clone();
+        if let Some((averaged, averages)) = &kept
             && *averaged == finds
         {
             return Ok(*averages);
         }
+        let _recount = match self.recount.try_lock() {
+            Ok(recount) => recount,
+            Err(TryLockError::Poisoned(recount)) => recount.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                return Ok(kept.map(|(_, averages)| averages).unwrap_or_default());
+            }
+        };
         let efforts: Vec<Option<f64>> = chain_store_handle
             .get_found_blocks()?
             .iter()
@@ -105,8 +116,12 @@ impl EffortAveragesCache {
             })
             .collect();
         let averages = EffortAverages::of(&efforts);
-        *kept = Some((finds, averages));
+        *self.kept() = Some((finds, averages));
         Ok(averages)
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Option<(AveragedFinds, EffortAverages)>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -219,5 +234,46 @@ mod tests {
 
         chain.record_orphaned_found_block(newest).await.unwrap();
         assert_eq!(averages(), Some(1.0));
+    }
+
+    /// The reads of a long list take a while, and every request that waited for
+    /// them would hold one of the few that the API does at a time.
+    #[tokio::test]
+    async fn no_request_waits_for_another_that_works_the_averages_out() {
+        let (chain, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let block = FoundBlock {
+            bitcoin_height: 100,
+            bitcoin_blockhash: BlockHash::from_byte_array([1; 32]),
+            share_blockhash: BlockHash::all_zeros(),
+            bitcoin_time: 1_700_000_000,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let cache = EffortAveragesCache::default();
+        let averages = || {
+            let latest = chain.get_latest_found_blocks(1, usize::MAX).unwrap();
+            cache.averages(&chain, &latest).unwrap()
+        };
+        chain
+            .record_accepted_found_block(block.clone())
+            .await
+            .unwrap();
+        let in_work = cache.recount.lock().unwrap();
+        assert_eq!(averages(), EffortAverages::default());
+        drop(in_work);
+        let before = averages();
+
+        let snapshot = EffortSnapshot {
+            work: 30.0,
+            network_difficulty: Some(10.0),
+        };
+        chain
+            .set_accepted_found_block_effort(block.bitcoin_blockhash, snapshot)
+            .await
+            .unwrap();
+        let in_work = cache.recount.lock().unwrap();
+        assert_eq!(averages(), before);
+        drop(in_work);
+        assert_eq!(averages().all, Some(3.0));
     }
 }

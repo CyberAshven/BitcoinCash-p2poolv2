@@ -50,8 +50,8 @@ pub(crate) fn payouts(
             h2 { "Payouts " span.panel-note { "if a block were found now" } }
             @if is_old { (old_figures_note()) }
             p.panel-lead {
-                "The pool's next block pays for the work of all of these, whoever finds it. A payout below the "
-                "payee's level goes into a draw: it comes less often but is larger, and it is the same on average."
+                "The pool's next block pays all of these, whoever finds it. A payout below the payee's level goes "
+                "into a draw: it comes less often but is larger, and it is the same on average."
             }
             (payees(payouts, payouts.page_size))
             div.panel-more.payout-more { span { (totals(payouts)) } }

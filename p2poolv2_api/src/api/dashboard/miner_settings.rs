@@ -32,6 +32,17 @@ const PICKAXE_SV2_PORT: u16 = 3336;
 /// What makes Pickaxe mine on chipnet. Without it Pickaxe is on mainnet, and
 /// a chipnet node refuses the channel of Pickaxe's own donation.
 pub(super) const PICKAXE_ON_CHIPNET: &str = "--chipnet ";
+
+/// What tells Pickaxe to mine on `network`. `None` for the networks it does not
+/// know, which are there for tests.
+fn pickaxe_network(network: BitcoinCashNetwork) -> Option<&'static str> {
+    match network {
+        BitcoinCashNetwork::Mainnet => Some(""),
+        BitcoinCashNetwork::Chipnet => Some(PICKAXE_ON_CHIPNET),
+        BitcoinCashNetwork::Regtest | BitcoinCashNetwork::Scalenet => None,
+    }
+}
+
 /// Knuth's Stratum V2 port, its default.
 const KNUTH_SV2_PORT: u16 = 8442;
 
@@ -515,6 +526,13 @@ impl Parts<'_> {
         let mut notes = Vec::with_capacity(4);
         if self.route.uses_pickaxe() {
             notes.push(self.pickaxe_note());
+            if pickaxe_network(self.network).is_none() {
+                notes.push(format!(
+                    "Pickaxe knows mainnet and chipnet only, and this public P2Pool instance is \
+                     on {}: the command may not work here.",
+                    self.network.name()
+                ));
+            }
         }
         match self.route {
             Route::Direct if self.authority_key.is_some() => {
@@ -621,12 +639,7 @@ impl Parts<'_> {
             Device::Sv1 => format!("--sv1-listen {host}:{PICKAXE_SV1_PORT}"),
             Device::Sv2 => format!("--listen {host}:{PICKAXE_SV2_PORT}"),
         };
-        let network = match self.network {
-            BitcoinCashNetwork::Chipnet => PICKAXE_ON_CHIPNET,
-            BitcoinCashNetwork::Mainnet
-            | BitcoinCashNetwork::Regtest
-            | BitcoinCashNetwork::Scalenet => "",
-        };
+        let network = pickaxe_network(self.network).unwrap_or_default();
         format!(
             "pickaxe stratum-v2 serve {network}{listen} --upstream {upstream} \
              --upstream-key {key} --upstream-user {user}"

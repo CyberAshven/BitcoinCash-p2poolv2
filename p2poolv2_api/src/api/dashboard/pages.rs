@@ -710,7 +710,7 @@ pub(crate) struct MinerView {
     pub(crate) workers: Vec<WorkerRow>,
     /// The pool's newest blocks and the satoshis each paid it. Empty for a
     /// share chain address, whose shares name the address that is paid.
-    pub(crate) received: Vec<(FoundBlock, u64)>,
+    pub(crate) received: Vec<(FoundBlock, Option<u64>)>,
     pub(crate) paging: Paging,
     pub(crate) loading: Loading,
 }
@@ -2508,9 +2508,9 @@ pub(crate) fn miner(view: &MinerView) -> Html {
     let report = &view.report;
     let base = miner_href(&report.address);
     let shares = view.paging.slice(&report.shares);
-    let expected_payout = |payout_fraction: f64| {
+    let slice = |payout_fraction: f64| {
         let coinbase_value = report.coinbase_value? as f64;
-        Some(fmt_sats((payout_fraction * coinbase_value) as u64))
+        Some((payout_fraction * coinbase_value) as u64)
     };
     let body = html! {
         //* A reload would take away what one types.
@@ -2528,8 +2528,13 @@ pub(crate) fn miner(view: &MinerView) -> Html {
                 }
                 (stat("Part of the next block's payout", html! {
                     (percent(report.payout_fraction))
-                    @if let Some(payout) = expected_payout(report.payout_fraction) {
-                        br; small { (payout) " if it were found now" }
+                    @if let Some(slice) = slice(report.payout_fraction) {
+                        br; small {
+                            (fmt_sats(slice))
+                            @if report.payout_level_satoshis.is_some_and(|level| slice < level) {
+                                " on average, paid by a draw"
+                            } @else { " if it were found now" }
+                        }
                     }
                 }))
                 (stat("Shares that count", html! {
@@ -2612,7 +2617,7 @@ pub(crate) fn miner(view: &MinerView) -> Html {
                                         @if share.weak_count > 0 { " " span.badge-weak { (share.weak_count) " weak" } }
                                     }
                                     td.mono data-label="Expected payout" {
-                                        (expected_payout(share.payout_fraction).unwrap_or_else(|| "\u{2014}".to_string()))
+                                        (slice(share.payout_fraction).map_or_else(|| "\u{2014}".to_string(), fmt_sats))
                                     }
                                 }
                             }
@@ -5962,6 +5967,22 @@ mod tests {
         assert!(page.contains("20.00%<br><small>2,500 sats if it were found now</small>"));
         assert!(page.contains("<td class=\"mono\" data-label=\"Expected payout\">1,000 sats</td>"));
         assert!(!page.contains("weight"));
+    }
+
+    /// Below its level a miner gets more than its slice, or nothing.
+    #[test]
+    fn the_miner_page_says_when_a_draw_decides_about_the_payout() {
+        let mut view = weak_miner_view();
+        view.report.payout_level = Some(5);
+        let words_at = |level_satoshis, view: &mut MinerView| {
+            view.report.payout_level_satoshis = Some(level_satoshis);
+            let page = miner(view).into_string();
+            let (_, rest) = page.split_once("2,500 sats").expect("the slice is shown");
+            rest.split('<').next().unwrap().to_string()
+        };
+
+        assert_eq!(words_at(2_500, &mut view), " if it were found now");
+        assert_eq!(words_at(2_501, &mut view), " on average, paid by a draw");
     }
 
     #[test]

@@ -423,6 +423,18 @@ fn found_block() -> FoundBlockRow {
     }
 }
 
+/// A block as the page of a miner lists it, with what it paid.
+fn paying_block() -> FoundBlock {
+    FoundBlock {
+        bitcoin_height: 100,
+        bitcoin_blockhash: BlockHash::all_zeros(),
+        share_blockhash: BlockHash::all_zeros(),
+        bitcoin_time: 900,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    }
+}
+
 fn effort_averages() -> EffortAverages {
     EffortAverages {
         newest_10: Some(1.5),
@@ -857,6 +869,7 @@ fn every_page() -> String {
                 total: 312_500_000,
                 payees: 26,
                 through_tree: 1,
+                lacks_tree: true,
                 rows: vec![("bchtest:qpayout".to_string(), 312_000_000)],
                 paging: Paging { page: 1, pages: 2 },
             }),
@@ -893,17 +906,11 @@ fn every_page() -> String {
             hashrate: Some(1e9),
             recent_window: Some((500, 600)),
             workers: vec![worker(true)],
-            received: vec![(
-                FoundBlock {
-                    bitcoin_height: 100,
-                    bitcoin_blockhash: BlockHash::all_zeros(),
-                    share_blockhash: BlockHash::all_zeros(),
-                    bitcoin_time: 900,
-                    miner_bitcoin_address: "miner".to_string(),
-                    effort: None,
-                },
-                0,
-            )],
+            received: vec![
+                (paying_block(), Some(312_000_000)),
+                (paying_block(), Some(0)),
+                (paying_block(), None),
+            ],
             paging: Paging { page: 1, pages: 1 },
             loading: Loading::default(),
         })
@@ -1158,7 +1165,8 @@ fn every_list_has_a_narrow_form() {
 fn a_miner_and_a_worker_name_their_figures() {
     let html = every_page();
     assert!(html.contains(concat!(
-        "<span data-label=\"Workers\">1 / 2</span>",
+        "<span data-label=\"Workers\">1 / 2 ",
+        "<span class=\"badge-warn\">old job</span></span>",
         "<span data-label=\"Hashrate\">7.59 MH/s</span>",
         "<span data-label=\"Work\">10.0</span>",
         "<span data-label=\"Window\">20.00%</span>",

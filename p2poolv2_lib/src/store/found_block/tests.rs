@@ -1,8 +1,8 @@
 use super::*;
 use crate::config::BitcoinCashNetwork;
 use crate::test_utils::{
-    TestShareBlockBuilder, build_confirmed_test_chain, setup_test_bitcoin_cash_chain_store_handle,
-    setup_test_chain_store_handle,
+    TestShareBlockBuilder, build_confirmed_test_chain, confirm_test_block,
+    setup_test_bitcoin_cash_chain_store_handle, setup_test_chain_store_handle,
 };
 use bitcoin::Target;
 use bitcoin::blockdata::constants::genesis_block;
@@ -757,20 +757,36 @@ async fn test_effort_begins_at_the_pool_block_before_in_the_share_chain() {
     assert!((newest_work - 4.0 * share_difficulty).abs() < 1e-6);
 }
 
-/// The share chain does not say where a block without a share was found. That
-/// block and the one after it have the snapshots of their acceptance. Read
-/// from the share chain, the second would have the work for both.
+/// Without the height of its reset, nothing says where a block without a share
+/// was found. That block and the one after it have the snapshots of their
+/// acceptance. Read from the share chain, the second would have the work for
+/// both.
 #[tokio::test]
 async fn test_effort_beside_a_missing_share_is_the_snapshot() {
     let (chain_store, _temp_dir) =
         setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
-    let shares = build_confirmed_test_chain(&chain_store, 6).await;
     let store = chain_store.store_handle().store();
+    let without_share = accepted_block(101);
+    let without_share_snapshot = EffortSnapshot {
+        work: 460.5,
+        network_difficulty: Some(1.0),
+    };
+    let after_it_snapshot = EffortSnapshot {
+        work: 77.0,
+        network_difficulty: Some(447_000.0),
+    };
+    //* Before the share chain begins, no height is kept with a snapshot.
+    store
+        .set_accepted_found_block_effort(&without_share.bitcoin_blockhash, without_share_snapshot)
+        .unwrap();
+    store
+        .set_accepted_found_block_effort(&accepted_block(102).bitcoin_blockhash, after_it_snapshot)
+        .unwrap();
+    let shares = build_confirmed_test_chain(&chain_store, 6).await;
     let first = FoundBlock {
         share_blockhash: shares[1].block_hash(),
         ..accepted_block(100)
     };
-    let without_share = accepted_block(101);
     let after_it = FoundBlock {
         share_blockhash: shares[4].block_hash(),
         ..accepted_block(102)
@@ -783,20 +799,6 @@ async fn test_effort_beside_a_missing_share_is_the_snapshot() {
     assert!(store.record_accepted_found_block(&without_share).unwrap());
     assert!(store.record_accepted_found_block(&after_it).unwrap());
     assert!(store.record_accepted_found_block(&newest).unwrap());
-    let without_share_snapshot = EffortSnapshot {
-        work: 460.5,
-        network_difficulty: Some(1.0),
-    };
-    let after_it_snapshot = EffortSnapshot {
-        work: 77.0,
-        network_difficulty: Some(447_000.0),
-    };
-    store
-        .set_accepted_found_block_effort(&without_share.bitcoin_blockhash, without_share_snapshot)
-        .unwrap();
-    store
-        .set_accepted_found_block_effort(&after_it.bitcoin_blockhash, after_it_snapshot)
-        .unwrap();
 
     let found_blocks = store.get_found_blocks().unwrap();
 
@@ -805,6 +807,51 @@ async fn test_effort_beside_a_missing_share_is_the_snapshot() {
     assert_eq!(found_blocks[1].effort, Some(without_share_snapshot));
     assert_eq!(found_blocks[2].effort, Some(after_it_snapshot));
     assert!((newest_work - 2.0 * share_difficulty).abs() < 1e-6);
+}
+
+/// A block without a share ended its round at the height kept with its
+/// snapshot: the share confirmed last before the reset does not count for the
+/// next block, and the one after it does.
+#[tokio::test]
+async fn test_effort_after_a_missing_share_begins_at_the_height_of_its_reset() {
+    let (chain_store, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+    let mut shares = build_confirmed_test_chain(&chain_store, 3).await;
+    let store = chain_store.store_handle().store();
+    let first = FoundBlock {
+        share_blockhash: shares[1].block_hash(),
+        ..accepted_block(100)
+    };
+    let without_share = accepted_block(101);
+    let without_share_snapshot = EffortSnapshot {
+        work: 460.5,
+        network_difficulty: Some(1.0),
+    };
+    assert!(store.record_accepted_found_block(&first).unwrap());
+    assert!(store.record_accepted_found_block(&without_share).unwrap());
+    store
+        .set_accepted_found_block_effort(&without_share.bitcoin_blockhash, without_share_snapshot)
+        .unwrap();
+    for height in 4..=5 {
+        let share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(shares[height - 1].block_hash().to_string())
+            .time(1_700_000_000 + height as u32)
+            .build();
+        confirm_test_block(&chain_store, &share).await;
+        shares.push(share);
+    }
+    let after_it = FoundBlock {
+        share_blockhash: shares[5].block_hash(),
+        ..accepted_block(102)
+    };
+    assert!(store.record_accepted_found_block(&after_it).unwrap());
+
+    let found_blocks = store.get_found_blocks().unwrap();
+
+    let share_difficulty = Target::from_compact(shares[1].header.bits).difficulty_float();
+    let after_it_work = found_blocks[2].effort.unwrap().work;
+    assert_eq!(found_blocks[1].effort, Some(without_share_snapshot));
+    assert!((after_it_work - 2.0 * share_difficulty).abs() < 1e-6);
 }
 
 /// Another node's find has no snapshot here, so after a block without a share

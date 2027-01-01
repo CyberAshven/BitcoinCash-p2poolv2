@@ -2143,8 +2143,10 @@ tr.uncle-row {
 .settings-answer {
   scroll-margin-top: 0.8rem;
 }
-/* A choice made since the settings were drawn: they are not for it. A box the
-   page drew as ticked is :default. */
+/* A choice made or a line typed since the settings were drawn: they are not for
+   it. A box the page drew as ticked is :default, and a line is :user-valid once
+   somebody changed it and went on. That one has rules of its own: a browser that
+   does not know it leaves out the whole rule. */
 .settings-answer .changed-since {
   display: none;
   color: var(--ms-white);
@@ -2153,8 +2155,14 @@ tr.uncle-row {
 .settings-form:has(input:default:not(:checked)) + .settings-answer .changed-since {
   display: block;
 }
+.settings-form:has([type="text"]:user-valid) + .settings-answer .changed-since {
+  display: block;
+}
 .settings-form:has(input:checked:not(:default)) + .settings-answer > :not(.changed-since),
 .settings-form:has(input:default:not(:checked)) + .settings-answer > :not(.changed-since) {
+  opacity: 0.4;
+}
+.settings-form:has([type="text"]:user-valid) + .settings-answer > :not(.changed-since) {
   opacity: 0.4;
 }
 

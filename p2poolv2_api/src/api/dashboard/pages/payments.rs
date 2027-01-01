@@ -18,6 +18,9 @@ pub(crate) struct PaidView {
     pub(crate) payees: usize,
     /// How many of them it leaves to a payout tree.
     pub(crate) through_tree: usize,
+    /// Whether one of them may be a payout tree whose miners this node does not
+    /// know.
+    pub(crate) lacks_tree: bool,
     /// The addresses on this page and the satoshis each gets.
     pub(crate) rows: Vec<(String, u64)>,
     pub(crate) paging: Paging,
@@ -47,12 +50,16 @@ pub(super) fn paid_panel(paid: Option<&PaidView>, block_page: &str) -> Html {
                 }
             }
             p.panel-lead {
-                "The block's first transaction, its coinbase, pays the miners directly: nobody holds their money "
+                "The block's first transaction, its coinbase, pays these addresses directly: nobody holds the money "
                 "in between. It can be spent about 17 hours after the block."
                 @if paid.through_tree > 0 {
                     " " (fmt_count(paid.through_tree as u64)) " of the payments do not fit into it. The pool's nodes "
                     "send them on in further transactions once it can be spent, and the fees of these come off "
                     "the amounts."
+                }
+                @if paid.lacks_tree {
+                    " One of the addresses may stand for more miners, paid in further transactions once it can be "
+                    "spent. This node does not know whom these pay."
                 }
             }
             div.table-x {
@@ -74,10 +81,12 @@ pub(super) fn paid_panel(paid: Option<&PaidView>, block_page: &str) -> Html {
     }
 }
 
-/// What each of the pool's newest `blocks` paid a miner, in satoshis.
-pub(super) fn received_panel(now: u64, blocks: &[(FoundBlock, u64)]) -> Html {
-    let total = blocks.iter().map(|(_, sats)| sats).sum();
-    let unpaid = blocks.iter().any(|(_, sats)| *sats == 0);
+/// What each of the pool's newest `blocks` paid a miner, in satoshis; `None`
+/// where this node cannot tell.
+pub(super) fn received_panel(now: u64, blocks: &[(FoundBlock, Option<u64>)]) -> Html {
+    let total = blocks.iter().filter_map(|(_, sats)| *sats).sum();
+    let unpaid = blocks.iter().any(|(_, sats)| *sats == Some(0));
+    let unknown = blocks.iter().any(|(_, sats)| sats.is_none());
     html! {
         div.panel {
             h2 {
@@ -93,6 +102,10 @@ pub(super) fn received_panel(now: u64, blocks: &[(FoundBlock, u64)]) -> Html {
                     " A block pays nothing to an address that had no shares in its window, or whose slice was "
                     "below its payout level and lost the draw."
                 }
+                @if unknown {
+                    " Where it says \"not known\", the block may pay miners in further transactions, and this node "
+                    "does not know whom these pay."
+                }
             }
             div.table-x {
                 table.table.stacked {
@@ -101,7 +114,13 @@ pub(super) fn received_panel(now: u64, blocks: &[(FoundBlock, u64)]) -> Html {
                         @for (block, sats) in blocks {
                             tr {
                                 td { a href=(block_href(&block.bitcoin_blockhash.to_string())) { (block.bitcoin_height) } }
-                                td.mono data-label="Paid" { @if *sats == 0 { "nothing" } @else { (fmt_sats(*sats)) } }
+                                td.mono data-label="Paid" {
+                                    @match sats {
+                                        Some(0) => "nothing",
+                                        Some(sats) => (fmt_sats(*sats)),
+                                        None => "not known",
+                                    }
+                                }
                                 (ago_cell(now, u64::from(block.bitcoin_time)))
                             }
                         }

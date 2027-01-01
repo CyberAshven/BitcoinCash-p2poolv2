@@ -5,7 +5,6 @@
 use crate::api::auth::{
     ApiLogin, auth_middleware, is_operator, keep_from_shared_caches, operator_middleware,
 };
-use crate::api::block_effort::EffortAveragesCache;
 use crate::api::connections::{connection_limit, serve};
 use crate::api::dashboard;
 use crate::api::dashboard::share_series_cache::ShareSeriesCache;
@@ -13,6 +12,7 @@ use crate::api::endpoints;
 use crate::api::endpoints::miner::MinerWindowSource;
 use crate::api::endpoints::out_of_band::OutOfBand;
 use crate::api::error::ApiError;
+use crate::api::found_block_cache::FoundBlockCache;
 use crate::api::node_status::{NodeWatch, node_status, read_status};
 use crate::api::starting::{self, StartingNode};
 use crate::api::store_read::{
@@ -244,7 +244,7 @@ pub(crate) fn build_router_with_history(
     // Share chain data, the peer list and the pages built on them: what a
     // public node opens.
     let share_series = Arc::new(ShareSeriesCache::default());
-    let effort_averages = Arc::new(EffortAveragesCache::default());
+    let found_blocks = Arc::new(FoundBlockCache::default());
     let share_chain_routes = Router::new()
         .route("/health", get(health_check))
         .route("/node_status", get(node_status))
@@ -296,7 +296,7 @@ pub(crate) fn build_router_with_history(
         .route("/peers", get(peers))
         .merge(endpoints::found_blocks::summary_router(
             app_state.clone(),
-            effort_averages.clone(),
+            found_blocks.clone(),
         ))
         .merge(endpoints::hashrate::router(
             app_state.clone(),
@@ -312,7 +312,7 @@ pub(crate) fn build_router_with_history(
             app_state.clone(),
             history.clone(),
             share_series.clone(),
-            effort_averages.clone(),
+            found_blocks.clone(),
         ));
     let share_chain_routes = match web.web_root.clone() {
         Some(web_root) => {
@@ -355,7 +355,7 @@ pub(crate) fn build_router_with_history(
         app_state.clone(),
         history.clone(),
         share_series,
-        effort_averages,
+        found_blocks,
     ));
 
     // Routes that handle their own auth: the WebSocket takes its credentials

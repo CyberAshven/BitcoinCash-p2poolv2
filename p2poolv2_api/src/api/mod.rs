@@ -8,6 +8,7 @@ mod connections;
 pub(crate) mod dashboard;
 pub mod endpoints;
 pub mod error;
+pub(crate) mod found_block_cache;
 pub mod node_status;
 pub mod server;
 pub(crate) mod starting;

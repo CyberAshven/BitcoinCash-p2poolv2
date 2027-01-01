@@ -2,9 +2,10 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::api::block_effort::{EffortAverages, EffortAveragesCache, shown_effort};
+use crate::api::block_effort::{EffortAverages, shown_effort};
 use crate::api::dashboard::unix_now;
 use crate::api::error::ApiError;
+use crate::api::found_block_cache::{CoinbaseTagCache, FoundBlockCache};
 use crate::api::server::AppState;
 use crate::api::store_read::run_store_read_json;
 use axum::{
@@ -232,25 +233,22 @@ pub(crate) async fn found_blocks(
     .await
 }
 
-/// What `/found_blocks/summary` reads: the API's state, and the averages it
-/// shares with the dashboard.
+/// What `/found_blocks/summary` reads: the API's state, and what it shares
+/// with the dashboard.
 struct SummaryState {
     app: Arc<AppState>,
-    effort_averages: Arc<EffortAveragesCache>,
+    found_blocks: Arc<FoundBlockCache>,
 }
 
 /// The route `/found_blocks/summary`, ready to merge into the API's share
 /// chain routes.
 pub(crate) fn summary_router(
     app: Arc<AppState>,
-    effort_averages: Arc<EffortAveragesCache>,
+    found_blocks: Arc<FoundBlockCache>,
 ) -> Router<Arc<AppState>> {
     Router::new()
         .route("/found_blocks/summary", get(found_blocks_summary))
-        .with_state(Arc::new(SummaryState {
-            app,
-            effort_averages,
-        }))
+        .with_state(Arc::new(SummaryState { app, found_blocks }))
 }
 
 /// Returns one page of the currently accepted found blocks with the
@@ -303,12 +301,15 @@ fn build_found_block_summary(
     let latest = chain.get_latest_found_blocks(1, usize::MAX)?;
     let page = chain.get_found_blocks_page(offset as usize, num as usize)?;
     let window = window_seconds
-        .map(|seconds| summary_window(chain, seconds, now))
+        .map(|seconds| summary_window(chain, &state.found_blocks.coinbase_tags, seconds, now))
         .transpose()?;
     Ok(FoundBlockSummaryResponse {
         total: latest.counted,
         blocks: newest_first(&page, state.app.app_config.cash_network, chain),
-        effort_averages: state.effort_averages.averages(chain, &latest)?,
+        effort_averages: state
+            .found_blocks
+            .effort_averages
+            .averages(chain, &latest)?,
         window,
     })
 }
@@ -317,6 +318,7 @@ fn build_found_block_summary(
 /// ahead of `now` is not among them yet.
 fn summary_window(
     chain_store_handle: &ChainStoreHandle,
+    coinbase_tags: &CoinbaseTagCache,
     seconds: u64,
     now: u64,
 ) -> Result<FoundBlockSummaryWindow, StoreError> {
@@ -333,7 +335,7 @@ fn summary_window(
     Ok(FoundBlockSummaryWindow {
         seconds,
         chart_blocks,
-        tag_counts: count_tags(&blocks, chain_store_handle),
+        tag_counts: count_tags(&blocks, chain_store_handle, coinbase_tags),
     })
 }
 
@@ -343,15 +345,13 @@ fn summary_window(
 pub(crate) fn count_tags(
     blocks: &[FoundBlock],
     chain_store_handle: &ChainStoreHandle,
+    coinbase_tags: &CoinbaseTagCache,
 ) -> Vec<FoundBlockTagCount> {
     let mut tag_counts: Vec<FoundBlockTagCount> = Vec::with_capacity(blocks.len().min(64));
     let mut positions: HashMap<Option<String>, usize> =
         HashMap::with_capacity(blocks.len().min(64));
     for block in blocks {
-        let tag = chain_store_handle
-            .get_share_coinbase_tag(&block.share_blockhash)
-            .ok()
-            .flatten();
+        let tag = coinbase_tags.tag(chain_store_handle, &block.share_blockhash);
         if let Some(&position) = positions.get(&tag) {
             tag_counts[position].count += 1;
         } else {
@@ -649,7 +649,8 @@ mod tests {
         found(103, 1_700_001_000, tagged).await.unwrap();
         found(104, 1_700_001_001, tagged).await.unwrap();
 
-        let window = summary_window(&chain_store_handle, 250, now).unwrap();
+        let window =
+            summary_window(&chain_store_handle, &CoinbaseTagCache::default(), 250, now).unwrap();
 
         assert_eq!(
             window,

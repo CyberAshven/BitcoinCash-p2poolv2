@@ -1276,7 +1276,26 @@ async fn a_search_for_neither_an_address_nor_a_hash_says_so() {
     let (status, body, _) = get(&state, "/dashboard/miner?address=hello").await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.contains("hello is neither a hash nor an address on Bitcoin Cash chipnet"));
+    assert!(body.contains("That is neither a hash nor an address on Bitcoin Cash chipnet"));
+}
+
+/// Anybody can make a link to this node, so its error pages never say the words
+/// that are in one.
+#[tokio::test]
+async fn an_error_page_repeats_no_words_of_the_link() {
+    let (state, _store, _metrics) = build_state(None, Some(BchShareNetwork::Chipnet)).await;
+
+    for link in [
+        "/dashboard/miner?address=send+coins+to+example.org",
+        "/dashboard/search?q=send+coins+to+example.org",
+        "/dashboard/block/send%20coins%20to%20example.org",
+        "/dashboard/share/send%20coins%20to%20example.org",
+        "/dashboard/send%20coins%20to%20example.org",
+    ] {
+        let (status, body, _) = get(&state, link).await;
+        assert!(status.is_client_error(), "{link}: {status}");
+        assert!(!body.contains("example.org"), "{link}: {body}");
+    }
 }
 
 #[tokio::test]
@@ -1286,7 +1305,7 @@ async fn an_address_without_a_page_gets_a_page_that_says_so() {
     let (status, body, _) = get(&state, "/dashboard/nope/1").await;
 
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(body.contains("There is no page at /dashboard/nope/1."));
+    assert!(body.contains("There is no page at this address."));
     assert!(body.contains("site-header"));
 }
 
@@ -1313,7 +1332,7 @@ async fn a_slash_after_letters_no_header_can_hold_is_an_address_without_a_page()
     let (status, body, _) = get(&state, "/dashboard/\u{e9}/").await;
 
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(body.contains("There is no page at /dashboard/\u{e9}/."));
+    assert!(body.contains("There is no page at this address."));
 }
 
 #[tokio::test]
@@ -2847,10 +2866,21 @@ async fn the_settings_builder_refuses_a_form_from_another_site() {
     let (state, _store, _metrics) = build_state(None, Some(BchShareNetwork::Chipnet)).await;
     let form = "payout=bchtest%3Aqr7fzmep8g7h7ymfxy74lgc0v950j3r295pdnvy3hr";
 
-    let (status, answer) = post_settings(&state, form, &[("sec-fetch-site", "cross-site")]).await;
-
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(!answer.contains("qr7fzmep8g7h7ymfxy74lgc0v950j3r295pdnvy3hr"));
+    //* A browser from before Sec-Fetch-Site names only where the form is from,
+    //* and none sends that header to an address without HTTPS.
+    for headers in [
+        &[("sec-fetch-site", "cross-site")][..],
+        &[("origin", "https://elsewhere.example")],
+        &[("origin", "http://pool.example.org:80")],
+        &[("origin", "null")],
+    ] {
+        let (status, answer) = post_settings(&state, form, headers).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{headers:?}");
+        assert!(!answer.contains("qr7fzmep8g7h7ymfxy74lgc0v950j3r295pdnvy3hr"));
+    }
+    let own = [("origin", "http://pool.example.org:46884")];
+    let (status, _) = post_settings(&state, form, &own).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]

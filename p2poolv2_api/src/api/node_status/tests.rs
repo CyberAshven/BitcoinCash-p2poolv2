@@ -189,6 +189,20 @@ fn a_visitor_does_not_read_the_words_of_the_bitcoin_node() {
             .unwrap()
             .contains("Disk space")
     );
+
+    let mut facts = node_in_order();
+    facts.for_operator = false;
+    facts.stage.obstacle = Some("The node in [bitcoinrpc] is on chain \"main\".".to_string());
+    let status = facts.judge();
+    assert_eq!(
+        finding(&status, "bitcoin_node").message.as_deref(),
+        Some("It is on another chain than this pool.")
+    );
+    assert!(
+        !serde_json::to_string(&status)
+            .unwrap()
+            .contains("bitcoinrpc")
+    );
 }
 
 /// BCHN counts its progress in transactions, which says more about the time

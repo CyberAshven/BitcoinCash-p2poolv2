@@ -10,7 +10,9 @@ use super::pages::payments::PaidView;
 use crate::api::endpoints::payout_trees::payee_address;
 use crate::api::server::AppConfig;
 use bitcoin::{Amount, BlockHash, Script, TxOut, Txid};
+use p2poolv2_lib::shares::bch_htlc::p2sh32_hash;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
+use p2poolv2_lib::shares::share_block::{ShareHeader, share_has_token_commitment};
 use p2poolv2_lib::store::found_block::FoundBlock;
 use p2poolv2_lib::store::writer::StoreError;
 use std::cmp::Reverse;
@@ -25,6 +27,15 @@ pub(crate) struct BlockPayments {
     payments: Vec<TxOut>,
     /// How many of them the coinbase leaves to a payout tree.
     through_tree: usize,
+    /// Whether one of them may be a payout tree whose miners this node does not
+    /// know.
+    lacks_tree: bool,
+}
+
+/// Whether a share with `header` may pay miners through a payout tree: one whose
+/// coinbase has to stay short.
+fn may_use_a_tree(header: &ShareHeader) -> bool {
+    share_has_token_commitment(header) || !header.coinbase_limit.is_none()
 }
 
 impl BlockPayments {
@@ -41,8 +52,18 @@ impl BlockPayments {
         let coinbase_txid = coinbase.compute_txid();
         let mut payments = coinbase.output;
         let mut through_tree = 0;
+        let tree = chain.get_payout_tree(&coinbase_txid)?;
+        //* A tree's output looks like any payment to a script, so this can only say that
+        //* there may be one.
+        let lacks_tree = tree.is_none()
+            && payments
+                .iter()
+                .any(|payment| p2sh32_hash(payment.script_pubkey.as_bytes()).is_some())
+            && store
+                .get_share_header(share_hash)?
+                .is_some_and(|header| may_use_a_tree(&header));
         //* The miners a payout tree pays stand in place of its output.
-        if let Some(tree) = chain.get_payout_tree(&coinbase_txid)? {
+        if let Some(tree) = tree {
             if let Some(root) = payments.get_mut(tree.root_vout as usize) {
                 root.value = Amount::ZERO;
             }
@@ -58,16 +79,20 @@ impl BlockPayments {
             coinbase_txid,
             payments,
             through_tree,
+            lacks_tree,
         }))
     }
 
-    /// What the block paid to `script`.
-    fn to(&self, script: &Script) -> Amount {
-        self.payments
+    /// The satoshis the block paid to `script`. `None` when this node sees none
+    /// but does not know all of the block's payments.
+    fn to(&self, script: &Script) -> Option<u64> {
+        let paid: Amount = self
+            .payments
             .iter()
             .filter(|payment| payment.script_pubkey.as_script() == script)
             .map(|payment| payment.value)
-            .sum()
+            .sum();
+        (paid > Amount::ZERO || !self.lacks_tree).then(|| paid.to_sat())
     }
 
     /// One page of them for the block's page.
@@ -87,6 +112,7 @@ impl BlockPayments {
             total: total.to_sat(),
             payees: self.payments.len(),
             through_tree: self.through_tree,
+            lacks_tree: self.lacks_tree,
             rows: rows.collect(),
             paging,
         }
@@ -94,16 +120,17 @@ impl BlockPayments {
 }
 
 /// The pool's newest blocks, the newest first, each with the satoshis it paid to
-/// `script`. A block is left out once the body of its share is pruned.
+/// `script`, `None` where this node cannot tell. A block is left out once the
+/// body of its share is pruned.
 pub(crate) fn newest_payments(
     chain: &ChainStoreHandle,
     script: &Script,
-) -> Result<Vec<(FoundBlock, u64)>, StoreError> {
+) -> Result<Vec<(FoundBlock, Option<u64>)>, StoreError> {
     let blocks = chain.get_found_blocks_page(0, NEWEST_BLOCKS)?;
     let mut payments = Vec::with_capacity(blocks.len());
     for block in blocks {
         if let Some(paid) = BlockPayments::read(chain, &block.share_blockhash)? {
-            payments.push((block, paid.to(script).to_sat()));
+            payments.push((block, paid.to(script)));
         }
     }
     Ok(payments)
@@ -117,6 +144,9 @@ mod tests {
     use p2poolv2_lib::accounting::payout::payout_tree::{PayoutTree, TreePayee};
     use p2poolv2_lib::address::bch_share::BchShareNetwork;
     use p2poolv2_lib::config::BitcoinCashNetwork;
+    use p2poolv2_lib::shares::coinbase_limit::CoinbaseLimit;
+    use p2poolv2_lib::shares::share_block::ShareBlock;
+    use p2poolv2_lib::shares::share_version::{BCH_SHARE_VERSION_3, ShareVersion};
     use p2poolv2_lib::store::payout_tree::StoredPayoutTree;
     use p2poolv2_lib::test_utils::{
         TestShareBlockBuilder, setup_test_bitcoin_cash_chain_store_handle, store_test_header_chain,
@@ -192,6 +222,55 @@ mod tests {
             .collect();
         assert_eq!(amounts, [500_000, 30_000, 20_000]);
         assert_eq!(paid.through_tree, 2);
+        assert!(!paid.lacks_tree);
+    }
+
+    /// Only a share whose coinbase has to stay short pays through a tree, so a
+    /// miner's own script hash in any other share is a payment like the rest.
+    #[tokio::test]
+    async fn a_miner_that_an_unknown_tree_may_pay_is_not_told_that_it_got_nothing() {
+        let (chain, _store) =
+            setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+        let paid_directly = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([7; 20]));
+        let missing = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([1; 20]));
+        let tree = PayoutTree::build(vec![TreePayee {
+            script_pubkey: missing.clone(),
+            amount: 20_000,
+        }])
+        .unwrap();
+        let outputs = vec![
+            TxOut {
+                value: Amount::from_sat(500_000),
+                script_pubkey: paid_directly.clone(),
+            },
+            tree.root_output(),
+        ];
+        let names_a_limit = ShareVersion {
+            version: BCH_SHARE_VERSION_3,
+            desired_version: BCH_SHARE_VERSION_3,
+        };
+        let mut with_a_limit = TestShareBlockBuilder::new()
+            .share_version(names_a_limit)
+            .nonce(1)
+            .build();
+        with_a_limit.header.coinbase_limit = CoinbaseLimit::at_most(6_144).unwrap();
+        with_a_limit.bitcoin_coinbase.output = outputs.clone();
+        let mut without = TestShareBlockBuilder::new().nonce(2).build();
+        without.bitcoin_coinbase.output = outputs;
+        for share in [&with_a_limit, &without] {
+            chain.add_share_block(share.clone()).await.unwrap();
+        }
+        let read = |share: &ShareBlock| {
+            BlockPayments::read(&chain, &share.block_hash())
+                .unwrap()
+                .unwrap()
+        };
+
+        let (may_lack_one, has_none) = (read(&with_a_limit), read(&without));
+
+        assert_eq!(may_lack_one.to(&missing), None);
+        assert_eq!(may_lack_one.to(&paid_directly), Some(500_000));
+        assert_eq!(has_none.to(&missing), Some(0));
     }
 
     #[tokio::test]
@@ -246,11 +325,11 @@ mod tests {
 
         let payments = newest_payments(&chain, &miner).unwrap();
 
-        let paid: Vec<(u64, u64)> = payments
+        let paid: Vec<(u64, Option<u64>)> = payments
             .iter()
             .map(|(block, satoshis)| (block.bitcoin_height, *satoshis))
             .collect();
-        assert_eq!(paid, [(7, 2_000), (6, 0), (5, 1_000)]);
+        assert_eq!(paid, [(7, Some(2_000)), (6, Some(0)), (5, Some(1_000))]);
     }
 
     /// The coinbase pays 3,000 miners 1,001 to 4,000 satoshis: the page shows 25
@@ -266,6 +345,7 @@ mod tests {
                 })
                 .collect(),
             through_tree: 0,
+            lacks_tree: false,
         };
         let app_config = AppConfig {
             network: Network::Testnet4,
