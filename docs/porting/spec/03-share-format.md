@@ -149,8 +149,8 @@ is above 7 (`checked_payout_level`,
 | 25 to 28 | 32,000, 40,000, 48,000, 56,000 |
 | 29 to 31 | 64,000, 80,000, 96,000 |
 
-Every code is valid in any share of version 3. What it does to the coinbase is
-in [06](06-coinbase-and-commitments.md) sections 4.2 and 11.
+Every code is valid in any share of version 3 or newer. What it does to the
+coinbase is in [06](06-coinbase-and-commitments.md) sections 4.2 and 11.
 
 ### 2.4 Payout cuts
 
@@ -180,25 +180,25 @@ How the cuts are applied to a coinbase is in [07](07-pplns-accounting.md).
 
 The canonical header encoding, in serialization order
 (`ShareHeader::consensus_encode_with` with the merkle root included,
-`lib/shares/share_block/mod.rs:418`; decoder at line 460; struct at
-line 83).
+`lib/shares/share_block/mod.rs:418`; decoder at line 470; struct at
+line 84).
 
 | # | Size | Type | Field | Notes |
 |---|---|---|---|---|
-| 1 | 32 | `hash32` | `prev_share_blockhash` | Parent share hash. All zeros only in the genesis share (`is_terminal_blockhash`, line 65) |
-| 2 | var | `CompactSize` + `hash32` each | `uncles` | Count at most 3 (`MAX_UNCLES`); a larger count is a decode error before any hash is read (line 467) |
+| 1 | 32 | `hash32` | `prev_share_blockhash` | Parent share hash. All zeros only in the genesis share (`is_terminal_blockhash`, line 66) |
+| 2 | var | `CompactSize` + `hash32` each | `uncles` | Count at most 3 (`MAX_UNCLES`); a larger count is a decode error before any hash is read (line 477) |
 | 3 | var | payout address | `miner_bitcoin_address` | Section 2.1. Where the miner's coinbase share is paid |
-| 4 | 0 or 1 | `u8` | header form tag | Absent on a plain header. `0x21` (`DECLARED_BCH_HEADER_TAG`, line 54): a declared coinbase follows field 31. `0x23` (`POOL_TOKEN_ROOT_BCH_HEADER_TAG`, line 60): a token root follows field 31. A writer emits `0x21` when it has a declared coinbase, else `0x23` when it has a token root (line 417) |
-| 5 | 22 | share owner | `miner_address` | Section 2.2, starting with `0x20`. After a `0x21` or `0x23` tag the owner MUST be a cash owner (line 482) |
-| 6 | 4 | `u32` | `share_version.version` | Rule version the share follows. A chain starts at 1 (`BCH_SHARE_VERSION`, `lib/shares/share_version.rs:48`); a vote can move it to 2 (`BCH_SHARE_VERSION_2`) from there to 3 (`BCH_SHARE_VERSION_3`) and then to 4 (`BCH_SHARE_VERSION_4`; [05](05-validation.md) section 7.2, V7) |
+| 4 | 0 or 1 | `u8` | header form tag | Absent on a plain header. `0x21` (`DECLARED_BCH_HEADER_TAG`, line 55): a declared coinbase follows field 31. `0x23` (`POOL_TOKEN_ROOT_BCH_HEADER_TAG`, line 61): a token root follows field 31. A writer emits `0x21` when it has a declared coinbase, else `0x23` when it has a token root (line 427) |
+| 5 | 22 | share owner | `miner_address` | Section 2.2, starting with `0x20`. After a `0x21` or `0x23` tag the owner MUST be a cash owner (line 492) |
+| 6 | 4 | `u32` | `share_version.version` | Rule version the share follows. A chain starts at 1 (`BCH_SHARE_VERSION`, `lib/shares/share_version.rs:48`); a vote can move it to 2 (`BCH_SHARE_VERSION_2`), from there to 3 (`BCH_SHARE_VERSION_3`) and then to 4 (`BCH_SHARE_VERSION_4`; [05](05-validation.md) section 7.2, V7) |
 | 7 | 4 | `u32` | `share_version.desired_version` | Newest version the share's node implements, its vote. 4 today (`MAX_SUPPORTED_SHARE_VERSION`) |
 | 8 | 4 | `compact` | `wanted_bits` | Target the share's node wanted; a signal only, but a canonical compact target from share version 2 on (section [04](04-difficulty.md#3-difficulty-band)) |
 | 9 | 4 | `u32` | `band_cap` | Band cap `C` in units of 1/1024 |
 | 10 | 4 | `compact` | `asert_bits` | The share's minimum target `T_asert` |
 | 11 | 1 | `u8` | `payout_level`, `coinbase_limit` | Level 1 to 7 in the low three bits; from share version 3 on the coinbase limit's code, 0 to 31, in the five above (section 2.3) |
 | 12 | 4 | `u32` | `weak_ratio` | Weak ratio `R` in units of 1/1024 |
-| 13 | 2 | `u16` | `weak_count` | Weak shares the body carries. Decode error above `WEAK_CAP = 640` or when `weak_count_allowed` fails (line 513 and 522) |
-| 14 | 2 | `u16` | `weak_asking` | Carried weak shares that ask. Decode error above `weak_count` (line 517) |
+| 13 | 2 | `u16` | `weak_count` | Weak shares the body carries. Decode error above `WEAK_CAP = 640` or when `weak_count_allowed` fails (lines 524 and 533) |
+| 14 | 2 | `u16` | `weak_asking` | Carried weak shares that ask. Decode error above `weak_count` (line 528) |
 | 15 | 32 | `hash32` | `weak_root` | Section 7.3. All zeros when `weak_count` is 0 |
 | 16 | 4 | `i32` | `bitcoin_header.version` | Fields 16 to 21 are the 80-byte Bitcoin Cash block header, in its own order (section 5) |
 | 17 | 32 | `hash32` | `bitcoin_header.prev_blockhash` | |
@@ -217,10 +217,10 @@ line 83).
 | 30 | 4 | `u32` | `coinbase_proof.prefix_length` | |
 | 31 | 32 | `hash32` | `coinbase_proof.share_witness_root` | Share transaction root |
 | 32a | var | declared coinbase | `bch_coinbase` | Only after tag `0x21`. `u8` length at most 88, that many scriptSig prefix bytes, then a 37-byte merge-mining commitment (`BchCoinbase`, `lib/shares/bch_coinbase.rs:17`; decoder line 50) |
-| 32b | 37 | merge-mining commitment | `pool_merge_mining` | Only after tag `0x23`. MUST NOT be the empty commitment (line 579) |
+| 32b | 37 | merge-mining commitment | `pool_merge_mining` | Only after tag `0x23`. MUST NOT be the empty commitment (line 590) |
 
 Fields 6 to 15 are present only when the owner is a cash owner
-(`carries_band`, line 278), which every Bitcoin Cash share is. A Bitcoin
+(`carries_band`, line 287), which every Bitcoin Cash share is. A Bitcoin
 share omits them. Unlike the share commitment
 ([06](06-coinbase-and-commitments.md)), the header has no tag bytes before
 fields 8, 11 or 12: the tags `0x24`, `0x25` and `0x26` that
@@ -361,17 +361,17 @@ In a sim build `pow_meets` always passes and `pow_misses` always passes
 
 ### 6.1 Layout
 
-(`Encodable for ShareBlock`, `lib/shares/share_block/mod.rs:908`; decoder
-line 946; struct line 671.)
+(`Encodable for ShareBlock`, `lib/shares/share_block/mod.rs:917`; decoder
+line 970; struct line 685.)
 
 | # | Size | Type | Field | Notes |
 |---|---|---|---|---|
 | 1 | var | share header | `header` | Section 3.1, merkle root included |
 | 2 | var | `CompactSize` + `tx` each | `transactions` | The share coinbase first, then share transactions |
-| 3 | var | `CompactSize` + `hash32` each | `template_merkle_branches` | Coinbase merkle branch to the Bitcoin Cash merkle root. Count at most 32 on Bitcoin Cash (`MAX_COINBASE_MERKLE_BRANCH_LENGTH`, `lib/shares/coinbase_proof.rs:46`; checked at line 961) |
+| 3 | var | `CompactSize` + `hash32` each | `template_merkle_branches` | Coinbase merkle branch to the Bitcoin Cash merkle root. Count at most 32 on Bitcoin Cash (`MAX_COINBASE_MERKLE_BRANCH_LENGTH`, `lib/shares/coinbase_proof.rs:46`; checked at line 985) |
 | 4 | var | `tx` | `bitcoin_coinbase` | The Bitcoin Cash coinbase the miner hashed |
-| 5 | var | `CompactSize` + weak share each | `weak_shares` | Present on Bitcoin Cash shares. Count at most 640 (`WEAK_CAP`, line 971) |
-| 6 | 0, 1 or more | `u8` + pruned weak shares | left-out weak shares | Present only when field 5's count is 0 and the header's `weak_count > 0`: `0x00` the body leaves them out (a share relayed with weak hashes), `0x01` followed by pruned weak shares (section 7.5). Any other byte is a decode error (`WEAK_SHARES_LEFT_OUT`, `WEAK_SHARES_PRUNED`, lines 936 and 941) |
+| 5 | var | `CompactSize` + weak share each | `weak_shares` | Present on Bitcoin Cash shares. Count at most 640 (`WEAK_CAP`, line 995) |
+| 6 | 0, 1 or more | `u8` + pruned weak shares | left-out weak shares | Present only when field 5's count is 0 and the header's `weak_count > 0`: `0x00` the body leaves them out (a share relayed with weak hashes), `0x01` followed by pruned weak shares (section 7.5). Any other byte is a decode error (`WEAK_SHARES_LEFT_OUT`, `WEAK_SHARES_PRUNED`, lines 960 and 965) |
 
 A Bitcoin Cash share whose header commits no weak shares (`weak_count` 0)
 ends with field 5, which is then the single byte `0x00` (a CompactSize count
@@ -393,7 +393,7 @@ transaction differs from it is refused (`validate_body_matches_header`,
 | scriptSig | `bytes`: `0x21` then `0x20` and the 32-byte `pow_hash` in internal order (one 32-byte push) |
 | sequence | `0xffffffff` |
 | output count | `1` |
-| value | `100000000` (`u64`; `SHARE_VALUE`, one share unit, line 11) |
+| value | `100000000` (`u64`; `SHARE_VALUE`, one share unit, line 13) |
 | script | `bytes`: the owner's P2PKH, `76a914 <owner hash> 88ac` |
 | locktime | `0` |
 
@@ -407,10 +407,10 @@ they are listed here because they bound the layout:
 | Limit | Value | Source |
 |---|---|---|
 | Transactions, coinbase included | at most 100 | `TXS_COUNT_LIMIT`, `lib/shares/validation/mod.rs:273` |
-| A coinbase-shaped transaction | only at index 0 | `validate_coinbase_only_at_index_zero`, line 544 |
-| Share transactions' total size | at most 204,800 bytes | `BLOCK_TXS_SIZE_LIMIT`, line 215; `validate_block_size`, line 2055 |
+| A coinbase-shaped transaction | only at index 0 | `validate_coinbase_only_at_index_zero`, line 602 |
+| Share transactions' total size | at most 204,800 bytes | `BLOCK_TXS_SIZE_LIMIT`, line 244; `validate_block_size`, line 2259 |
 | Bitcoin Cash coinbase size | at most 1,000,000 bytes | `BCH_MAX_TX_SIZE`, `lib/accounting/payout/coinbase_budget.rs:64` |
-| Witness data | none, on any share transaction or the Bitcoin Cash coinbase | `validate_body_matches_header`, line 1932 |
+| Witness data | none, on any share transaction or the Bitcoin Cash coinbase | `validate_body_matches_header`, line 2164 |
 | Weak shares' encoded bytes | at most 983,040 (960 KiB) | `WEAK_BYTES`, `lib/shares/weak.rs:112`; `check_weak_shares_size`, `lib/shares/validation/weak_shares.rs:404` |
 
 ## 7. Weak share
@@ -515,7 +515,7 @@ entries and the group counts add up to `weak_count`
 | Repeats | none in one header | `validate_uncles`, `lib/shares/validation/mod.rs:2513` |
 | Height | below the nephew, and at most 3 below it (`nephew_height - uncle_height <= 3`, nephew height = parent height + 1) | `MAX_UNCLES_DEPTH`, `lib/store/dag_store.rs:19`; `validate_uncle_positions`, `lib/shares/validation/mod.rs:1338` |
 | Ancestry | not one of the nephew's 3 nearest ancestors | same |
-| One nephew (`uncle-once`) | not already named by one of those 3 ancestors | same; `BCH_UNCLE_ONCE_RULE_TAG`, line 202 |
+| One nephew (`uncle-once`) | not already named by one of those 3 ancestors | same; `BCH_UNCLE_ONCE_RULE_TAG`, line 226 |
 
 The list is encoded in header order (section 3.1, field 2); nothing in the
 format sorts it. How uncles are credited is in [07](07-pplns-accounting.md);
@@ -531,14 +531,14 @@ fields on Bitcoin Cash:
 
 | Field | Value | Source |
 |---|---|---|
-| `prev_share_blockhash` | 32 zero bytes | line 79 |
+| `prev_share_blockhash` | 32 zero bytes | line 80 |
 | `uncles` | none | |
 | NUMS key | `02ac493f2130ca56cb5c3a559860cef9a84f90b5a85dfe4ec6e6067eeee17f4d2d` (the regtest genesis entry's key, used on every Bitcoin Cash network) | `REGTEST_GENESIS_DATA`, `lib/shares/genesis/mod.rs:60` |
 | owner hash and payout key hash | HASH160 of the key: `36b2f44bc0f1b83fbcf874c3bcb33a76849aadda` | `nums_pubkey_hash`, `lib/shares/bch_genesis.rs:179` |
-| `miner_bitcoin_address` | P2PKH of that hash; class `0` on mainnet, `1` on chipnet, regtest and scalenet | `payout_network`, line 168; section 2.1 |
-| `miner_address` | cash owner, same hash | line 73 |
-| Bitcoin Cash header | the network's BCHN genesis block header (`anchor_block`) | line 125 |
-| `bitcoin_height` | 0 | line 90 |
+| `miner_bitcoin_address` | P2PKH of that hash; class `0` on mainnet, `1` on chipnet, regtest and scalenet | `payout_network`, line 170; section 2.1 |
+| `miner_address` | cash owner, same hash | line 74 |
+| Bitcoin Cash header | the network's BCHN genesis block header (`anchor_block`) | line 127 |
+| `bitcoin_height` | 0 | line 91 |
 | `time` | `1776855600` (2026-04-22 11:00 UTC) on every network | `genesis_timestamp`, `lib/sim_overrides.rs:129` |
 | `bits`, `asert_bits`, `wanted_bits` | `0x1c384bd7` (`MINI_ANCHOR_TARGET`) | `lib/shares/bch_genesis.rs:36`; `bch_anchor_target`, `lib/sim_overrides.rs:181` |
 | `share_version` | version 1, desired 1, whatever a build implements | `ShareVersion::GENESIS`, `lib/shares/share_version.rs:123` |
@@ -547,10 +547,10 @@ fields on Bitcoin Cash:
 | `weak_ratio` | 32768 (`GENESIS_WEAK_RATIO`, 32 x 1024) | `lib/shares/weak.rs:83` |
 | `weak_count`, `weak_asking`, `weak_root` | 0, 0, zeros | |
 | donation, fee | none | |
-| `coinbase_proof` | all zeros, prefix length 0; it never verifies and is never checked | line 92 |
-| `transactions` | one share coinbase (section 6.2) whose scriptSig pushes the anchor block's hash | line 73 |
+| `coinbase_proof` | all zeros, prefix length 0; it never verifies and is never checked | line 94 |
+| `transactions` | one share coinbase (section 6.2) whose scriptSig pushes the anchor block's hash | line 75 |
 | `template_merkle_branches` | none | |
-| `bitcoin_coinbase` | the anchor block's coinbase | line 105 |
+| `bitcoin_coinbase` | the anchor block's coinbase | line 108 |
 | `weak_shares` | none | |
 
 The anchor blocks (`anchor_block`, `lib/shares/bch_genesis.rs:127`):
@@ -572,9 +572,9 @@ pinned by the tests at `lib/shares/bch_genesis.rs:201` to `:225`.
 | Network | Genesis share hash (display order) | Genesis tag | Pinned by |
 |---|---|---|---|
 | Mainnet | `e51d6c0a6a7a83abcfcdbf08617c2f5c395fafde2e0fa24dd4a87accf72bd093` | `e51d6c0a` | `mainnet_mini_genesis_hash_is_pinned`, `lib/shares/bch_genesis.rs:273` |
-| Chipnet | `ebfe6801d28d5b0222d99a38f1c133bbcc3019318ee02f60c289d05f8877f26e` | `ebfe6801` | `chipnet_mini_genesis_hash_is_pinned`, line 280 |
-| Regtest | `08a272275a0de2efd36299bcd94cfe60c7f0c34777483624cdfbdac575024c02` | `08a27227` | `regtest_mini_genesis_hash_is_pinned`, line 289 |
-| Scalenet | `a957263308346e9e0bba8ed01eda37f2efa1f1c8aab1be8a4e856dcce5ac94a4` | `a9572633` | `scalenet_mini_genesis_hash_is_pinned`, line 308 |
+| Chipnet | `ebfe6801d28d5b0222d99a38f1c133bbcc3019318ee02f60c289d05f8877f26e` | `ebfe6801` | `chipnet_mini_genesis_hash_is_pinned`, line 282 |
+| Regtest | `08a272275a0de2efd36299bcd94cfe60c7f0c34777483624cdfbdac575024c02` | `08a27227` | `regtest_mini_genesis_hash_is_pinned`, line 291 |
+| Scalenet | `a957263308346e9e0bba8ed01eda37f2efa1f1c8aab1be8a4e856dcce5ac94a4` | `a9572633` | `scalenet_mini_genesis_hash_is_pinned`, line 310 |
 
 The same four hashes and tags, and the chipnet header bytes below, are
 published for porters in `docs/porting/vectors/genesis.json`. Each hash is
@@ -587,7 +587,7 @@ to `:1537`), and the header bytes by `genesis_vector_chipnet_header_bytes`
 The genesis tag in the protocol string is the first 8 hex characters of the
 genesis share hash in display order (`genesis_tag`,
 `lib/node/behaviour/request_response.rs:48`; `GENESIS_TAG_LEN = 8`,
-line 40; [01](01-transport-and-handshake.md)). It is not the Bitcoin Cash
+line 41; [01](01-transport-and-handshake.md)). It is not the Bitcoin Cash
 genesis hash.
 
 The full chipnet genesis header, 313 bytes (section 3.3 gives the field

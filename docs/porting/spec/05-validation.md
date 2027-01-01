@@ -123,8 +123,8 @@ disconnect (section 1.1). A compatible peer MUST refuse to decode:
 | More than `MAX_UNCLES` (3) uncles in a header | `lib/shares/share_block/mod.rs:478` |
 | A payout level outside 1 to 7, or a coinbase limit in a share of version 1 or 2 | `read_payout_level_byte`, `lib/shares/coinbase_limit.rs` |
 | `weak_count > WEAK_CAP` (640), `weak_asking > weak_count`, or a count that `weak_count_allowed` refuses | `lib/shares/share_block/mod.rs:524`, `:528`, `:533` |
-| A body carrying more than 640 weak shares | `lib/shares/share_block/mod.rs:986` |
-| A coinbase merkle branch longer than its maximum | `lib/shares/share_block/mod.rs:976`, `:1089` |
+| A body carrying more than 640 weak shares | `lib/shares/share_block/mod.rs:995` |
+| A coinbase merkle branch longer than its maximum | `lib/shares/share_block/mod.rs:985`, `:1098` |
 | A declared or token-root header without a cash share owner; a pool token root written as the empty commitment | `lib/shares/share_block/mod.rs:492`, `:590` |
 
 ## 4. On arrival, before buffering
@@ -325,7 +325,7 @@ in order:
 | V9 | Token share ASERT format | As A11 for a share of any version, with the known BCH prev's ticks and interval instead of the pins. For version 2 and newer it is the only check. | `mod.rs:2484` | `Consensus` |
 | V10 | Uncles | Section 5.1. | `mod.rs:2485` | `Consensus` / `Recoverable` |
 | V11 | Uncle bodies | Every uncle's body is stored. | `mod.rs:2486`, `:1232` `validate_uncle_bodies_present` | `Recoverable` |
-| V11b | Uncle headers | Where the share or the uncle follows version 2 or newer, the uncle's own header: V7, and for a version 2 uncle V8 and V9. Between version 1 shares nothing is checked: nodes that implement version 1 alone accept a nephew whose uncle claims version 0, so refusing it would split the chain. A version 1 uncle's token header passed A11 before any node stored it and is not checked again. The uncle's stored status is not read. Uncle not stored: `Recoverable`. | `mod.rs:2487`, `:1267` `validate_uncle_headers` | the uncle's own kind |
+| V11b | Uncle headers | Where the share or the uncle follows version 2 or newer, the uncle's own header: V7, and for an uncle of version 2 or newer V8 and V9. Between version 1 shares nothing is checked: nodes that implement version 1 alone accept a nephew whose uncle claims version 0, so refusing it would split the chain. A version 1 uncle's token header passed A11 before any node stored it and is not checked again. The uncle's stored status is not read. Uncle not stored: `Recoverable`. | `mod.rs:2487`, `:1267` `validate_uncle_headers` | the uncle's own kind |
 | V12 | Size | As A13. | `mod.rs:2488` | `Consensus` |
 | V13 | Transaction count | Refused when `transactions.len() > TXS_COUNT_LIMIT` (100), share coinbase included. | `mod.rs:2489`, `:1455` | `Consensus` |
 | V14 | Carried weak shares | Section 7.2.1. | `mod.rs:2490`; `weak_shares.rs:910` `validate_carried_weak_headers` | `Consensus` / `Recoverable` |
@@ -346,8 +346,8 @@ whatever the version of the share around it.
 Below the zone (`mod.rs:2494`, `validate_below_pplns_depth`) only V0, V3,
 V4, V5, V6, V7, V10, V12 and V13 run. Bodies below the zone were accepted
 on proof of work and header rules alone; their transactions and payouts are
-never checked, nor is the ASERT format of a version 2 token share there
-(V9), which decides no payout a share near the tip can make.
+never checked, nor is the ASERT format of a token share of version 2 or
+newer there (V9), which decides no payout a share near the tip can make.
 
 Outcomes (`lib/node/validation_worker.rs:468` to `:506`): `Consensus`
 reports the share to the organise worker, which marks it Invalid (section
@@ -468,7 +468,7 @@ runs first (`:857` to `:869`). Order
 | C3 | Coinbase value | The BCH coinbase's output total does not overflow and is `<= MAX_MONEY`. | `mod.rs:1937`, `:477` | `Consensus` |
 | C4 | Expected outputs | Payouts for that value from the window, donation, fee and split (section 06, 07). An empty window is an error. | `mod.rs:1940`, `:2133` | `Consensus` |
 | C5 | Coinbase rebuild | The rebuilt coinbase (section 06) equals the carried one byte for byte. The rebuild refuses a SegWit witness commitment, a malformed coinbase, a declared coinbase shorter than its prefix, and a malformed pool merge-mining commitment. | `mod.rs:1964`, `:2046` `rebuild_bitcoin_coinbase`, `:1123` | `Consensus` |
-| C6 | Coinbase size limit | The rebuilt coinbase fits its split's limit (1,000,000 bytes, or 3,072 and a one-byte output count for a token share), and the share's own `coinbase_limit` when that is lower (share version 3). | `mod.rs:1973`, `check_bch_coinbase_limit` | `Consensus` |
+| C6 | Coinbase size limit | The rebuilt coinbase fits its split's limit (1,000,000 bytes, or 3,072 and a one-byte output count for a token share), and the share's own `coinbase_limit` when that is lower (share version 3 or newer). | `mod.rs:1973`, `check_bch_coinbase_limit` | `Consensus` |
 | C7 | Merkle root | The merkle root folded from the rebuilt coinbase's txid and the share's branch equals the BCH header's merkle root. | `mod.rs:1982` | `Consensus` |
 | C7b | Uncle coinbases | Each uncle the share names, read from the store, passes C2 to C7 as a share: its window anchored at its own `prev_share_blockhash`, sized and paid by its own BCH header (`uncle-coinbase`). No stored status is read, nor the uncle's share transactions: C5 takes their root from the uncle's coinbase proof (section 06). Uncle not in the store: `Recoverable`. | `mod.rs:2623`, `:2013` `validate_uncle_coinbases`, `:1905` `checked_bitcoin_payout` | the uncle's own kind |
 | C8 | Weak share coinbases | Each carried weak share's coinbase, rebuilt from its scriptSig, value and header on the window at its own parent, folds to its header's merkle root, within its coinbase limit. | `mod.rs:2624`; `weak_shares.rs:935`, `:664` (`:682`), `:705` | as C2 to C7 |
@@ -501,6 +501,27 @@ in order (`lib/shares/validation/mod.rs:2657`;
 
 These answers depend only on the share and its ancestry, so they hold on any
 branch.
+
+The transaction that makes an output sets its coinbase root height
+(`transaction_store.rs:693`, `add_sharechain_txs`; `:752`,
+`coinbase_roots_of_outputs`):
+
+- A share coinbase: every output has the height of its share.
+- A transaction signed as a line
+  ([signed-lines.md](../../sharechain/signed-lines.md#the-rule)) with as many
+  outputs as inputs: output `i` has the root height of the output that input `i`
+  spends. The transaction alone decides this, not the version of its share.
+- Any other transaction: every output has the lowest root height of the outputs
+  its inputs spend.
+
+The root height of an output that is not stored is unknown. Spent in a signed
+line, it leaves the output of its own place unknown; spent in any other
+transaction, it leaves every output unknown, and point 4 refuses those when they
+are spent.
+
+A port MUST keep the same heights. Points 5 and 6 compare them, and from share
+version 4 on a signed line names them: with another height a port writes another
+line, and refuses a share that every other node accepts.
 
 ### 7.5 At confirmation
 
@@ -755,8 +776,8 @@ configured trusted share at its height (`lib/store/dag_store.rs:539`,
   depends on its validation progress and confirmed branch, so a status
   rule would split nodes. Before C7b, nephews of an uncle whose coinbase
   lied kept the bonus they earned for it ([#262](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/262)).
-- The mainnet one-minute switch and token shares: a version 2 token share
-  is judged by the known header of the block it builds on (V9), so no
+- The mainnet one-minute switch and token shares: a token share of version 2
+  or newer is judged by the known header of the block it builds on (V9), so no
   release has to pin the switch. A version 1 token share is also judged by
   the pins (A11). Mainnet has none, so there a version 1 token share built
   after the switch gets A11's Disconnect, and a port MUST NOT send one.

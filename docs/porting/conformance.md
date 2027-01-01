@@ -65,9 +65,10 @@ way to find an encoding or arithmetic bug.
       order, wrong commitment, oversized coinbase), rejects each one.
 - [ ] Accepts and refuses the transactions of
       [vectors/message_spends.json](vectors/message_spends.json) as the file
-      says, in a share of version 4 and not in an older one, and gets the root
-      height of every output that an accepted one makes
-      ([05](spec/05-validation.md) V16).
+      says: those signed as a line from share version 4 on and not before, the
+      `ordinary` one in a share of any version. Gets the root height of every
+      output that an accepted or ordinary one makes
+      ([05](spec/05-validation.md) V16 and section 7.4.1).
 - [ ] Chooses the same tip as the reference node, compared as above,
       through at least one share chain reorganisation.
 
