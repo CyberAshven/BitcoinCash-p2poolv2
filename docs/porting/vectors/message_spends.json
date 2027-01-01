@@ -11,7 +11,7 @@
     "accepted.<name>.action, to, redeem_script, secret, fee": "What the transaction does: give, lock, claim or take back; the key hash given to; the trade contract; its secret; the share units burned.",
     "accepted.<name>.output_heights": "The root height of each output, by which a later line names it: that of the input of its place.",
     "accepted.<name>.secret_key, key_hash": "The signing key and HASH160 of its public key in short form. A test key: anyone can spend what it holds.",
-    "ordinary.<name>": "For comparison, a transaction that the key signs itself, valid in every share version. It is no line, though its first push has 65 bytes, and each of its outputs gets the lowest root height of all its inputs.",
+    "ordinary.<name>": "For comparison, a transaction that the key signs itself. It is no line, though its first push has 65 bytes, and each of its outputs gets the lowest root height of all its inputs.",
     "refused.<name>.reason": "The rule that refuses the transaction. Its signature is right for its line, unless the signature is what is refused."
   },
   "accepted": {

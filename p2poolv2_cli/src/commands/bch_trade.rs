@@ -200,8 +200,7 @@ pub enum TradeCommand {
     ///
     /// Each command prints the line and the address to sign it with; the same
     /// command with the wallet's signature in --signature prints the
-    /// transaction. Nodes take such a transaction once the share chain is at
-    /// version 4.
+    /// transaction.
     Line {
         #[command(subcommand)]
         command: LineCommand,

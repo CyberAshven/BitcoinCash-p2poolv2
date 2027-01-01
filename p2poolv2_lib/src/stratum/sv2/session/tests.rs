@@ -3,7 +3,6 @@ use crate::accounting::payout::sharechain_pplns::PplnsWindow;
 use crate::accounting::payout::{AnchorWeights, ShareChainWeights};
 use crate::config::Chain;
 use crate::shares::chain::chain_store_handle::{ConfirmedHeaderResult, MockChainStoreHandle};
-use crate::shares::share_version::BCH_SHARE_VERSION;
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 use crate::store::writer::StoreError;
 use crate::stratum::merge_disclosure::MERGE_DISCLOSURE_EXTENSION;
@@ -729,13 +728,10 @@ fn a_token_carries_the_identifiers_donation() {
 }
 
 /// The coinbase limit in bytes that a token allocated for `user_identifier`
-/// carries on a share chain at share version 3.
+/// carries.
 fn allocated_coinbase_limit(user_identifier: &str) -> Result<Option<usize>, String> {
     let cache = PoolTransactionCache::new();
-    cache.set_prepared(crate::test_utils::test_bch_prepared_at_version(
-        2,
-        crate::shares::share_version::BCH_SHARE_VERSION_3,
-    ));
+    cache.set_prepared(crate::test_utils::test_bch_prepared_with_payee_count(2));
     let mut connection = Sv2Connection::new(Arc::new(Mutex::new(JobRegistry::new(
         cache,
         Some(MergeMiningCommitment::empty()),
@@ -1222,7 +1218,7 @@ fn issuer_and_verifier_frames() -> (Vec<u8>, Vec<u8>) {
         .to_consensus();
     let prev_hash = BlockHash::from_str(&template.previousblockhash).unwrap();
     let weights = issuer_window
-        .weights_at(anchor, nbits, prev_hash, BCH_SHARE_VERSION)
+        .weights_at(anchor, nbits, prev_hash)
         .expect("the issuer's window pays the share");
     let prepared = test_bch_prepared_anchored(anchor, weights);
     let template = &prepared.template().clone();

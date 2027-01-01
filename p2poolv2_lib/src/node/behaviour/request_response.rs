@@ -21,7 +21,10 @@ use crate::node::messages::{MAX_P2P_MESSAGE_SIZE, Message, RawMessage};
 use crate::pool_difficulty::BCH_ASERT_ANCHOR_TAG;
 use crate::shares::band::BCH_BAND_RULE_TAG;
 use crate::shares::bch_headers::BCH_CURRENT_CHAIN_RULE_TAG;
+use crate::shares::bch_message_spend::BCH_SIGNED_LINES_RULE_TAG;
 use crate::shares::bch_script::BCH_SHARE_TRADE_RULE_TAG;
+use crate::shares::canonical_compact::BCH_CANONICAL_TARGETS_RULE_TAG;
+use crate::shares::coinbase_limit::BCH_COINBASE_LIMIT_RULE_TAG;
 use crate::shares::coinbase_proof::bch_merkle_rule_tag;
 use crate::shares::merge_mining::BCH_MERGE_MINING_RULE_TAG;
 use crate::shares::share_version::BCH_SHARE_VERSION_RULE_TAG;
@@ -61,16 +64,17 @@ pub fn genesis_tag(genesis_hash: BlockHash) -> String {
 /// accepts, so the two must not peer: their protocol strings differ and the
 /// handshake fails. Each constant's own documentation says what its rule is.
 ///
-/// Rule changes after the 2026-10-24 batch were to go through the
-/// share-version vote (`shares::share_version`) and keep this tag. During
-/// the alpha each has instead shipped as a flag day, with a new segment and
-/// a fresh store. `docs/sharechain/rule-history.md` lists the segments and
-/// when each changed.
+/// Until mainnet starts, every rule change is a flag day: it changes this
+/// tag, and each share chain starts anew. From then on a new rule is the next
+/// share version (`shares::share_version`), and this tag stays, so nodes of
+/// both versions keep peering while the vote runs.
+/// `docs/sharechain/rule-history.md` lists the segments and when each
+/// changed.
 pub fn share_chain_rule_tag(chain: Chain) -> Option<String> {
     match chain {
         Chain::Bitcoin => None,
         Chain::BitcoinCash => Some(format!(
-            "pplns-k{BCH_PPLNS_WINDOW_BLOCKS}-m{BCH_COINBASE_MATURITY}/{BCH_ASERT_ANCHOR_TAG}/{BCH_SHARE_TRADE_RULE_TAG}/{BCH_PAYOUT_HOLDER_RULE_TAG}/{}/{BCH_PER_SHARE_CUTS_RULE_TAG}/{BCH_UNCLE_ONCE_RULE_TAG}/{BCH_UNCLE_COINBASE_RULE_TAG}/{BCH_SHARE_BODY_RULE_TAG}/{BCH_PAYOUT_SCRIPT_RULE_TAG}/{}/{}/{}/{BCH_NO_SEGWIT_RULE_TAG}/{BCH_WORK_WEIGHT_RULE_TAG}/{BCH_MERGE_MINING_RULE_TAG}/{BCH_SHARE_VERSION_RULE_TAG}/{BCH_CURRENT_CHAIN_RULE_TAG}/{BCH_MAIN_CHAIN_RULE_TAG}/{BCH_GENESIS_UNPAID_RULE_TAG}/{BCH_BAND_RULE_TAG}/{BCH_PAYOUT_LEVELS_RULE_TAG}/{BCH_WEAK_SHARE_RULE_TAG}/{BCH_OWN_WORK_RULE_TAG}/{BCH_FOUND_BLOCK_RULE_TAG}/{BCH_DONATION_ANY_ADDRESS_RULE_TAG}",
+            "pplns-k{BCH_PPLNS_WINDOW_BLOCKS}-m{BCH_COINBASE_MATURITY}/{BCH_ASERT_ANCHOR_TAG}/{BCH_SHARE_TRADE_RULE_TAG}/{BCH_PAYOUT_HOLDER_RULE_TAG}/{}/{BCH_PER_SHARE_CUTS_RULE_TAG}/{BCH_UNCLE_ONCE_RULE_TAG}/{BCH_UNCLE_COINBASE_RULE_TAG}/{BCH_SHARE_BODY_RULE_TAG}/{BCH_PAYOUT_SCRIPT_RULE_TAG}/{}/{}/{}/{BCH_NO_SEGWIT_RULE_TAG}/{BCH_WORK_WEIGHT_RULE_TAG}/{BCH_MERGE_MINING_RULE_TAG}/{BCH_SHARE_VERSION_RULE_TAG}/{BCH_CURRENT_CHAIN_RULE_TAG}/{BCH_MAIN_CHAIN_RULE_TAG}/{BCH_GENESIS_UNPAID_RULE_TAG}/{BCH_BAND_RULE_TAG}/{BCH_PAYOUT_LEVELS_RULE_TAG}/{BCH_WEAK_SHARE_RULE_TAG}/{BCH_OWN_WORK_RULE_TAG}/{BCH_FOUND_BLOCK_RULE_TAG}/{BCH_DONATION_ANY_ADDRESS_RULE_TAG}/{BCH_CANONICAL_TARGETS_RULE_TAG}/{BCH_COINBASE_LIMIT_RULE_TAG}/{BCH_SIGNED_LINES_RULE_TAG}",
             bch_payout_rule_tag(),
             bch_merkle_rule_tag(),
             bch_depth_rule_tag(),
@@ -537,13 +541,39 @@ mod tests {
         assert_eq!(
             network_prologue(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash),
             format!(
-                "/p2pool/test/{expected_tag}/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/messages-by-handshake/1.0.0"
+                "/p2pool/test/{expected_tag}/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks-prev/version-vote/bch-prev-1off-ticks/main-chain-majority/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/messages-by-handshake/1.0.0"
             )
         );
     }
 
+    /// The flag day of the one share version: what share versions 2 to 4 had
+    /// brought are rules of every share. A node from before it starts its
+    /// share chain under the older rules, so the new string differs and the
+    /// two cannot negotiate.
+    #[test]
+    fn test_bitcoin_cash_protocol_string_differs_from_the_string_before_the_one_share_version() {
+        let genesis_hash = bch_genesis::build(BchShareNetwork::Chipnet)
+            .unwrap()
+            .block_hash();
+        let expected_tag = &genesis_hash.to_string()[..GENESIS_TAG_LEN];
+        let before = format!(
+            "/p2pool/test/{expected_tag}/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/messages-by-handshake/1.0.0"
+        );
+
+        let current = network_prologue(Network::Testnet, Chain::BitcoinCash, genesis_hash);
+
+        assert_ne!(current, before);
+        assert_eq!(
+            current
+                .replace("/mm2-roots-asert8-ticks-prev/", "/mm2-roots-asert8-ticks/")
+                .replace("/main-chain-majority/", "/main-chain-half/")
+                .replace("/canonical-targets/coinbase-limit/signed-lines/", "/"),
+            before
+        );
+    }
+
     /// The reorg-safe payouts and uncle coinbase flag day adds `uncle-coinbase`
-    /// and `main-chain-half` and replaces `genesis-last-resort` with
+    /// and the main-chain rule and replaces `genesis-last-resort` with
     /// `genesis-unpaid`, so old and new nodes cannot negotiate.
     #[test]
     fn test_bitcoin_cash_protocol_string_differs_from_the_string_before_reorg_safe_rules() {
@@ -554,7 +584,7 @@ mod tests {
         let before = current
             .replace("/uncle-once/uncle-coinbase/", "/uncle-once/")
             .replace(
-                "/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/",
+                "/bch-prev-1off-ticks/main-chain-majority/genesis-unpaid/",
                 "/bch-prev-1off-ticks/genesis-last-resort/",
             );
         assert_ne!(current, before);
@@ -575,7 +605,7 @@ mod tests {
         let current = network_prologue(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash);
         assert!(
             current.ends_with(
-                "/own-work/found-block-on-chain/donation-any-address/messages-by-handshake/1.0.0"
+                "/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/messages-by-handshake/1.0.0"
             ),
             "{current}"
         );
@@ -596,24 +626,10 @@ mod tests {
     /// with the same tag. The array's length follows
     /// `MAX_SUPPORTED_SHARE_VERSION`, so raising it without a row does not
     /// compile. A flag day changes every row's tag at once, on purpose.
-    const RULE_TAG_BY_SHARE_VERSION: [(u32, &str); MAX_SUPPORTED_SHARE_VERSION as usize] = [
-        (
-            1,
-            "pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address",
-        ),
-        (
-            2,
-            "pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address",
-        ),
-        (
-            3,
-            "pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address",
-        ),
-        (
-            4,
-            "pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address",
-        ),
-    ];
+    const RULE_TAG_BY_SHARE_VERSION: [(u32, &str); MAX_SUPPORTED_SHARE_VERSION as usize] = [(
+        1,
+        "pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks-prev/version-vote/bch-prev-1off-ticks/main-chain-majority/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines",
+    )];
 
     #[test]
     fn a_share_version_from_the_vote_keeps_the_rule_tag() {
@@ -777,13 +793,13 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/own-work/found-block-on-chain/donation-any-address/",
+            "/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/",
             "/own-work/",
         );
 
         assert_ne!(current, before, "found block flag day");
         assert!(
-            current.ends_with("/own-work/found-block-on-chain/donation-any-address/1.0.0"),
+            current.ends_with("/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/1.0.0"),
             "{current}"
         );
         assert!(before.ends_with("/own-work/1.0.0"), "{before}");
@@ -804,13 +820,13 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/found-block-on-chain/donation-any-address/",
+            "/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/",
             "/found-block-on-chain/",
         );
 
         assert_ne!(current, before, "donation any address flag day");
         assert!(
-            current.ends_with("/own-work/found-block-on-chain/donation-any-address/1.0.0"),
+            current.ends_with("/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/1.0.0"),
             "{current}"
         );
         assert!(
@@ -834,7 +850,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/",
+            "/bch-prev-1off-ticks/main-chain-majority/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/",
             "/",
         );
 
@@ -857,7 +873,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/",
+            "/main-chain-majority/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/",
             "/",
         );
 
@@ -880,7 +896,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/",
+            "/main-chain-majority/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/",
             "/genesis-last-resort/",
         );
 
@@ -903,7 +919,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/",
+            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/",
             "/",
         );
 
@@ -926,7 +942,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/",
+            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/",
             "/levels-546x2/",
         );
 
@@ -951,7 +967,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/",
+            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/",
             "/levels-546x2/weak-64-500-6/",
         );
 
@@ -978,7 +994,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/",
+            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/",
             "/levels-546x2/weak2-64-500-6/",
         );
 
@@ -1001,11 +1017,11 @@ mod tests {
         let current = network_prologue(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash);
         let before = current
             .replace("/bch-prev-1off-ticks/", "/bch-prev-1off/")
-            .replace("/mm2-roots-asert8-ticks/", "/mm2-roots-asert8/");
+            .replace("/mm2-roots-asert8-ticks-prev/", "/mm2-roots-asert8/");
 
         assert_ne!(current, before, "tick rules flag day");
         assert!(
-            current.contains("/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/"),
+            current.contains("/mm2-roots-asert8-ticks-prev/version-vote/bch-prev-1off-ticks/"),
             "{current}"
         );
     }
@@ -1024,14 +1040,14 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/",
+            "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/",
             "/weak2-64-100-48-256/",
         );
 
         assert_ne!(current, before, "carried weak time flag day");
         assert!(
             current.ends_with(
-                "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/1.0.0"
+                "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/1.0.0"
             ),
             "{current}"
         );
@@ -1054,7 +1070,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/",
+            "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/",
             "/weak3-64-100-48-256/",
         );
 
@@ -1081,7 +1097,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/",
+            "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/",
             "/weak4-640-100-48-256-320-64-4096-64-32/",
         );
 
@@ -1107,7 +1123,7 @@ mod tests {
             Chain::BitcoinCash,
             genesis_hash,
         ));
-        let before = current.replace("/own-work/found-block-on-chain/donation-any-address/", "/");
+        let before = current.replace("/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/", "/");
 
         assert_ne!(current, before, "own work flag day");
         assert!(
@@ -1138,7 +1154,7 @@ mod tests {
         );
         assert!(
             before.ends_with(
-                "/levels-546x2/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/1.0.0"
+                "/levels-546x2/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/1.0.0"
             ),
             "{before}"
         );
@@ -1199,7 +1215,7 @@ mod tests {
         let string = network_prologue(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash);
         assert_ne!(string, before_fixes_string);
         assert!(string.contains("/cuts-per-share/"));
-        assert!(string.contains("/mm2-roots-asert8-ticks/"));
+        assert!(string.contains("/mm2-roots-asert8-ticks-prev/"));
     }
 
     /// The isolation the window rule relies on: a chipnet node from before
@@ -1232,7 +1248,7 @@ mod tests {
         assert_eq!(
             kad_protocol_string(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash),
             format!(
-                "/p2pool/test/{expected_tag}/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/messages-by-handshake/kad/1.0.0"
+                "/p2pool/test/{expected_tag}/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks-prev/version-vote/bch-prev-1off-ticks/main-chain-majority/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/canonical-targets/coinbase-limit/signed-lines/messages-by-handshake/kad/1.0.0"
             )
         );
     }

@@ -12,7 +12,8 @@ from a review of the rules at `dd7fd69a`:
    coinbase is wrong ([#262](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/262)).
 
 Status: in force from the 2026-12-17 flag day (store format 15, porting
-specification `sharechain-spec-3`). The rule pages
+specification `sharechain-spec-3`). Since the flag day of 2027-01-01 the main
+chain also needs more than half of the window's work. The rule pages
 ([Mining on the current chain](current-chain.md),
 [PPLNS accounting](pplns-accounting.md), [Share validation](validation.md))
 describe the rules as they are, and [Rule history](rule-history.md) dates
@@ -65,9 +66,9 @@ A block pays the work on its own chain, the chain ending at its BCH prev, as
 today. When that is less than half of the work of the window, it also pays
 the work on the window's *main chain*: of the chains ending at the BCH prev of an
 entry, the one with the most work on it; on a tie, the one with the higher
-tip, then the one whose tip hash is smaller in internal byte order. This is
-the rule of share version 1. From share version 2 on
-([rule history](rule-history.md#share-versions)) the main chain is paid only
+tip, then the one whose tip hash is smaller in internal byte order. That was
+the rule of 2026-12-17. Since 2027-01-01
+([rule history](rule-history.md#rule-segments)) the main chain is paid only
 when it holds more than half of the window's work, which closes the case of
 three or more chains described below.
 
@@ -84,11 +85,11 @@ What it does:
   other chain. With the window's work on two chains that takes more than
   half: miners with that majority could already rewrite the share chain
   itself (fork choice is by work), so the rule asks nothing the share chain
-  does not already assume. The main chain is a plurality, not a majority:
-  with the work split over three or more chains, as when a reorg splits
-  honest work and a hostile fork sits beside it, the fork with the most work
-  is paid below half. A hostile block pays its own fork and the honest main
-  chain too, which costs honest miners nothing.
+  does not already assume. In this first form the main chain was a plurality,
+  not a majority: with the work split over three or more chains, as when a
+  reorg splits honest work and a hostile fork sits beside it, the fork with
+  the most work was paid below half. A hostile block pays its own fork and the
+  honest main chain too, which costs honest miners nothing.
 - A share mined on an old block is no longer invalid for paying no one: it
   pays the main chain. Today such a share is already valid while its window
   holds work on its block or the block after it, up to about the window's

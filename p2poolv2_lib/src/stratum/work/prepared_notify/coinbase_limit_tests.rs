@@ -7,7 +7,6 @@
 
 use super::*;
 use crate::config::{BitcoinCashNetwork, Chain, example_donation_address};
-use crate::shares::share_version::{BCH_SHARE_VERSION_2, BCH_SHARE_VERSION_3};
 use crate::stratum::work::coinbase::parse_bitcoin_coinbase_fields;
 use crate::stratum::work::difficulty::validate::build_coinbase_from_components;
 use crate::stratum::work::tracker::start_tracker_actor;
@@ -30,13 +29,8 @@ fn payout(byte: u8) -> PayoutAddress {
     Address::p2pkh(PubkeyHash::from_byte_array([byte; 20]), Network::Regtest).into()
 }
 
-/// The builder of a node's params whose window pays `payees` miners, on a
-/// share chain at `version`.
-fn node_builder(
-    payees: u32,
-    version: u32,
-    merge_tokens: Option<Arc<TokenSet>>,
-) -> PreparedNotifyParamsBuilder {
+/// The builder of a node's params whose window pays `payees` miners.
+fn node_builder(payees: u32, merge_tokens: Option<Arc<TokenSet>>) -> PreparedNotifyParamsBuilder {
     test_bch_prepared_builder(
         BlockHash::from_byte_array([0x33; 32]),
         test_bch_prepared().template().as_ref().clone(),
@@ -45,18 +39,10 @@ fn node_builder(
         (None, None),
         merge_tokens,
     )
-    .share_version(ShareVersion {
-        version,
-        desired_version: BCH_SHARE_VERSION_3,
-    })
 }
 
 fn node(payees: u32) -> Arc<PreparedNotifyParams> {
-    Arc::new(
-        node_builder(payees, BCH_SHARE_VERSION_3, None)
-            .build()
-            .unwrap(),
-    )
+    Arc::new(node_builder(payees, None).build().unwrap())
 }
 
 /// Insert one miner's job on `prepared` and return its commitment and the
@@ -203,43 +189,6 @@ fn a_miner_without_a_limit_mines_the_whole_coinbase() {
     );
 }
 
-/// Until the share-version vote has passed, no share may set a limit: the
-/// miner gets the whole coinbase, as today.
-#[test]
-fn before_share_version_three_the_coinbase_stays_whole() {
-    let prepared = node_builder(200, BCH_SHARE_VERSION_2, None)
-        .build()
-        .unwrap();
-
-    assert!(
-        prepared
-            .for_login(None, None, limit(2_000))
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        prepared
-            .for_declaration(None, None, limit(2_000))
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[test]
-fn params_with_a_limit_need_share_version_three() {
-    let error = node_builder(200, BCH_SHARE_VERSION_2, None)
-        .coinbase_limit(limit(2_000))
-        .build()
-        .err()
-        .expect("a limit before share version 3");
-
-    assert!(
-        error.message.contains("share version 3"),
-        "{}",
-        error.message
-    );
-}
-
 /// However many miners ask for one limit, a template is rebuilt once for it.
 #[test]
 fn miners_with_one_limit_share_one_rebuild() {
@@ -286,7 +235,7 @@ async fn a_limit_keeps_the_miners_own_donation() {
 /// nothing and a lower one lowers it.
 #[tokio::test]
 async fn a_token_job_follows_the_lower_of_both_limits() {
-    let prepared = node_builder(200, BCH_SHARE_VERSION_3, Some(test_merge_token_set()))
+    let prepared = node_builder(200, Some(test_merge_token_set()))
         .build()
         .unwrap();
     assert!(

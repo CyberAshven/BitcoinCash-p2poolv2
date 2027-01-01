@@ -6,9 +6,10 @@ use super::*;
 use crate::accounting::payout::coinbase_budget::{
     P2PKH_OUTPUT_BYTES, PayoutSplit, direct_payee_count,
 };
-use crate::accounting::payout::payout_levels::{MAX_PAYOUT_LEVEL, MIN_PAYOUT_LEVEL};
+use crate::accounting::payout::payout_levels::{
+    MAX_PAYOUT_LEVEL, MIN_PAYOUT_LEVEL, payout_level_too_low,
+};
 use crate::config::Chain;
-use crate::shares::share_version::{BCH_SHARE_VERSION, BCH_SHARE_VERSION_2, BCH_SHARE_VERSION_3};
 
 /// Every limit in bytes, by code from 1 to 31.
 const LIMITS: [usize; 31] = [
@@ -66,12 +67,12 @@ fn a_byte_without_a_limit_is_the_payout_level() {
 }
 
 #[test]
-fn a_version_three_byte_reads_back_as_written() {
+fn a_level_byte_reads_back_as_written() {
     for code in 0..=31 {
         for level in MIN_PAYOUT_LEVEL..=MAX_PAYOUT_LEVEL {
             let byte = payout_level_byte(level, limit(code));
             assert_eq!(
-                read_payout_level_byte(byte, BCH_SHARE_VERSION_3).unwrap(),
+                read_payout_level_byte(byte).unwrap(),
                 (level, limit(code)),
                 "byte {byte:#04x}"
             );
@@ -80,27 +81,11 @@ fn a_version_three_byte_reads_back_as_written() {
 }
 
 #[test]
-fn a_version_three_byte_needs_a_payout_level() {
+fn a_level_byte_needs_a_payout_level() {
     for code in 0..=31u8 {
         assert!(
-            read_payout_level_byte(code << 3, BCH_SHARE_VERSION_3).is_err(),
+            read_payout_level_byte(code << 3).is_err(),
             "code {code} at level 0"
-        );
-    }
-}
-
-#[test]
-fn before_version_three_a_limit_does_not_read() {
-    for version in [BCH_SHARE_VERSION, BCH_SHARE_VERSION_2] {
-        //* Level 1 under limit code 1.
-        let error = read_payout_level_byte(0b0000_1001, version).unwrap_err();
-        assert!(
-            error.to_string().contains("payout level above 7"),
-            "{error}"
-        );
-        assert_eq!(
-            read_payout_level_byte(MAX_PAYOUT_LEVEL, version).unwrap(),
-            (MAX_PAYOUT_LEVEL, CoinbaseLimit::NONE)
         );
     }
 }
@@ -114,9 +99,8 @@ fn porting_vector() -> serde_json::Value {
     vectors["bch_coinbase_limits"].clone()
 }
 
-fn vector_byte(case: &serde_json::Value) -> (u8, u32) {
-    let byte = u8::from_str_radix(case["byte_hex"].as_str().unwrap(), 16).unwrap();
-    (byte, case["share_version"].as_u64().unwrap() as u32)
+fn vector_byte(case: &serde_json::Value) -> u8 {
+    u8::from_str_radix(case["byte_hex"].as_str().unwrap(), 16).unwrap()
 }
 
 #[test]
@@ -133,13 +117,13 @@ fn coinbase_limit_vector_bytes_by_code() {
 #[test]
 fn coinbase_limit_vector_level_bytes() {
     for case in porting_vector()["level_bytes"].as_array().unwrap() {
-        let (byte, share_version) = vector_byte(case);
+        let byte = vector_byte(case);
         let level = case["payout_level"].as_u64().unwrap() as u8;
         let limit = limit(case["coinbase_limit"].as_u64().unwrap() as u8);
 
         assert_eq!(payout_level_byte(level, limit), byte, "{case}");
         assert_eq!(
-            read_payout_level_byte(byte, share_version).unwrap(),
+            read_payout_level_byte(byte).unwrap(),
             (level, limit),
             "{case}"
         );
@@ -149,11 +133,11 @@ fn coinbase_limit_vector_level_bytes() {
 #[test]
 fn coinbase_limit_vector_refused_level_bytes() {
     for case in porting_vector()["refused_level_bytes"].as_array().unwrap() {
-        let (byte, share_version) = vector_byte(case);
+        let error = read_payout_level_byte(vector_byte(case)).unwrap_err();
 
         assert!(
-            read_payout_level_byte(byte, share_version).is_err(),
-            "{case}"
+            error.to_string().contains(&payout_level_too_low(0)),
+            "{case}: {error}"
         );
     }
 }

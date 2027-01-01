@@ -386,13 +386,12 @@ struct JobTokenTerms {
 /// (`BCH_JOB_TOKEN_VERSION`), a 32-byte nonce, then the share it anchors on:
 /// previous share hash, uncle count and uncles, share bits, time, optional
 /// donation address and amount, optional fee address and amount, the share
-/// version, the band cap, the payout level's byte, which from share version 3
-/// on also holds the coinbase limit, and the weak ratio. Its share
-/// bits are the minimum, so a declared share's minimum and wanted bits are
-/// its bits, and a declared share carries no weak shares, so none ask. At
-/// most 255 bytes. More than [`MAX_UNCLES`] uncles, a payout level above 7
-/// (`MAX_PAYOUT_LEVEL`) or below the lowest (`MIN_PAYOUT_LEVEL`), or bytes
-/// left over, is not a token.
+/// version, the band cap, the payout level's byte, which also holds the
+/// coinbase limit, and the weak ratio. Its share bits are the minimum, so a
+/// declared share's minimum and wanted bits are its bits, and a declared
+/// share carries no weak shares, so none ask. At most 255 bytes. More than
+/// [`MAX_UNCLES`] uncles, a payout level below the lowest
+/// (`MIN_PAYOUT_LEVEL`), or bytes left over, is not a token.
 fn decode_job_token_terms(
     token: &[u8],
 ) -> Result<JobTokenTerms, bitcoin::consensus::encode::Error> {
@@ -417,7 +416,7 @@ fn decode_job_token_terms(
     let fee = u16::consensus_decode(&mut reader)?;
     let share_version = ShareVersion::consensus_decode(&mut reader)?;
     let band_cap = u32::consensus_decode(&mut reader)?;
-    let (payout_level, coinbase_limit) = decode_payout_level(&mut reader, share_version)?;
+    let (payout_level, coinbase_limit) = decode_payout_level(&mut reader)?;
     let weak_ratio = u32::consensus_decode(&mut reader)?;
     if !reader.is_empty() {
         return Err(invalid("trailing BCH job token data"));
@@ -641,7 +640,6 @@ mod tests {
     use super::*;
     use crate::shares::coinbase_proof::CoinbaseProof;
     use crate::shares::share_block::{ShareHeader, ShareTransaction};
-    use crate::shares::share_version::{BCH_SHARE_VERSION_2, BCH_SHARE_VERSION_3};
     use crate::shares::transactions::coinbase::build_sharechain_coinbase_transaction;
     use crate::shares::transactions::coinbase::compute_witness_root;
     use crate::stratum::work::block_template::BlockTemplate;
@@ -900,7 +898,7 @@ mod tests {
     }
 
     /// A job token's payout level reaches the commitment it decodes to. A
-    /// token claiming a level above 7, or one below the lowest, is not a token.
+    /// token claiming a level below the lowest is not a token.
     #[test]
     fn a_job_token_carries_its_payout_level() {
         let mut token = vec![BCH_JOB_TOKEN_VERSION];
@@ -917,14 +915,11 @@ mod tests {
         token.extend_from_slice(&0u16.to_le_bytes());
         token.extend_from_slice(&serialize(&ShareVersion::CURRENT));
         token.extend_from_slice(&crate::shares::band::BAND_CAP_UNIT.to_le_bytes());
-        let mut above = token.clone();
         let mut below = token.clone();
         token.push(6);
-        above.push(8);
         below.push(0);
         let weak_ratio = crate::shares::weak::GENESIS_WEAK_RATIO.to_le_bytes();
         token.extend_from_slice(&weak_ratio);
-        above.extend_from_slice(&weak_ratio);
         below.extend_from_slice(&weak_ratio);
         let payout = create_test_commitment().miner_bitcoin_address;
         let owner = p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh([0x22; 20]);
@@ -933,18 +928,17 @@ mod tests {
             ShareCommitment::from_mining_job_token(&token, payout.clone(), owner).unwrap();
 
         assert_eq!(commitment.payout_level, 6, "job token level");
-        assert!(
-            ShareCommitment::from_mining_job_token(&above, payout.clone(), owner).is_err(),
-            "job token above 7"
-        );
+        assert_eq!(commitment.coinbase_limit, CoinbaseLimit::NONE);
         assert!(
             ShareCommitment::from_mining_job_token(&below, payout, owner).is_err(),
             "job token level 0"
         );
     }
 
-    /// A job token of `version` whose payout level byte is `level_byte`.
-    fn job_token_with_level_byte(version: u32, level_byte: u8) -> Vec<u8> {
+    /// A job token carries the coinbase limit its declared share must commit
+    /// to.
+    #[test]
+    fn a_job_token_carries_its_coinbase_limit() {
         let mut token = vec![BCH_JOB_TOKEN_VERSION];
         token.extend_from_slice(&[0x11; 32]);
         token.extend_from_slice(&build_commitment_prefix(
@@ -957,22 +951,13 @@ mod tests {
         token.extend_from_slice(&0u16.to_le_bytes());
         token.push(0);
         token.extend_from_slice(&0u16.to_le_bytes());
-        token.extend_from_slice(&serialize(&ShareVersion {
-            version,
-            desired_version: BCH_SHARE_VERSION_3,
-        }));
+        token.extend_from_slice(&serialize(&ShareVersion::CURRENT));
         token.extend_from_slice(&crate::shares::band::BAND_CAP_UNIT.to_le_bytes());
-        token.push(level_byte);
+        token.push(15 << 3 | 6);
         token.extend_from_slice(&crate::shares::weak::GENESIS_WEAK_RATIO.to_le_bytes());
-        token
-    }
 
-    /// A job token of share version 3 carries the coinbase limit its declared
-    /// share must commit to.
-    #[test]
-    fn a_job_token_of_version_three_carries_its_coinbase_limit() {
         let commitment = ShareCommitment::from_mining_job_token(
-            &job_token_with_level_byte(BCH_SHARE_VERSION_3, 15 << 3 | 6),
+            &token,
             create_test_commitment().miner_bitcoin_address,
             p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh([0x22; 20]),
         )
@@ -980,18 +965,6 @@ mod tests {
 
         assert_eq!(commitment.payout_level, 6);
         assert_eq!(commitment.coinbase_limit.bytes(), Some(6_000));
-    }
-
-    #[test]
-    fn a_job_token_of_version_two_with_a_coinbase_limit_is_refused() {
-        assert!(
-            ShareCommitment::from_mining_job_token(
-                &job_token_with_level_byte(BCH_SHARE_VERSION_2, 15 << 3 | 6),
-                create_test_commitment().miner_bitcoin_address,
-                p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh([0x22; 20]),
-            )
-            .is_err()
-        );
     }
 
     /// A pool-built job's token root is digested, so one proof of work

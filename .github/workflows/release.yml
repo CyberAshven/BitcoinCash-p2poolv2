@@ -81,7 +81,8 @@ jobs:
           name: cargo-dist-cache
           path: ~/.cargo/bin/dist
       # Refuse a release whose built-in trusted share checkpoint is older than
-      # 7 days or more than 2 hours ahead of UTC.
+      # 7 days or more than 2 hours ahead of UTC. A release without one passes
+      # only in the first 7 days of a chipnet share chain.
       - name: Check built-in trusted share freshness
         if: ${{ !github.event.pull_request }}
         shell: bash
@@ -115,6 +116,12 @@ jobs:
             }
           ' p2poolv2_config/src/lib.rs)"
           if [ -z "$entries" ]; then
+            chain_started="$(sed -n 's/^pub const CHIPNET_SHARE_CHAIN_STARTED: u64 = \([0-9_]*\);$/\1/p' p2poolv2_config/src/lib.rs | tr -d _)"
+            chain_age=$((now_secs - ${chain_started:-0}))
+            if [ "$chain_age" -le "$max_age_secs" ] && [ "$chain_age" -ge "-$max_future_secs" ]; then
+              echo "::warning::No built-in trusted share is configured. The chipnet share chain started anew $chain_age seconds ago, and a release may go without one for $max_age_secs seconds (7 days)."
+              exit 0
+            fi
             echo "::error::No built-in trusted share is configured in p2poolv2_config/src/lib.rs."
             exit 1
           fi

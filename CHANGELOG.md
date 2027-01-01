@@ -23,7 +23,7 @@ genesis re-pin.
 
 ### Added
 
-- Share version 3: a share may limit the length of its own coinbase, for a
+- A share may limit the length of its own coinbase, for a
   miner whose device cannot read a longer one (#428). A Stratum V1 device
   takes the whole coinbase of a job, and an Avalon Nano 3 silently skips one
   of more than 6,144 bytes, about 165 miners; a pool of such devices stands
@@ -32,19 +32,12 @@ genesis re-pin.
   directly as far as they fit and the others through the payout tree, as a
   token share does; everybody is paid what it earned. While the coinbase is
   shorter than that, and for miners without the option, nothing changes.
-  - It is a share-chain rule that the share-version vote activates: the
-    protocol string, the store and the job token layout stay, and nodes on
-    both versions keep peering. The chain switches about three days after
-    nearly all of its work comes from upgraded nodes; one still at version 1
-    then passes through version 2. Upgrade before that: a node without
-    version 3 refuses its shares.
-  - The limit takes the five free bits of the header's payout level byte, so a
-    share without one encodes as before. `docs/porting/` has the rule and its
-    vectors as `sharechain-spec-7`.
+  - It is a share-chain rule (`coinbase-limit`, under Breaking). The limit
+    takes the five free bits of the header's payout level byte, so a share
+    without one encodes as before. `docs/porting/` has the rule and its
+    vectors.
   - A Job Declaration client sets it with the same option in its
     `AllocateMiningJobToken` identity.
-  - Until version 3 is active the option has no effect, and the node warns once
-    when a miner gets a coinbase longer than it can read.
 - The node says when a miner works on an old job (#428). A device that cannot
   read a job goes on with the last one it could, and nothing showed it: its
   work was accepted for a while, soon counted for nothing and was then
@@ -80,7 +73,7 @@ genesis re-pin.
   the update has to be signed again. `p2poolv2_cli out-of-band sign-note` takes
   `--genesis` for another share chain. No share-chain rule or store format
   change.
-- Share version 4: the owner of shares moves them by signing a line of text in
+- The owner of shares moves them by signing a line of text in
   their own wallet, stage 2 of #175. No Bitcoin Cash wallet signs a share
   transaction, so until now the key had to leave the wallet. Many wallets sign a
   message, though, and that is enough now. The line begins like this:
@@ -90,23 +83,17 @@ genesis re-pin.
   height when it moves.
   `p2poolv2_cli bch-trade line` prints the line to sign and, with the wallet's
   signature, the transaction (`docs/sharechain/signed-lines.md`).
-  - It is a share-chain rule that the share-version vote activates: the
-    protocol string, the store and the job token layout stay, and nodes on
-    both versions keep peering. The chain switches about three days after
-    nearly all of its work comes from upgraded nodes. Upgrade before that: a
-    node without version 4 refuses its shares. Before the switch such a
-    transaction stays invalid.
-  - From the switch on, a signature of a text can move shares. Read a line
-    before you sign it. The pages that show a line to sign for an out-of-band
-    transaction name the words of the lines that move shares.
-  - `docs/porting/` has the rule and its vectors as `sharechain-spec-8`.
+  - It is a share-chain rule (`signed-lines`, under Breaking).
+  - A signature of a text can move shares. Read a line before you sign it. The
+    pages that show a line to sign for an out-of-band transaction name the
+    words of the lines that move shares.
+  - `docs/porting/` has the rule and its vectors.
 - "Give shares away", a page of the dashboard (`/dashboard/give`, part of #175):
   tick shares, name who gets them, sign the line that the node writes in your own
   wallet, and paste the signature. It runs no script and never sees a key. The
   miner page and the help lead to it. On a public node it needs no login, because
   the signature is all that moves a share; visitors together may send one
-  transaction a second, 20 at once. It works from share version 4 on and only
-  lists the shares before that. A wallet cannot be connected to it yet.
+  transaction a second, 20 at once. A wallet cannot be connected to it yet.
 - The WASM dashboard polls its overview panels on the 30-second timer and
   its visible chart tab on a 60-second timer, so hidden chart resources are
   not fetched. `/sharechain` is polled only on the Sharechain tab,
@@ -165,8 +152,9 @@ genesis re-pin.
   refusal when that peer disconnects. No share-chain rule, P2P message, or
   store format change.
 - Trusted share checkpoints on Bitcoin Cash (part of #374): each release can
-  pin a recent confirmed share (`BUILTIN_TRUSTED_SHARE_CHIPNET` is set to
-  chipnet height 107,595), operators can set `[network] trusted_share =
+  pin a recent confirmed share (`BUILTIN_TRUSTED_SHARE_CHIPNET`; none now,
+  because chipnet's share chain has just started anew and no share of it is
+  old enough), operators can set `[network] trusted_share =
   "HEIGHT:HASH"`, and both apply during header organisation without skipping
   validation or marking conflicting shares invalid. Startup stops if an
   existing store disagrees with a trusted share, logs and banners warn a
@@ -193,6 +181,37 @@ genesis re-pin.
 
 ### Breaking
 
+- One share version until mainnet (flag day, store format 16, #457). Share
+  version 1 is every rule of the Bitcoin Cash share chain, on chipnet today and
+  on mainnet from its first share. The rules written as versions 2, 3 and 4 for
+  a vote are part of it, and the rules they replaced are gone from the code.
+  Until mainnet starts a new rule goes into version 1, and chipnet's share
+  chain starts anew. From then on a new rule is version 2, then 3, by the
+  share-version vote: on chipnet first, on mainnet later under the same number.
+  What now holds for every share:
+  - A block pays the window's main chain only when that chain holds more than
+    half of the window's work. With the work split over three or more chains, a
+    fork that most of the pool did not mine on is no longer paid by another
+    chain's block (`main-chain-majority` replaces `main-chain-half`, #325).
+  - Its `bits` and `wanted_bits` are canonical compact targets
+    (`canonical-targets`, #261).
+  - A token share is checked by the block it builds on instead of a switch
+    height pinned in the release. So token shares keep working on mainnet after
+    the 2027-05-15 switch to one-minute blocks without another release, and a
+    mainnet pool can hand out token jobs from its first share on
+    (`mm2-roots-asert8-ticks-prev`, #260).
+  - It may limit the length of its coinbase (`coinbase-limit`), and it may
+    carry transactions that a wallet signed as a line of text (`signed-lines`);
+    both are under Added.
+  - It is checked against the share-version vote before it is stored, relayed
+    or served, and full validation checks the version and the token header of
+    every uncle it names.
+
+  All nodes of a pool upgrade together. Stop the node, delete only the store
+  directory as above, take a `[network] trusted_share` of the old chain out of
+  the config, and start the new version. Shares of the old chain, chipnet test
+  shares, are gone with it. `docs/porting/` has the rules as
+  `sharechain-spec-9`.
 - Bitcoin Cash reorg-safe payouts and uncle coinbase verification (flag day,
   store format 15, #313):
   - When the work a block's own BCH chain pays (on that chain or one block
@@ -537,25 +556,6 @@ genesis re-pin.
   output, the miners that announce for others with their prices, and handing a
   transaction to pool nodes without a node of one's own, over a SOCKS5 proxy
   if wanted.
-- Share version 2 on Bitcoin Cash, the first share-chain rule change that
-  goes by the share-version vote instead of a flag day. Upgraded nodes vote
-  for it with every share, keep peering with nodes that have not upgraded,
-  and need no fresh store. A share may follow version 2 once 60% of the work
-  about three days back voted for it, and nodes produce it at 95%; a node
-  that has not upgraded by then falls behind, and its dashboard says so
-  beforehand. Version 2 changes three rules:
-  - a block pays the window's main chain only when that chain holds more than
-    half of the window's work, so with the work split over three or more
-    chains a fork most of the pool did not mine on is no longer paid by
-    another chain's block;
-  - a share's `bits` and `wanted_bits` must be canonical compact targets;
-  - a token share is checked by the block it builds on instead of a switch
-    height pinned in the release, so token shares keep working on mainnet
-    after the 2027-05-15 switch to one-minute blocks without another release.
-- A share of version 2 or newer is checked against the vote before it is
-  stored, relayed or served, and full validation checks the version and token
-  header of every uncle such a share names. Version 1 shares are checked as
-  before.
 - Stratum V2 follows CHIP-2026-12 for large templates and large coinbases
   (`0x4C54`). Job Declaration takes `DeclareMiningJob.CoinbaseSuffix` (`0x05`)
   and sends `AllocateMiningJobToken.CoinbaseOutputs` (`0x0A`); Mining takes
