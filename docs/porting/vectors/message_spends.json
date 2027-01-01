@@ -1,6 +1,6 @@
 {
   "description": "Bitcoin Cash share transactions that a wallet signs as a line of text (docs/sharechain/signed-lines.md). Every entry is asserted by a test of its own in p2poolv2_lib/src/shares/bch_message_spend/tests.rs, and the heights of the outputs in p2poolv2_lib/src/store/transaction_store/tests.rs. The transactions and lines were written by a program apart from the reference implementation; addresses, key hashes and signatures are made by the code of Electron Cash 4.4.5.",
-  "source_commit": "32a1a5e3220385659c96b734f5331851aa868c5a",
+  "source_commit": "2d3ce8a1a72f212eb57786683fbe71146a197692",
   "fields": {
     "<entry>.network": "The network named on the line; its genesis share hash is in genesis.json.",
     "<entry>.spent": "The outputs spent, in input order: txid in display order, position, share units, locking script and root height, the share height that the line names.",

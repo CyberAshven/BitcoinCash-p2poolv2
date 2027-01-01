@@ -150,9 +150,9 @@ have the seller lock shares in a contract whose way back goes to somebody else.
   a lock the hash, the way back and the fee follow, up to about character 300.
   Then come the heights. A wallet that does not show all of them does not show
   which shares go, and a dishonest page could put in newer ones than the owner
-  has in mind. In the window of Electron Cash 4.4.5 a gift of fourteen shares
-  fits, and of a lock of one share all but the digest. The rest comes with
-  scrolling. Other wallets were not looked at.
+  has in mind. In the window of Electron Cash 4.4.5 a gift of nine shares fits
+  even when the heights have seven digits, and of a lock of one share all but
+  the digest. The rest comes with scrolling. Other wallets were not looked at.
 - **A way back can come too late.** A share can be spent up to 121,063 shares
   after its root height ([expiry](spending-outputs.md)). When the way back opens
   after that and the buyer does not claim, nobody gets the share. The rule takes
