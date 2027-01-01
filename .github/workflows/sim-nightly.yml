@@ -84,9 +84,47 @@ jobs:
           echo "Selected scenarios: $matrix"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
+  # Build the programs the eight scenario jobs use once, so each scenario's
+  # limit covers only its scenario instead of an 18 to 20 minute build.
+  build-sim:
+    name: Build sim programs
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: 1.99.0
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: sim
+
+      - name: Build the sim programs
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p p2poolv2_tools --bin sim_harness
+          cargo build --locked --release -p p2poolv2_node \
+            --bin verify_chain --bin p2poolv2_cli --features debug-tools,sim
+          cargo build --locked --release -p p2poolv2_sim \
+            --bin p2poolv2_sim --features sim
+
+      - name: Upload the sim programs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sim-programs
+          path: |
+            target/release/sim_harness
+            target/release/verify_chain
+            target/release/p2poolv2_cli
+            target/release/p2poolv2_sim
+          retention-days: 1
+
   sim:
     name: Sim Swarm (${{ matrix.scenario }})
-    needs: select-scenarios
+    needs: [select-scenarios, build-sim]
     runs-on: ubuntu-26.04
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
@@ -96,15 +134,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - name: Download the sim programs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          toolchain: 1.99.0
+          name: sim-programs
+          path: ${{ runner.temp }}/sim-programs
 
-      # The network tests (*-e2e.yml) read this cache too.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: sim
+      - name: Make the sim programs executable
+        run: chmod +x "$RUNNER_TEMP/sim-programs/"*
 
       # BCHN, the Bitcoin Cash node the swarm mines against, from its official
       # release tarball. The version and the per-architecture SHA-256 come
@@ -140,6 +177,9 @@ jobs:
 
       - name: Run sim integration test
         env:
+          SIM_BIN: ${{ runner.temp }}/sim-programs/p2poolv2_sim
+          VERIFY_CHAIN_BIN: ${{ runner.temp }}/sim-programs/verify_chain
+          P2POOLV2_CLI_BIN: ${{ runner.temp }}/sim-programs/p2poolv2_cli
           SCENARIO: ${{ matrix.scenario }}
           NODE_COUNT: ${{ github.event.inputs.node_count || '10' }}
           CONVERGENCE_WAIT_SECONDS: ${{ github.event.inputs.duration_seconds || matrix.convergence_wait }}
@@ -156,7 +196,7 @@ jobs:
           # Keep this log OUTSIDE the run dir: launching the swarm starts by
           # removing RUN_DIR, which unlinks the file tee is still writing to,
           # so a log written there never reaches the artifact.
-          cargo run --release -p p2poolv2_tools --bin sim_harness -- nightly 2>&1 | tee /tmp/nightly-output.log
+          "$RUNNER_TEMP/sim-programs/sim_harness" nightly 2>&1 | tee /tmp/nightly-output.log
 
       - name: Upload logs on failure
         if: failure()
@@ -217,12 +257,25 @@ jobs:
       # of k-nuth/docker-images (JSON-RPC on, toolchain pinned by digest). The
       # first kth release with #1131 replaces these steps with its official
       # image, pinned by digest.
-      - name: Make room for the Knuth build
+      # Keep the built image in GitHub's cache so the job is independent of
+      # Knuth's package server once it has built once. The cache uses the
+      # automatic runtime token: no secret and no new permission. Bump the key
+      # when the kth commit, the recipe commit, the build arguments or the
+      # runtime base image changes.
+      - name: Restore the Knuth node image
+        id: kth-image
         if: matrix.node == 'knuth'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kth-regtest-node.tar.gz
+          key: kth-regtest-node-linux-amd64-e48d8496-8b8745b-v1
+
+      - name: Make room for the Knuth build
+        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit != 'true'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
 
       - name: Fetch Knuth
-        if: matrix.node == 'knuth'
+        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: k-nuth/kth
@@ -231,7 +284,7 @@ jobs:
           persist-credentials: false
 
       - name: Fetch the Knuth image recipe
-        if: matrix.node == 'knuth'
+        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: k-nuth/docker-images
@@ -240,17 +293,70 @@ jobs:
           persist-credentials: false
 
       - name: Build the Knuth node image
-        if: matrix.node == 'knuth'
+        id: kth-build
+        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          log="$RUNNER_TEMP/kth-build.log"
+          status=0
           docker build --platform linux/amd64 \
             -f kth-docker-images/kth/source.Dockerfile \
             --build-arg KNUTH_VERSION=1.9.0-commit.e48d8496 \
-            -t kth-regtest-node kth-src
+            -t kth-regtest-node kth-src 2>&1 | tee "$log" || status=$?
+          if [ "$status" -ne 0 ]; then
+            ping_url="https://packages.kth.cash/api/v1/ping"
+            answers=""
+            code="000"
+            for attempt in 1 2 3; do
+              code=$(curl -sS -m 20 -o /dev/null -w '%{http_code}' "$ping_url" 2>/dev/null || true)
+              code="${code:-000}"
+              answers="${answers:+$answers, }$code"
+              if [ "$code" = "200" ]; then
+                break
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                sleep 5
+              fi
+            done
+            if [ "$code" != "200" ]; then
+              message="Knuth's package server packages.kth.cash did not answer with 200 (ping answered ${answers}) while building the Knuth node image, and the image was not in the GitHub cache. The Knuth regtest tests are skipped in this run."
+              echo "$message"
+              {
+                echo "### Knuth node image not built"
+                echo ""
+                echo "$message"
+                echo ""
+                echo '```'
+                grep -m 3 'packages\.kth\.cash' "$log" || true
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning title=Knuth package server unavailable::$message"
+              echo "built=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Knuth's package server packages.kth.cash answered ${answers} while the Knuth node image build failed; failing with the build exit code ${status}."
+            exit "$status"
+          fi
+          docker run --rm --network none kth-regtest-node --version
+          docker save kth-regtest-node | gzip > "$RUNNER_TEMP/kth-regtest-node.tar.gz"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Load the cached Knuth node image
+        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          docker load < "$RUNNER_TEMP/kth-regtest-node.tar.gz"
           docker run --rm --network none kth-regtest-node --version
 
+      - name: Save the Knuth node image
+        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit != 'true' && steps.kth-build.outputs.built == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kth-regtest-node.tar.gz
+          key: kth-regtest-node-linux-amd64-e48d8496-8b8745b-v1
+
       - name: Start Knuth regtest
-        if: matrix.node == 'knuth'
+        if: matrix.node == 'knuth' && (steps.kth-image.outputs.cache-hit == 'true' || steps.kth-build.outputs.built == 'true')
         env:
           KTH_IMAGE: kth-regtest-node
         run: |
@@ -316,6 +422,7 @@ jobs:
       # The ignored tests all mine on the same node, so nextest must serialize them.
       # Each test reads the node's tip, so one failure does not stop the others.
       - name: Run the payout tree and per-share donation tests against ${{ matrix.label }}
+        if: matrix.node != 'knuth' || steps.kth-image.outputs.cache-hit == 'true' || steps.kth-build.outputs.built == 'true'
         env:
           P2POOL_TEST_NODE_RPC_URL: http://127.0.0.1:18443
           P2POOL_TEST_NODE_RPC_USER: p2pool
@@ -343,12 +450,26 @@ jobs:
             --run-ignored only -E 'test(dsproof_regtest)' -j 1 --no-fail-fast \
             2>&1 | tee "$RUNNER_TEMP/dsproof-${{ matrix.node }}.log"
 
+      # Its own fresh regtest chain: the tests above mine past the height
+      # where regtest halves the reward for long enough to fail 29,000 coins.
+      - name: Start BCHN regtest for the full 32 MB block test
+        if: matrix.node == 'bchn'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bchn-full-block"
+          bitcoind -regtest -daemon -server=1 -listen=0 -disablewallet=1 \
+            -datadir="$RUNNER_TEMP/bchn-full-block" -rpcport=28445 \
+            -acceptnonstdtxn=0 \
+            -rpcuser=p2pool -rpcpassword=p2pool
+          timeout 60s bitcoin-cli -regtest -datadir="$RUNNER_TEMP/bchn-full-block" -rpcport=28445 \
+            -rpcuser=p2pool -rpcpassword=p2pool -rpcwait getblockchaininfo
+
       # Optimised: a debug build is too slow for the ten seconds a check of a
       # block this large may take, so there the test is not compiled.
       - name: Run the full 32 MB block test against BCHN
         if: matrix.node == 'bchn'
         env:
-          P2POOL_TEST_NODE_RPC_URL: http://127.0.0.1:18443
+          P2POOL_TEST_NODE_RPC_URL: http://127.0.0.1:28445
           P2POOL_TEST_NODE_RPC_USER: p2pool
           P2POOL_TEST_NODE_RPC_PASSWORD: p2pool
           RUST_BACKTRACE: '1'
@@ -357,6 +478,14 @@ jobs:
           cargo nextest run --locked --release -p p2poolv2_tests --no-default-features \
             --run-ignored only -E 'test(full_32_mb_block)' -j 1 --no-fail-fast \
             2>&1 | tee "$RUNNER_TEMP/full-block-${{ matrix.node }}.log"
+
+      - name: Stop BCHN regtest for the full 32 MB block test
+        if: always() && matrix.node == 'bchn'
+        run: |
+          if [ -f "$RUNNER_TEMP/bchn-full-block/regtest/bitcoind.pid" ]; then
+            bitcoin-cli -regtest -datadir="$RUNNER_TEMP/bchn-full-block" -rpcport=28445 \
+              -rpcuser=p2pool -rpcpassword=p2pool stop
+          fi
 
       # Its own three throwaway nodes on random ports, so the node above is
       # not touched.
@@ -411,6 +540,7 @@ jobs:
           name: payout-tree-${{ matrix.node }}-logs
           path: |
             ${{ runner.temp }}/bchn-regtest/regtest/debug.log
+            ${{ runner.temp }}/bchn-full-block/regtest/debug.log
             ${{ runner.temp }}/out-of-band-lab.json
             ${{ runner.temp }}/kth-regtest.log
             ${{ runner.temp }}/kth-debug.log

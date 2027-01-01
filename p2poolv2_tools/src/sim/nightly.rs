@@ -106,17 +106,52 @@ struct AnalysisBinaries {
     cli: PathBuf,
 }
 
+/// A prebuilt binary named by `name`, holding `value` from its environment
+/// variable, or `None` when it is unset.
+fn prebuilt_binary(name: &str, value: Option<String>) -> ToolResult<Option<PathBuf>> {
+    match value {
+        Some(path) => {
+            let path = PathBuf::from(path);
+            if path.is_file() {
+                Ok(Some(path))
+            } else {
+                Err(ToolError::message(format!(
+                    "ERROR: {name} {} is not a file.",
+                    path.display()
+                )))
+            }
+        }
+        None => Ok(None),
+    }
+}
+
 /// Build `verify_chain`, for structural integrity, and `p2poolv2_cli`, for
 /// the store-based convergence check.
 ///
-/// Always built, never just checked for: both decode share headers out of
-/// the node stores, so a binary older than the last consensus change reads
-/// them with the wrong format and reports every header as corrupt, which
-/// looks like data loss. Cargo is incremental, so this is nearly free when
-/// already current. Both live in `p2poolv2_node` and are built with the
-/// `sim` feature, so `verify_chain` checks bodies against the sim build's
-/// prune depth rather than expecting every body the sim nodes pruned.
+/// `VERIFY_CHAIN_BIN` and `P2POOLV2_CLI_BIN` name prebuilt copies; when both
+/// are set, they are used instead of building. Otherwise both are built,
+/// never just checked for: both decode share headers out of the node stores,
+/// so a binary older than the last consensus change reads them with the wrong
+/// format and reports every header as corrupt, which looks like data loss.
+/// Cargo is incremental, so this is nearly free when already current. Both
+/// live in `p2poolv2_node` and are built with the `sim` feature, so
+/// `verify_chain` checks bodies against the sim build's prune depth rather
+/// than expecting every body the sim nodes pruned.
 fn build_analysis_binaries(profile: &str) -> ToolResult<AnalysisBinaries> {
+    let verify_chain = prebuilt_binary(
+        "VERIFY_CHAIN_BIN",
+        env_vars::optional_string("VERIFY_CHAIN_BIN"),
+    )?;
+    let cli = prebuilt_binary(
+        "P2POOLV2_CLI_BIN",
+        env_vars::optional_string("P2POOLV2_CLI_BIN"),
+    )?;
+    if let (Some(verify_chain), Some(cli)) = (&verify_chain, &cli) {
+        return Ok(AnalysisBinaries {
+            verify_chain: verify_chain.clone(),
+            cli: cli.clone(),
+        });
+    }
     log_message(&format!(
         "Building verify_chain and p2poolv2_cli ({profile})..."
     ));
@@ -131,8 +166,14 @@ fn build_analysis_binaries(profile: &str) -> ToolResult<AnalysisBinaries> {
         },
     )?;
     Ok(AnalysisBinaries {
-        verify_chain: executable(&built, "verify_chain")?,
-        cli: executable(&built, "p2poolv2_cli")?,
+        verify_chain: match verify_chain {
+            Some(path) => path,
+            None => executable(&built, "verify_chain")?,
+        },
+        cli: match cli {
+            Some(path) => path,
+            None => executable(&built, "p2poolv2_cli")?,
+        },
     })
 }
 
