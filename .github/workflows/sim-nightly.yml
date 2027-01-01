@@ -304,8 +304,22 @@ jobs:
             --build-arg KNUTH_VERSION=1.9.0-commit.e48d8496 \
             -t kth-regtest-node kth-src 2>&1 | tee "$log" || status=$?
           if [ "$status" -ne 0 ]; then
-            if grep -q 'packages\.kth\.cash' "$log"; then
-              message="Knuth's package server packages.kth.cash did not answer while building the Knuth node image, and the image was not in the GitHub cache. The Knuth regtest tests are skipped in this run."
+            ping_url="https://packages.kth.cash/api/v1/ping"
+            answers=""
+            code="000"
+            for attempt in 1 2 3; do
+              code=$(curl -sS -m 20 -o /dev/null -w '%{http_code}' "$ping_url" 2>/dev/null || true)
+              code="${code:-000}"
+              answers="${answers:+$answers, }$code"
+              if [ "$code" = "200" ]; then
+                break
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                sleep 5
+              fi
+            done
+            if [ "$code" != "200" ]; then
+              message="Knuth's package server packages.kth.cash did not answer with 200 (ping answered ${answers}) while building the Knuth node image, and the image was not in the GitHub cache. The Knuth regtest tests are skipped in this run."
               echo "$message"
               {
                 echo "### Knuth node image not built"
@@ -320,6 +334,7 @@ jobs:
               echo "built=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            echo "Knuth's package server packages.kth.cash answered ${answers} while the Knuth node image build failed; failing with the build exit code ${status}."
             exit "$status"
           fi
           docker run --rm --network none kth-regtest-node --version

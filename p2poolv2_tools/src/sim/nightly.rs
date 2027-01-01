@@ -106,10 +106,10 @@ struct AnalysisBinaries {
     cli: PathBuf,
 }
 
-/// A prebuilt binary named by environment variable `name`, or `None` when
-/// the variable is unset.
-fn prebuilt_binary(name: &str) -> ToolResult<Option<PathBuf>> {
-    match env_vars::optional_string(name) {
+/// A prebuilt binary named by `name`, holding `value` from its environment
+/// variable, or `None` when it is unset.
+fn prebuilt_binary(name: &str, value: Option<String>) -> ToolResult<Option<PathBuf>> {
+    match value {
         Some(path) => {
             let path = PathBuf::from(path);
             if path.is_file() {
@@ -138,8 +138,14 @@ fn prebuilt_binary(name: &str) -> ToolResult<Option<PathBuf>> {
 /// `verify_chain` checks bodies against the sim build's prune depth rather
 /// than expecting every body the sim nodes pruned.
 fn build_analysis_binaries(profile: &str) -> ToolResult<AnalysisBinaries> {
-    let verify_chain = prebuilt_binary("VERIFY_CHAIN_BIN")?;
-    let cli = prebuilt_binary("P2POOLV2_CLI_BIN")?;
+    let verify_chain = prebuilt_binary(
+        "VERIFY_CHAIN_BIN",
+        env_vars::optional_string("VERIFY_CHAIN_BIN"),
+    )?;
+    let cli = prebuilt_binary(
+        "P2POOLV2_CLI_BIN",
+        env_vars::optional_string("P2POOLV2_CLI_BIN"),
+    )?;
     if let (Some(verify_chain), Some(cli)) = (&verify_chain, &cli) {
         return Ok(AnalysisBinaries {
             verify_chain: verify_chain.clone(),
