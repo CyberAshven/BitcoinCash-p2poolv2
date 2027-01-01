@@ -718,10 +718,11 @@ mod tests {
     /// The node stops after this, and takes no more shares then.
     #[tokio::test]
     async fn the_server_ends_after_its_last_connection() {
+        let (chain_store_handle, _store_dir) = setup_test_chain_store_handle(true).await;
+        //* Right before the server takes it: another test may get a port that stays free.
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = free.local_addr().unwrap();
         drop(free);
-        let (chain_store_handle, _store_dir) = setup_test_chain_store_handle(true).await;
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let builder = StratumServerBuilder::default()
             .hostname("127.0.0.1".to_string())
@@ -771,7 +772,7 @@ mod tests {
         };
         let mut miner = tokio::select! {
             miner = connects => miner,
-            _ = &mut serving => panic!("nobody has stopped the server"),
+            ended = &mut serving => panic!("nobody has stopped the server: {ended:?}"),
         };
 
         shutdown_tx.send(()).unwrap();
