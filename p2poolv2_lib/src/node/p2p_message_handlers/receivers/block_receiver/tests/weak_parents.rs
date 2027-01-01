@@ -194,6 +194,9 @@ async fn test_a_branch_longer_than_the_buffer_is_stored_in_rounds() {
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
     mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
+    mock_validator
         .expect_validate_header_timestamp()
         .returning(|_, _| Ok(()));
     let mut pool_difficulty = PoolDifficulty::default();
