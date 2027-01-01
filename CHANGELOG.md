@@ -1293,6 +1293,34 @@ genesis re-pin.
   relay sent it. It gave the relay's number back as text.
 - A wallet whose first shares are only minutes old is told when they count:
   about 17 minutes after they were found.
+- Wallet connections that nobody finishes no longer keep others from connecting
+  a wallet. The node keeps 64 of each kind, and one that no wallet answers held
+  its place for ten minutes, so 64 presses of a button closed the way for
+  everybody, the operator too. Eight places are now for the operator alone. When
+  none is left, the connection that no wallet has answered and whose page nobody
+  has looked at for the longest time makes room, once that is ten seconds.
+  A connection that has ended keeps its place until its page has shown the
+  result, or for ten seconds.
+- WizardConnect works while one of its two relays is down. Wallets use
+  `relay.riften.net` and `relay.cauldron.quest`, and the node knew only the
+  first.
+- A CashConnect wallet hears when a connection is over. It went on showing
+  P2Poolv2 as connected.
+- Two tickets of an operator over one WizardConnect pairing no longer get in
+  each other's way. Two requests of the same second had the same number, so one
+  of them failed, and a ticket that ended later could keep a pairing that the
+  other one had just dropped.
+- A ticket that waits for an earlier one over the same WalletConnect pairing
+  shows a pairing code of its own as soon as that pairing is gone. Only the
+  first in the line did, and the others waited for its wallet too. After 25
+  minutes it gives up with the reason on its page; it could wait until the page
+  was gone, and still ask the wallet later.
+- A WalletConnect pairing is dropped when the relay refuses to hand out its
+  messages, for which every later ticket failed for up to a week. It stays when
+  the relay only has too much to do.
+- A wallet's relay that stops reading is given up after 15 seconds, and a
+  WalletConnect relay that sends without end no longer fills the node's memory.
+- WalletConnect wallets show the picture of P2Poolv2 beside its name.
 - A node that syncs no longer drops honest peers over an uncle at the height of
   a trusted share. The node refuses that uncle, and every honest peer serves it.
   When a page of headers ended with it, or held it and brought nothing new, the
