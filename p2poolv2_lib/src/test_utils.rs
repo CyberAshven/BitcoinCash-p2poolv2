@@ -2316,6 +2316,29 @@ pub fn build_test_share_paying(
     share
 }
 
+/// `share` as [`build_test_share_paying`] builds it, at the first nonce whose
+/// hash meets its own bits, so it passes the proof-of-work check too.
+#[cfg(test)]
+pub fn build_mined_test_share_paying(
+    share: ShareBlock,
+    weights: &PplnsWeights,
+    coinbase_value: u64,
+    pool_merge_mining: Option<MergeMiningCommitment>,
+) -> ShareBlock {
+    // About every other nonce meets regtest's easiest target.
+    (0u32..)
+        .map(|nonce| {
+            let mut mined = share.clone();
+            mined.header.bitcoin_header.nonce = nonce;
+            build_test_share_paying(mined, weights, coinbase_value, pool_merge_mining)
+        })
+        .find(|mined| {
+            let hash = mined.header.bitcoin_header.block_hash();
+            Target::from_compact(mined.header.bits).is_met_by(hash)
+        })
+        .expect("a nonce whose hash meets the bits")
+}
+
 /// Build a PoolDifficulty anchored on-schedule so that the target for a
 /// parent at height 1 and time TEST_TIP_TIME is the anchor target (0x1b4188f5).
 #[cfg(any(test, feature = "test-utils"))]
