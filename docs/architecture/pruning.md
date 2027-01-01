@@ -244,6 +244,10 @@ height of the oldest coinbase ancestor in the output's spending chain
 - Coinbase outputs: `Height(block_height)`
 - Spending tx outputs: the oldest root of all inputs, where `Unknown` is
   older than every height
+- On Bitcoin Cash, outputs of a transaction signed as a line of text
+  ([signed lines](../sharechain/signed-lines.md)) with as many outputs as
+  inputs: output `i` takes the root of input `i`. The transaction's bytes
+  alone decide that, not the version of the share around it
 - The coinbase is the transaction at index 0, by position. A
   coinbase-shaped transaction at a later index could copy another
   block's coinbase and overwrite the root its outputs record, so
@@ -252,7 +256,7 @@ height of the oldest coinbase ancestor in the output's spending chain
   therefore a function of its txid, and rewriting it is harmless.
 
 Computed at write time in `add_sharechain_txs`
-(`oldest_coinbase_root_for_inputs`). In-block spending chains (output
+(`coinbase_roots_of_outputs`). In-block spending chains (output
 created and spent within the same block) use a batch-local `HashMap` cache
 since uncommitted batch data is not readable from RocksDB.
 
@@ -294,7 +298,8 @@ O(inputs) at write time, bounded by block size (~5000 inputs max).
 
 Relevant code:
 - `store/transaction_store.rs` (`StoredTxOut`, `CoinbaseRoot`,
-  `oldest_coinbase_root_for_inputs`, `check_prevouts`,
+  `coinbase_roots_of_outputs`, `oldest_coinbase_root_for_inputs`,
+  `check_prevouts`,
   `recheck_block_prevouts_with_overlay`)
 - `store/share_store.rs` (`compute_block_height_from_parent`)
 - `shares/validation/mod.rs` (`validate_prevouts`)
@@ -805,8 +810,10 @@ then neither stored nor marked Invalid. Two cases hit this:
 { Height(u32), Unknown }` (`store/transaction_store.rs`).
 - **Write.** Record `Unknown` only when an input is not found. Read and
   decode errors still propagate.
-- **Propagate.** `Unknown` is the bottom value: a transaction with any
-  `Unknown` input writes `Unknown` outputs.
+- **Propagate.** `Unknown` is the bottom value: where the outputs take the
+  oldest root of all inputs, one `Unknown` input makes all of them `Unknown`. In
+  a transaction signed as a line of text, output `i` takes the root of input `i`
+  alone, so it makes only that one `Unknown`.
 - **Validate.** `check_prevouts` rejects it with
   `PrevoutRejection::UnknownCoinbaseRoot`.
 - **Confirm.** `recheck_block_prevouts_with_overlay` asks whether each

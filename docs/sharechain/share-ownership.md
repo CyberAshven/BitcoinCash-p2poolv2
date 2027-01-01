@@ -13,10 +13,10 @@ January 2027, upstream at commit `b71e2b48`.
   install and nothing to mint.
 - **Moving a share is the step that is missing.** Its key signs a share
   transaction, and no wallet does that, so today the key has to leave the
-  wallet. The proposal is that the wallet signs one line of text instead
-  ([#441](https://github.com/CyberAshven/BitcoinCash-p2poolv2/pull/441)). That
-  is a new share-chain rule. It is written, it is not in force, and it goes in
-  only when the maintainer agrees to it.
+  wallet. From share version 4 on, the wallet can sign one line of text instead
+  ([Moving shares by signing a line of text](signed-lines.md)). That is a new
+  share-chain rule. It is built and not in force: no node asks for that version
+  yet.
 - **A share is not made into a token.** Beside a share that its key still owns,
   a token can prove neither that the share is real nor that it is the only
   claim to it, and it is still there when the share has expired. It can be the
@@ -41,7 +41,7 @@ new owner was planned there and not built when the pages were ported.
 
 ## The ways compared
 
-| | Own wallet signs a line (#441) | Upstream's command-line wallet | A token beside each share |
+| | Own wallet [signs a line](signed-lines.md) | Upstream's command-line wallet | A token beside each share |
 |---|---|---|---|
 | The key | stays in the wallet when shares move. The BCH half of a sale still takes one | is given to the program for each session | stays in the wallet |
 | What it takes | a command that writes the line and sees no key, and a node with its login | the program and a node | a wallet that knows tokens |
@@ -159,9 +159,10 @@ With the signed line the key stays in the wallet when shares move, too, and a
 page cannot do anything else than what the whole line says, because every node
 writes the line itself. The price is that a signed text can move shares from
 then on. Such a signature has no end date, and a wallet that cuts a long line
-off shows less than it signs. What the words leave out is listed in #441. Two
-things stay with the miner: to read the whole line, and to ask a node they
-trust what a share is worth.
+off shows less than it signs. What the words leave out is listed
+[there](signed-lines.md#what-it-does-not-protect-from). Two things stay with the
+miner: to read the whole line, and to ask a node they trust what a share is
+worth.
 
 A sale has a second half on Bitcoin Cash. The seller claims the BCH there, and
 the buyer takes it back when the sale fails. Both still give the program a key
@@ -191,11 +192,12 @@ another chain, which nothing does today.
 
 ## Still open
 
-- The maintainer's yes or no to the rule in #441.
-- OPTN and Paytaca with a real wallet, before that rule is switched on.
+- Switching the rule for signed lines on. That is a change of its own, after
+  which the shares vote.
+- OPTN and Paytaca with a real wallet, before that.
 - A page on which the connected wallet moves shares, for the visitors of a
-  public node too. In #441 a command writes the line, and only a node's own
-  login hands in the transaction.
+  public node too. Today a command writes the line, and only a node's own login
+  hands in the transaction.
 - The BCH half of a sale out of the wallet, without a key for the program.
 - Paying a sold share to a contract.
 - A place where sellers and buyers meet. None is designed.

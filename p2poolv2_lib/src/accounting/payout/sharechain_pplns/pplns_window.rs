@@ -328,6 +328,11 @@ impl ChainDepths {
         self.payout_depth
     }
 
+    /// Height of the last share that may spend an output with this root height.
+    pub const fn last_spendable_height(self, root_height: u32) -> u32 {
+        root_height.saturating_add(self.payout_depth as u32)
+    }
+
     /// True when the share at `block_height` is within a payout depth of the
     /// tip at `tip_height`: the zone where shares are fully validated.
     pub fn is_within_payout_depth(self, block_height: u32, tip_height: u32) -> bool {

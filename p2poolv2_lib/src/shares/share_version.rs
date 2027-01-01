@@ -72,6 +72,14 @@ pub const BCH_SHARE_VERSION_2: u32 = 2;
 /// both limits. Without a limit the share is as one of version 2.
 pub const BCH_SHARE_VERSION_3: u32 = 3;
 
+/// The first share rule version whose shares may carry transactions signed as
+/// a line of text (`shares::bch_message_spend`), beside every rule before it.
+///
+/// It is written and tested but not in force:
+/// [`MAX_SUPPORTED_SHARE_VERSION`] is below it, so no share desires it, no
+/// vote can switch a chain to it and a share that claims it is refused.
+pub const BCH_SHARE_VERSION_4: u32 = 4;
+
 /// The newest share rule version this build implements, which its shares
 /// desire. A later rule change raises it and keeps the old rules for shares
 /// of the old version.
@@ -129,6 +137,11 @@ impl ShareVersion {
     /// before a vote carries.
     pub fn follows_a_voted_version(&self) -> bool {
         self.version > BCH_SHARE_VERSION
+    }
+
+    /// Whether a share may carry transactions signed as a line of text.
+    pub fn carries_signed_lines(&self) -> bool {
+        self.version >= BCH_SHARE_VERSION_4
     }
 }
 

@@ -1,0 +1,1353 @@
+{
+  "description": "Bitcoin Cash share transactions that a wallet signs as a line of text (docs/sharechain/signed-lines.md). Every entry is asserted by a test of its own in p2poolv2_lib/src/shares/bch_message_spend/tests.rs, and the heights of the outputs in p2poolv2_lib/src/store/transaction_store/tests.rs. The transactions and lines were written by a program apart from the reference implementation; addresses, key hashes and signatures are made by the code of Electron Cash 4.4.5.",
+  "source_commit": "2d3ce8a1a72f212eb57786683fbe71146a197692",
+  "fields": {
+    "<entry>.network": "The network named on the line; its genesis share hash is in genesis.json.",
+    "<entry>.spent": "The outputs spent, in input order: txid in display order, position, share units, locking script and root height, the share height that the line names.",
+    "<entry>.transaction": "The whole share transaction.",
+    "<entry>.line": "The exact ASCII text the signature is for.",
+    "<entry>.signature_base64": "The signed-message signature as the wallet prints it, 65 bytes with Bitcoin's first byte.",
+    "accepted.<name>.digest": "SHA-256d of the genesis share hash in internal order, four zero bytes and the transaction with empty unlocking scripts, in the order SHA-256d gives it.",
+    "accepted.<name>.action, to, redeem_script, secret, fee": "What the transaction does: give, lock, claim or take back; the key hash given to; the trade contract; its secret; the share units burned.",
+    "accepted.<name>.output_heights": "The root height of each output, by which a later line names it: that of the input of its place.",
+    "accepted.<name>.secret_key, key_hash": "The signing key and HASH160 of its public key in short form. A test key: anyone can spend what it holds.",
+    "ordinary.<name>": "For comparison, a transaction that the key signs itself, valid in every share version. It is no line, though its first push has 65 bytes, and each of its outputs gets the lowest root height of all its inputs.",
+    "refused.<name>.reason": "The rule that refuses the transaction. Its signature is right for its line, unless the signature is what is refused."
+  },
+  "accepted": {
+    "give": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "0200000003111111111111111111111111111111111111111111111111111111111111111100000000424120baf4882e7d53c0f4f13ccd03892d86ef9deb5b5e9a70a2b5f82c88180acc933f16056c5f9866065d6fab1bd4a82e649da457e7102a9a02be4c6665c4e9b87d5effffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe",
+      "signature_base64": "ILr0iC59U8D08TzNA4kthu+d61temnCitfgsiBgKzJM/FgVsX5hmBl1vqxvUqC5knaRX5xAqmgK+TGZlxOm4fV4=",
+      "action": "give",
+      "to": "380096da9857bdc9805d400e1b632ff9b74bf843",
+      "fee": 0,
+      "digest": "6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe",
+      "output_heights": [
+        4100,
+        4250,
+        4175
+      ],
+      "secret_key": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9"
+    },
+    "give_one_on_mainnet": {
+      "network": "mainnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        }
+      ],
+      "transaction": "0200000001111111111111111111111111111111111111111111111111111111111111111100000000424120f41d58c08a40f0937b82b8e079f5c8faea415e582c1263e880caebcc19bad2dc49e2697352bdb63351e1bc8cec4fcd9b60c0d5e4979c595b1e186bb16df2a968ffffffff01dedef505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH mainnet (e51d6c0a): give 1 of my shares to p2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgv35yhuyvh, fee 546 of 100000000 share units, height 4100, digest 5631a5e9be914db9d09b0ed6286a220ce734ccdb34c75582dd3c498de8ba4dfc",
+      "signature_base64": "IPQdWMCKQPCTe4K44Hn1yPrqQV5YLBJj6IDK68wZutLcSeJpc1K9tjNR4byM7E/Nm2DA1eSXnFlbHhhrsW3yqWg=",
+      "action": "give",
+      "to": "380096da9857bdc9805d400e1b632ff9b74bf843",
+      "fee": 546,
+      "digest": "5631a5e9be914db9d09b0ed6286a220ce734ccdb34c75582dd3c498de8ba4dfc",
+      "output_heights": [
+        4100
+      ],
+      "secret_key": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9"
+    },
+    "lock": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 70000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a34120aa080840793c5d5f01580cfd1bdf9d2f38e9e2a82228c1341924e009912f57d117bfc807cebbc8845135bccd9a47303ec865572d80bf3da1fff0724f4bfe815a4c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0218ddf5050000000023aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587801d2c040000000023aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c58700000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): lock 2 of my shares for tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9 to claim with the secret whose SHA256 is 425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c, or for me to take back above share height 4200, fee 1000 of 170000000 share units, height 4100, 4250, digest 96a4dfc97e3d389a6548e2bc996715c1dbb38557efc732b15ac68c6734792797",
+      "signature_base64": "IKoICEB5PF1fAVgM/RvfnS846eKoIijBNBkk4AmRL1fRF7/IB867yIRRNbzNmkcwPshlVy2Avz2h//ByT0v+gVo=",
+      "action": "lock",
+      "redeem_script": "6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888ac",
+      "fee": 1000,
+      "digest": "96a4dfc97e3d389a6548e2bc996715c1dbb38557efc732b15ac68c6734792797",
+      "output_heights": [
+        4100,
+        4250
+      ],
+      "secret_key": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9"
+    },
+    "claim": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000c5411fbb659137ab255613ac55157a4f3e053b131fa9a97ac0d4a62959791632f20a017de391a11268e2770b59fe900f3c66d12a7f962d7f7be401fb1058ea66efb267204242424242424242424242424242424242424242424242424242424242424242514c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0200e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac98192c04000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): claim 2 of the shares locked for me, fee 0 of 169999000 share units, height 4100, 4250, digest 95b25bc66e198fd87f4288bf38b223ba53e21a1a33ce0375fc4ee2139b53963f",
+      "signature_base64": "H7tlkTerJVYTrFUVek8+BTsTH6mpesDUpilZeRYy8goBfeORoRJo4ncLWf6QDzxm0Sp/li1/e+QB+xBY6mbvsmc=",
+      "action": "claim",
+      "redeem_script": "6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888ac",
+      "secret": "4242424242424242424242424242424242424242424242424242424242424242",
+      "fee": 0,
+      "digest": "95b25bc66e198fd87f4288bf38b223ba53e21a1a33ce0375fc4ee2139b53963f",
+      "output_heights": [
+        4100,
+        4250
+      ],
+      "secret_key": "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7",
+      "key_hash": "380096da9857bdc9805d400e1b632ff9b74bf843"
+    },
+    "take_back": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a4411f5d5fdf83d3f17bd24ca8994bba5831415665db67d2a50608b2429fb613539b725b95e481dc85bb04df9fdb9a0830e61a40a048740bf3b82e141f4f82608199ab004c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acfeffffff22222222222222222222222222222222222222222222222222222222222222220300000000feffffff0200e1f505000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac98192c04000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac68100000",
+      "line": "P2Pool BCH chipnet (ebfe6801): take back 2 of the shares I locked, fee 0 of 169999000 share units, height 4100, 4250, digest 08ccbb64ea6b47788fa0d28d79fc81e4913cad6e9ecac821358fdf8308fc8330",
+      "signature_base64": "H11f34PT8XvSTKiZS7pYMUFWZdtn0qUGCLJCn7YTU5tyW5XkgdyFuwTfn9uaCDDmGkCgSHQL87guFB9PgmCBmas=",
+      "action": "take back",
+      "redeem_script": "6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888ac",
+      "fee": 0,
+      "digest": "08ccbb64ea6b47788fa0d28d79fc81e4913cad6e9ecac821358fdf8308fc8330",
+      "output_heights": [
+        4100,
+        4250
+      ],
+      "secret_key": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9"
+    },
+    "lock_with_the_lowest_refund_height": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 70000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a2411ff24ba98b96de9634ca0e8c72a52d24611ecfd9dad231831d31e7790b817aa2867c5689be34b409acaa61fdc77eb6cf3bc2b34dbfa22d90c3e5706055130c82c94c5e6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf843670111b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0218ddf5050000000023aa20abfba2c0a9d83035a5451326cabc0ebed7a1586b3b7afa4e2aea8cafc4cb120487801d2c040000000023aa20abfba2c0a9d83035a5451326cabc0ebed7a1586b3b7afa4e2aea8cafc4cb12048700000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): lock 2 of my shares for tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9 to claim with the secret whose SHA256 is 425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c, or for me to take back above share height 17, fee 1000 of 170000000 share units, height 4100, 4250, digest 2a5954a48fa001ce47ea8abf8818b517c9fe366a40f46d13cdd10334947191b6",
+      "signature_base64": "H/JLqYuW3pY0yg6McqUtJGEez9na0jGDHTHneQuBeqKGfFaJvjS0CayqYf3HfrbPO8KzTb+iLZDD5XBgVRMMgsk=",
+      "action": "lock",
+      "redeem_script": "6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf843670111b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888ac",
+      "fee": 1000,
+      "digest": "2a5954a48fa001ce47ea8abf8818b517c9fe366a40f46d13cdd10334947191b6",
+      "output_heights": [
+        4100,
+        4250
+      ],
+      "secret_key": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9"
+    },
+    "lock_with_the_highest_refund_height": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 70000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a5411f1c99a1e04e8f29becc54b96177302f9173713e51c5b3ad8feef3d104e892f1e45533d02d911fb56edddc5e4d4a8472e0ef09adb13674291ec8e12141f98e907a4c616382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf8436704ff64cd1db17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0218ddf5050000000023aa204dd8ec562294bceed7985c38859833cc7eb7e36d57e114b160e952431f2b3f7687801d2c040000000023aa204dd8ec562294bceed7985c38859833cc7eb7e36d57e114b160e952431f2b3f768700000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): lock 2 of my shares for tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9 to claim with the secret whose SHA256 is 425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c, or for me to take back above share height 499999999, fee 1000 of 170000000 share units, height 4100, 4250, digest e6adb7778e0f126d8ed476f9d9b574f509e3c68eb11d8b7674904d14b33b22e2",
+      "signature_base64": "HxyZoeBOjym+zFS5YXcwL5FzcT5RxbOtj+7z0QTokvHkVTPQLZEftW7d3F5NSoRy4O8JrbE2dCkeyOEhQfmOkHo=",
+      "action": "lock",
+      "redeem_script": "6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf8436704ff64cd1db17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888ac",
+      "fee": 1000,
+      "digest": "e6adb7778e0f126d8ed476f9d9b574f509e3c68eb11d8b7674904d14b33b22e2",
+      "output_heights": [
+        4100,
+        4250
+      ],
+      "secret_key": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9"
+    }
+  },
+  "ordinary": {
+    "transfer": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        }
+      ],
+      "transaction": "0200000002222222222222222222222222222222222222222222222222222222222222222203000000644150ca0b5640d8875360312c092e7d2e817706143d415452a49208b4bf385bfc18c12b6c32d1c0d467a2cc3b798e29a20f3cff5de6e1b285f408f3f5bd596e62c24121035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483ffffffff1111111111111111111111111111111111111111111111111111111111111111000000006441d7bae9545b7f8e4ba1af22cab9e272356217611a23d2d542bc984d2a4226126f11808049fd607c6ed506837f56074a04db4144dfe9cd966c4bff885e1a11c69e4121035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483ffffffff0200e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "output_heights": [
+        4100,
+        4100
+      ]
+    }
+  },
+  "refused": {
+    "key_in_long_form": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914e5b64e24e64caba4f69cf45085eae6d93748cae888ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914e5b64e24e64caba4f69cf45085eae6d93748cae888ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914e5b64e24e64caba4f69cf45085eae6d93748cae888ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "020000000311111111111111111111111111111111111111111111111111111111111111110000000042411cbaf4882e7d53c0f4f13ccd03892d86ef9deb5b5e9a70a2b5f82c88180acc933f16056c5f9866065d6fab1bd4a82e649da457e7102a9a02be4c6665c4e9b87d5effffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe",
+      "signature_base64": "HLr0iC59U8D08TzNA4kthu+d61temnCitfgsiBgKzJM/FgVsX5hmBl1vqxvUqC5knaRX5xAqmgK+TGZlxOm4fV4=",
+      "reason": "the first byte is below 31"
+    },
+    "first_byte_too_high": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "02000000031111111111111111111111111111111111111111111111111111111111111111000000004241232b5427dd460667d1f10cefa251b6c81d195ca4f446266d85ac6dc8274cf4e7bb5a3cfc3f275f8907cdc5b4c5880086221fd2ec4b4c4da32e026f0de19f494064ffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff03fee0f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 2 of 300000000 share units, height 4100, 4250, 4175, digest 3144df243f88899ecf2cf65770f3820c576b443bfed861699118533468900d0f",
+      "signature_base64": "IytUJ91GBmfR8QzvolG2yB0ZXKT0RiZthaxtyCdM9Oe7Wjz8PydfiQfNxbTFiACGIh/S7EtMTaMuAm8N4Z9JQGQ=",
+      "reason": "the first byte is above 34"
+    },
+    "first_byte_too_low": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "020000000311111111111111111111111111111111111111111111111111111111111111110000000042411cbaf4882e7d53c0f4f13ccd03892d86ef9deb5b5e9a70a2b5f82c88180acc933f16056c5f9866065d6fab1bd4a82e649da457e7102a9a02be4c6665c4e9b87d5effffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe",
+      "signature_base64": "HLr0iC59U8D08TzNA4kthu+d61temnCitfgsiBgKzJM/FgVsX5hmBl1vqxvUqC5knaRX5xAqmgK+TGZlxOm4fV4=",
+      "reason": "the first byte is below 31, though the key is in short form"
+    },
+    "high_s": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "020000000311111111111111111111111111111111111111111111111111111111111111110000000042411fbaf4882e7d53c0f4f13ccd03892d86ef9deb5b5e9a70a2b5f82c88180acc933fe9fa93a06799f9a29054e42b57d19b611656f5d684ae9d7d736bf8c7e67dc3e3ffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe",
+      "signature_base64": "H7r0iC59U8D08TzNA4kthu+d61temnCitfgsiBgKzJM/6fqToGeZ+aKQVOQrV9GbYRZW9daErp19c2v4x+Z9w+M=",
+      "reason": "S is in its upper half"
+    },
+    "signed_by_another_key": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "020000000311111111111111111111111111111111111111111111111111111111111111110000000042411f4dba57d3b5421c59687ece0425ef33a4a663ccf15a9ec8193b45d3c9a7bdd5b93ea9221fd156cdd29572d2ea2fbd542d810a11f1e641f803f4f1ba19b93f52daffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe",
+      "signature_base64": "H026V9O1QhxZaH7OBCXvM6SmY8zxWp7IGTtF08mnvdW5PqkiH9FWzdKVctLqL71ULYEKEfHmQfgD9PG6Gbk/Uto=",
+      "reason": "the key is not the owner"
+    },
+    "line_of_another_network": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "0200000003111111111111111111111111111111111111111111111111111111111111111100000000424120d030a7705c4f4e2f4bc2253bcf3815eca37d9525a69db59dbfeaaf48442968d5681e4c2fe1095b45584c205e2b8e9ad6db05a9d0e5f2d3d1e618ef4c2bc9e062ffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH mainnet (e51d6c0a): give 3 of my shares to p2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgv35yhuyvh, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest ef76a5ec9eab0ac6365178d8ce758cfe0f4b07b53531fcc9793b8cadadb3dfc6",
+      "signature_base64": "INAwp3BcT04vS8IlO884FeyjfZUlpp21nb/qr0hEKWjVaB5ML+EJW0VYTCBeK46a1tsFqdDl8tPR5hjvTCvJ4GI=",
+      "reason": "the line names another network and genesis"
+    },
+    "line_with_another_height": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "020000000311111111111111111111111111111111111111111111111111111111111111110000000042411fc54e9a26f5ca8931fecc9347f9288f176eb2a373261cad4a4b232b3ebc958eb7116130c2b386b48f8658343c09c42e58489cb18afadcf85c8326366c09445411ffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4251, 4175, digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe",
+      "signature_base64": "H8VOmib1yokx/syTR/kojxdusqNzJhytSksjKz68lY63EWEwwrOGtI+GWDQ8CcQuWEicsYr63PhcgyY2bAlEVBE=",
+      "reason": "the line names another height for the second share"
+    },
+    "version_1": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "010000000311111111111111111111111111111111111111111111111111111111111111110000000042411ff9bc567ec5d4233d5a6e4bceb1dd7baccdb3e238158e5fb66c0d5c4d5374632460ffbc71c4d7a45fdf8225cce2656ee703f15d6a7302b57ce4a54454fd576aacffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest c61b5ae239044464d1f84cd9f8119ae8e9ee686d4e9d14d25cb9444ecbcbefe7",
+      "signature_base64": "H/m8Vn7F1CM9Wm5LzrHde6zNs+I4FY5ftmwNXE1TdGMkYP+8ccTXpF/fgiXM4mVu5wPxXWpzArV85KVEVP1Xaqw=",
+      "reason": "the version is not 2"
+    },
+    "version_3": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "030000000311111111111111111111111111111111111111111111111111111111111111110000000042412009b514e4735e300fc6f1391b08a24ac1da3e37a7b9482363bffeef52822eb83a70a553c0692b33534fe7091eec463aa5b463ca5dadff37ec95b156ddd9b47131ffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 033b5ef4e913eae3ea2d7bf162b47a9d1cba9af59e607be2edc31121012c7cb1",
+      "signature_base64": "IAm1FORzXjAPxvE5GwiiSsHaPjenuUgjY7/+71KCLrg6cKVTwGkrM1NP5wke7EY6pbRjyl2t/zfslbFW3dm0cTE=",
+      "reason": "the version is not 2"
+    },
+    "lock_time_set": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "0200000003111111111111111111111111111111111111111111111111111111111111111100000000424120f82699da3527e08721902f040f50932082f8997d399224031c214ac747d7fe402adec1e00030602cf496647d36a53d2bc6a4a15823f80b778af6b3dde54419f5ffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac64000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 9f85687544379f7ab090148b8c474d5d1c2f65c294a1bc7286062c7d82ea6a8f",
+      "signature_base64": "IPgmmdo1J+CHIZAvBA9QkyCC+Jl9OZIkAxwhSsdH1/5AKt7B4AAwYCz0lmR9NqU9K8akoVgj+At3ivaz3eVEGfU=",
+      "reason": "the lock time is not 0"
+    },
+    "sequence_not_final": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "0200000003111111111111111111111111111111111111111111111111111111111111111100000000424120fad504facb2475312ca2230b57ff6d1ed920edfbb589e686fdf75890a451733336c526469492d194f0a669dc2d19e45b2e5aaa8fc37525ee4fc2ad6fbde650d7ffffffff22222222222222222222222222222222222222222222222222222222222222220300000000feffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 96ef8023db2127126489631765ab4f96f02abc729f4af9a7a0a10f8e285da661",
+      "signature_base64": "IPrVBPrLJHUxLKIjC1f/bR7ZIO37tYnmhv33WJCkUXMzNsUmRpSS0ZTwpmncLRnkWy5aqo/DdSXuT8Ktb73mUNc=",
+      "reason": "a sequence is not final"
+    },
+    "second_input_unlocked": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "0200000003111111111111111111111111111111111111111111111111111111111111111100000000424120baf4882e7d53c0f4f13ccd03892d86ef9deb5b5e9a70a2b5f82c88180acc933f16056c5f9866065d6fab1bd4a82e649da457e7102a9a02be4c6665c4e9b87d5effffffff222222222222222222222222222222222222222222222222222222222222222203000000424120baf4882e7d53c0f4f13ccd03892d86ef9deb5b5e9a70a2b5f82c88180acc933f16056c5f9866065d6fab1bd4a82e649da457e7102a9a02be4c6665c4e9b87d5effffffff333333333333333333333333333333333333333333333333333333333333333301000000424120baf4882e7d53c0f4f13ccd03892d86ef9deb5b5e9a70a2b5f82c88180acc933f16056c5f9866065d6fab1bd4a82e649da457e7102a9a02be4c6665c4e9b87d5effffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe",
+      "signature_base64": "ILr0iC59U8D08TzNA4kthu+d61temnCitfgsiBgKzJM/FgVsX5hmBl1vqxvUqC5knaRX5xAqmgK+TGZlxOm4fV4=",
+      "reason": "an input besides the first carries an unlocking script"
+    },
+    "one_output_less": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "020000000311111111111111111111111111111111111111111111111111111111111111110000000042412032b030b0d5cf7052050a0b63e690731d74324755ad0f66570efeabe95533b7c21f695e7dca6cc84fe9172c9ae8e76294e729dc36b3cd6cf7e661de60fd7d7eb8ffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0200e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 100000000 of 300000000 share units, height 4100, 4250, 4175, digest cbc8d6bb34425033f01e6ba7e90e45aaf55e916c85066decdb129b9c1223276a",
+      "signature_base64": "IDKwMLDVz3BSBQoLY+aQcx10MkdVrQ9mVw7+q+lVM7fCH2lefcpsyE/pFyya6OdilOcp3DazzWz35mHeYP19frg=",
+      "reason": "there are fewer outputs than inputs"
+    },
+    "one_output_more": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "020000000311111111111111111111111111111111111111111111111111111111111111110000000042411fa77a2eb443a38d7721b476cafc28e662ea1a4c0f757d86d8e9237a7ad6d9acd51d7c647223212026df1a512c2422e8e8d404e15dff4888999242f0a12d9153f2ffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0418ddf505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ace8030000000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 221619fbc74c9b7aa9c16a8c2df6ce3884f0ff69c58d0301302dc3c4dbb489c3",
+      "signature_base64": "H6d6LrRDo413IbR2yvwo5mLqGkwPdX2G2OkjenrW2azVHXxkciMhICbfGlEsJCLo6NQE4V3/SIiZkkLwoS2RU/I=",
+      "reason": "there are more outputs than inputs"
+    },
+    "two_destinations": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "020000000311111111111111111111111111111111111111111111111111111111111111110000000042412092a4af28794057eaf39a27ee658fc6e7e202855b737a96c765cc74c669bf6a94151ba69c7a44b4d06c14b493f144f3e376390662b5d52169669c8d3c7c8b256affffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 1fd808aa07606b7a32c579fe6674a56f4acc861dc7c4ba97b81d56f2e1600702",
+      "signature_base64": "IJKkryh5QFfq85on7mWPxufiAoVbc3qWx2XMdMZpv2qUFRumnHpEtNBsFLST8UTz43Y5BmK11SFpZpyNPHyLJWo=",
+      "reason": "the outputs differ in their locking script"
+    },
+    "shares_of_two_owners": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914380096da9857bdc9805d400e1b632ff9b74bf84388ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "0200000003111111111111111111111111111111111111111111111111111111111111111100000000424120baf4882e7d53c0f4f13ccd03892d86ef9deb5b5e9a70a2b5f82c88180acc933f16056c5f9866065d6fab1bd4a82e649da457e7102a9a02be4c6665c4e9b87d5effffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe",
+      "signature_base64": "ILr0iC59U8D08TzNA4kthu+d61temnCitfgsiBgKzJM/FgVsX5hmBl1vqxvUqC5knaRX5xAqmgK+TGZlxOm4fV4=",
+      "reason": "the outputs spent differ in their locking script"
+    },
+    "pays_more_than_it_spends": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "020000000311111111111111111111111111111111111111111111111111111111111111110000000042411f6acbcb73c41ffaa18ee606aa5674c0cb4e7d77fc29564001ad4921d49647783446e34cb0f7be04de0d5a83228aff117326c53734f86e8bb30e2505f101d3cce9ffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0301e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee -1 of 300000000 share units, height 4100, 4250, 4175, digest fbe265de8e0927baa560b513eb3c272337b40947817bb64d658532b6004859f5",
+      "signature_base64": "H2rLy3PEH/qhjuYGqlZ0wMtOfXf8KVZAAa1JIdSWR3g0RuNMsPe+BN4NWoMiiv8RcybFNzT4bouzDiUF8QHTzOk=",
+      "reason": "the outputs hold more units than the inputs"
+    },
+    "an_output_above_its_input": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "020000000311111111111111111111111111111111111111111111111111111111111111110000000042411fc5f56db3c166519e7a54a61486c292af1e7ed6f8c4f9663586f7496a07bc4930644e14daf7e1da5172607b87ecd699ff35a8a43860b480cd0e6176fd1bc0f27effffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0301e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388acffe0f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 5744cc8188b72aea26908fca152dd815c5a2c57e3d3aad90b7d29cc57ca578e7",
+      "signature_base64": "H8X1bbPBZlGeelSmFIbCkq8eftb4xPlmNYb3SWoHvEkwZE4U2vfh2lFyYHuH7NaZ/zWopDhgtIDNDmF2/RvA8n4=",
+      "reason": "an output holds more units than the input of its place"
+    },
+    "give_to_a_contract": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "0200000003111111111111111111111111111111111111111111111111111111111111111100000000424120edf749a5ab36c6820dc92b7a99d6c38e6735bda05cf3d513ed8502e702badfd46d972fee7f0559bbb18b9bf8c471e6897d71004aaf8c73b310be4bce6381458effffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f5050000000023aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c58700e1f5050000000023aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c58700e1f5050000000023aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c58700000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest bbe6b7b3d91c6a89da29837295fe398c740a58ee20bd4d45c41ce9f8379032fe",
+      "signature_base64": "IO33SaWrNsaCDckrepnWw45nNb2gXPPVE+2FAucCut/UbZcv7n8FWbuxi5v4xHHmiX1xAEqvjHOzEL5LzmOBRY4=",
+      "reason": "a share is given to a script that is not a share address"
+    },
+    "give_out_of_a_contract": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4175
+        }
+      ],
+      "transaction": "0200000003111111111111111111111111111111111111111111111111111111111111111100000000424120baf4882e7d53c0f4f13ccd03892d86ef9deb5b5e9a70a2b5f82c88180acc933f16056c5f9866065d6fab1bd4a82e649da457e7102a9a02be4c6665c4e9b87d5effffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe",
+      "signature_base64": "ILr0iC59U8D08TzNA4kthu+d61temnCitfgsiBgKzJM/FgVsX5hmBl1vqxvUqC5knaRX5xAqmgK+TGZlxOm4fV4=",
+      "reason": "the output spent belongs to no key"
+    },
+    "lock_to_another_contract": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 70000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a3411f92b207935d1257d4d0b902a9620ecf3cbefd3073bde955c1af9a2c3f83a0c6f16b462f7ab7555458f132f7ab43e6bdc65bf3cb32a0d47d6541e3b756b233d4544c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0218ddf5050000000023aa204193fbb3f344725f19e28550b9334024d175beedcd17bfbbbca5a18c402d656787801d2c040000000023aa204193fbb3f344725f19e28550b9334024d175beedcd17bfbbbca5a18c402d65678700000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): lock 2 of my shares for tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9 to claim with the secret whose SHA256 is 425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c, or for me to take back above share height 4200, fee 1000 of 170000000 share units, height 4100, 4250, digest 0ae6cc858a9c6052792c251cc3e25251bf8c88ba5a30bc1386b48f7cd1c00c97",
+      "signature_base64": "H5KyB5NdElfU0LkCqWIOzzy+/TBzvelVwa+aLD+DoMbxa0YverdVVFjxMverQ+a9xlvzyzKg1H1lQeO3VrIz1FQ=",
+      "reason": "the output is not the contract that the unlocking script shows"
+    },
+    "lock_with_the_way_back_to_another": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 70000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a3412071aee5c59e6d72754eeda11e66d109447461b7abaa9f8378b68efd610768a6a913479238bd64d738e7155e6c4eab3dd61390311df4447f068e27f403e317ff1b4c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914380096da9857bdc9805d400e1b632ff9b74bf8436888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0218ddf5050000000023aa2088c1a1ae3fc4c1a823c4037cc7d1572479a4833561e1c39572196936157d12b887801d2c040000000023aa2088c1a1ae3fc4c1a823c4037cc7d1572479a4833561e1c39572196936157d12b88700000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): lock 2 of my shares for tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9 to claim with the secret whose SHA256 is 425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c, or for me to take back above share height 4200, fee 1000 of 170000000 share units, height 4100, 4250, digest 7558dbe36ea31c784f8706b693bb36df57a9ea8998b74ffbe43e2dd4ea20fc04",
+      "signature_base64": "IHGu5cWebXJ1Tu2hHmbRCUR0Yberqp+DeLaO/WEHaKapE0eSOL1k1zjnFV5sTqs91hOQMR30RH8Gjif0A+MX/xs=",
+      "reason": "the contract gives the shares back to another key"
+    },
+    "lock_to_a_script_that_is_no_contract": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 70000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a341206dc581aa61e2956ccb1f4cee2e6314e0c463cfa14421d6d2a65ef11e12eb2956668fb93cc3a0eb907c78b99beb6ea6fdd3776a98fa0c978fd5a3bf1614f58d544c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888adffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0218ddf5050000000023aa209f54541b27d65689bca9fd609baf8d7d6bb958803b3e48e1f9589940e490f59d87801d2c040000000023aa209f54541b27d65689bca9fd609baf8d7d6bb958803b3e48e1f9589940e490f59d8700000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): lock 2 of my shares for tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9 to claim with the secret whose SHA256 is 425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c, or for me to take back above share height 4200, fee 1000 of 170000000 share units, height 4100, 4250, digest 26f0406ddd5e1ed4e17db1000615d598e787f8641dbe0a6c54fa0f8998282cf8",
+      "signature_base64": "IG3Fgaph4pVsyx9M7i5jFODEY8+hRCHW0qZe8R4S6ylWZo+5PMOg65B8eLmb626m/dN3apj6DJeP1aO/FhT1jVQ=",
+      "reason": "the script shown is not the trade contract"
+    },
+    "lock_with_a_refund_height_of_16": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 70000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a24120adff08d98135aa36dcf0f11c3d7f3733ed11e9089f9fff3368a825c52dc6df7b2f382929a63abf136fe7469a661d778cb955398d5398a95285b7cbf9009bd1f24c5e6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf843670110b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0218ddf5050000000023aa2049d581898ceadf5b0c91f773ba91ce402d2578598e576b22eab53176c922737287801d2c040000000023aa2049d581898ceadf5b0c91f773ba91ce402d2578598e576b22eab53176c92273728700000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): lock 2 of my shares for tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9 to claim with the secret whose SHA256 is 425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c, or for me to take back above share height 16, fee 1000 of 170000000 share units, height 4100, 4250, digest 266d7d56ccf08f0e13e0c202c1c1748631bba9201a15814f71137bbced88a878",
+      "signature_base64": "IK3/CNmBNao23PDxHD1/NzPtEekIn5//M2ioJcUtxt97LzgpKaY6vxNv50aaZh13jLlVOY1TmKlShbfL+QCb0fI=",
+      "reason": "the contract's refund height is below 17"
+    },
+    "lock_with_a_refund_height_of_500000000": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 70000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a5411fafccfb663e2fb4273e05af3534deacab1ffcc869aa34cbc46de52dbffb33dfc41603f470af874adc5ca93a8c7f86f7f9e0236ba430660ec50912c0608bf906dc4c616382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367040065cd1db17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0218ddf5050000000023aa20ea92afea8ba36e666773c22a26eb3266ad27a10c3ea833594841656619a1b24c87801d2c040000000023aa20ea92afea8ba36e666773c22a26eb3266ad27a10c3ea833594841656619a1b24c8700000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): lock 2 of my shares for tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9 to claim with the secret whose SHA256 is 425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c, or for me to take back above share height 500000000, fee 1000 of 170000000 share units, height 4100, 4250, digest 849121fba744ef6aa8768eb75e5baa14c4e7f86cdddfc680d24506f2fc43fda7",
+      "signature_base64": "H6/M+2Y+L7QnPgWvNTTerKsf/MhpqjTLxG3lLb/7M9/EFgP0cK+HStxcqTqMf4b3+eAja6QwZg7FCRLAYIv5Btw=",
+      "reason": "the contract's refund height is above 499999999"
+    },
+    "claim_with_another_secret": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000c5411fbb659137ab255613ac55157a4f3e053b131fa9a97ac0d4a62959791632f20a017de391a11268e2770b59fe900f3c66d12a7f962d7f7be401fb1058ea66efb267204343434343434343434343434343434343434343434343434343434343434343514c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0200e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac98192c04000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): claim 2 of the shares locked for me, fee 0 of 169999000 share units, height 4100, 4250, digest 95b25bc66e198fd87f4288bf38b223ba53e21a1a33ce0375fc4ee2139b53963f",
+      "signature_base64": "H7tlkTerJVYTrFUVek8+BTsTH6mpesDUpilZeRYy8goBfeORoRJo4ncLWf6QDzxm0Sp/li1/e+QB+xBY6mbvsmc=",
+      "reason": "the secret does not hash to the contract's hash"
+    },
+    "claim_with_a_short_secret": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa20e8ac612855391a7b8b6d20702897078204e8198aa75b4d2e1f2cee7b86e6b56387",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa20e8ac612855391a7b8b6d20702897078204e8198aa75b4d2e1f2cee7b86e6b56387",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000c4411fbb659137ab255613ac55157a4f3e053b131fa9a97ac0d4a62959791632f20a017de391a11268e2770b59fe900f3c66d12a7f962d7f7be401fb1058ea66efb2671f42424242424242424242424242424242424242424242424242424242424242514c5f6382012088a820843e5f4fc1cbbbb7034b29300c098b046e8484c65bddd3ab0cf7eefe35f49d1f8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0200e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac98192c04000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): claim 2 of the shares locked for me, fee 0 of 169999000 share units, height 4100, 4250, digest 95b25bc66e198fd87f4288bf38b223ba53e21a1a33ce0375fc4ee2139b53963f",
+      "signature_base64": "H7tlkTerJVYTrFUVek8+BTsTH6mpesDUpilZeRYy8goBfeORoRJo4ncLWf6QDzxm0Sp/li1/e+QB+xBY6mbvsmc=",
+      "reason": "the secret is not 32 bytes"
+    },
+    "claim_with_another_selector": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000c5411fbb659137ab255613ac55157a4f3e053b131fa9a97ac0d4a62959791632f20a017de391a11268e2770b59fe900f3c66d12a7f962d7f7be401fb1058ea66efb267204242424242424242424242424242424242424242424242424242424242424242524c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0200e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac98192c04000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): claim 2 of the shares locked for me, fee 0 of 169999000 share units, height 4100, 4250, digest 95b25bc66e198fd87f4288bf38b223ba53e21a1a33ce0375fc4ee2139b53963f",
+      "signature_base64": "H7tlkTerJVYTrFUVek8+BTsTH6mpesDUpilZeRYy8goBfeORoRJo4ncLWf6QDzxm0Sp/li1/e+QB+xBY6mbvsmc=",
+      "reason": "the push before the contract is not the number 1"
+    },
+    "claim_to_another_address": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000c541209a5b36235b6f5bd0ad20886a73247d818ecc54a9e919e98aa5d64e2d166c1240013b5247fe992faa29909c5b36b9b0169546b09b93daaf2e3166597d7b8924a0204242424242424242424242424242424242424242424242424242424242424242514c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0200e1f505000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac98192c04000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): claim 2 of the shares locked for me, fee 0 of 169999000 share units, height 4100, 4250, digest e461c435e6b4fb1dcaa6e2c5e14cee7d3b1780fe5c45086a8591023964b49636",
+      "signature_base64": "IJpbNiNbb1vQrSCIanMkfYGOzFSp6RnpiqXWTi0WbBJAATtSR/6ZL6opkJxbNrmwFpVGsJuT2q8uMWZZfXuJJKA=",
+      "reason": "a claim pays another address than the claim key's own"
+    },
+    "claim_by_the_seller": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000c54120b880dc03c6cbc0c21b3110227f13b3d89438cf4ac0b9621ca9a3706f08a0cb1173310f94f4098cec27b06bf7dd029b666e4b8a222b7d21ea2e24a12811be55b6204242424242424242424242424242424242424242424242424242424242424242514c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0200e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac98192c04000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): claim 2 of the shares locked for me, fee 0 of 169999000 share units, height 4100, 4250, digest 95b25bc66e198fd87f4288bf38b223ba53e21a1a33ce0375fc4ee2139b53963f",
+      "signature_base64": "ILiA3APGy8DCGzEQIn8Ts9iUOM9KwLliHKmjcG8IoMsRczEPlPQJjOwnsGv33QKbZm5LiiIrfSHqLiShKBG+VbY=",
+      "reason": "the key is not the claim key"
+    },
+    "claim_out_of_another_contract": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa204193fbb3f344725f19e28550b9334024d175beedcd17bfbbbca5a18c402d656787",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa204193fbb3f344725f19e28550b9334024d175beedcd17bfbbbca5a18c402d656787",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000c5411fbb659137ab255613ac55157a4f3e053b131fa9a97ac0d4a62959791632f20a017de391a11268e2770b59fe900f3c66d12a7f962d7f7be401fb1058ea66efb267204242424242424242424242424242424242424242424242424242424242424242514c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0200e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac98192c04000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): claim 2 of the shares locked for me, fee 0 of 169999000 share units, height 4100, 4250, digest 95b25bc66e198fd87f4288bf38b223ba53e21a1a33ce0375fc4ee2139b53963f",
+      "signature_base64": "H7tlkTerJVYTrFUVek8+BTsTH6mpesDUpilZeRYy8goBfeORoRJo4ncLWf6QDzxm0Sp/li1/e+QB+xBY6mbvsmc=",
+      "reason": "the output spent is not under the contract shown"
+    },
+    "take_back_with_another_selector": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a4411f5d5fdf83d3f17bd24ca8994bba5831415665db67d2a50608b2429fb613539b725b95e481dc85bb04df9fdb9a0830e61a40a048740bf3b82e141f4f82608199ab514c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acfeffffff22222222222222222222222222222222222222222222222222222222222222220300000000feffffff0200e1f505000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac98192c04000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac68100000",
+      "line": "P2Pool BCH chipnet (ebfe6801): take back 2 of the shares I locked, fee 0 of 169999000 share units, height 4100, 4250, digest 08ccbb64ea6b47788fa0d28d79fc81e4913cad6e9ecac821358fdf8308fc8330",
+      "signature_base64": "H11f34PT8XvSTKiZS7pYMUFWZdtn0qUGCLJCn7YTU5tyW5XkgdyFuwTfn9uaCDDmGkCgSHQL87guFB9PgmCBmas=",
+      "reason": "the push before the contract is not empty"
+    },
+    "take_back_too_early": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a4411f924add28d4bcdcb574e8e7533accc94e4bde137a2600a4ff5baa0da2399b06346cfeb1f88021dfe5b7bd18ac094232dfbd745b698d2271077b3e68f920de88f5004c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acfeffffff22222222222222222222222222222222222222222222222222222222222222220300000000feffffff0200e1f505000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac98192c04000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac67100000",
+      "line": "P2Pool BCH chipnet (ebfe6801): take back 2 of the shares I locked, fee 0 of 169999000 share units, height 4100, 4250, digest bdc7026c391f55b3c64ba879fe88a4b28e2d811ef46d42070712246368da506c",
+      "signature_base64": "H5JK3SjUvNy1dOjnUzrMyU5L3hN6JgCk/1uqDaI5mwY0bP6x+IAh3+W3vRisCUIy3710W2mNInEHez5o+SDeiPU=",
+      "reason": "the lock time is not the refund height"
+    },
+    "take_back_later": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a44120a201cf88590164ad27d6f70bdd12b61690aad41199a6c278fdae50aecbcb05b27620d461d4f80ba441a61876e0cecd8339d5d95987dd7ba6c76fae893f22d99f004c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acfeffffff22222222222222222222222222222222222222222222222222222222222222220300000000feffffff0200e1f505000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac98192c04000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac69100000",
+      "line": "P2Pool BCH chipnet (ebfe6801): take back 2 of the shares I locked, fee 0 of 169999000 share units, height 4100, 4250, digest 262710f7de5714f9f0cd313bf6691d7e86405112f1a99e3368982e0ba6218c69",
+      "signature_base64": "IKIBz4hZAWStJ9b3C90SthaQqtQRmabCeP2uUK7LywWydiDUYdT4C6RBphh24M7NgznV2VmH3Xumx2+uiT8i2Z8=",
+      "reason": "the lock time is not the refund height"
+    },
+    "take_back_with_a_final_sequence": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a441205ceb444782ca147b1f7bf3b122f5b5317809aa89a2ce1596caa5081e4ee1050d25fbaecd576354d07599e995ed614c6af16bdcb94e72adc170e5a0276d007aae004c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acfeffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff0200e1f505000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac98192c04000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac68100000",
+      "line": "P2Pool BCH chipnet (ebfe6801): take back 2 of the shares I locked, fee 0 of 169999000 share units, height 4100, 4250, digest a3e16ab243d685d05af09711659cf2a9035aab74328e16937abcbfe9bee14d3d",
+      "signature_base64": "IFzrREeCyhR7H3vzsSL1tTF4CaqJos4VlsqlCB5O4QUNJfuuzVdjVNB1memV7WFMavFr3LlOcq3BcOWgJ20Aeq4=",
+      "reason": "a sequence is final"
+    },
+    "take_back_to_another_address": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a44120bba06e6ad643bfb8dbd81e5d273c5eb8675ebac7b6b2e012d5aa9dd310776d250c22415578fb79614eb8f1c4e9b74b9e19980b3dd1228bb0ceb38b2dab57e6a1004c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acfeffffff22222222222222222222222222222222222222222222222222222222222222220300000000feffffff0200e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac98192c04000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac68100000",
+      "line": "P2Pool BCH chipnet (ebfe6801): take back 2 of the shares I locked, fee 0 of 169999000 share units, height 4100, 4250, digest a3e35d7a8f74f284f8c41b061d403859951e73dee148fd78a239eca6b4f555bc",
+      "signature_base64": "ILugbmrWQ7+429geXSc8XrhnXrrHtrLgEtWqndMQd20lDCJBVXj7eWFOuPHE6bdLnhmYCz3RIouwzrOLLatX5qE=",
+      "reason": "a take back pays another address than the refund key's own"
+    },
+    "take_back_by_the_buyer": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 69999000,
+          "script": "aa200b1929ddaa6368ae6873bc03400196e66c0e62238ebd347379ef6558a145f5c587",
+          "height": 4250
+        }
+      ],
+      "transaction": "0200000002111111111111111111111111111111111111111111111111111111111111111100000000a44120e26cc89b12a297aeedd06bb9ba61add0cf6f053f68e9e844941e57231a22d1cd5c9f686b0fba529272d010a85143c5b3659ddca11e4ffbef82408acc97c063da004c5f6382012088a820425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c8876a914380096da9857bdc9805d400e1b632ff9b74bf84367026810b17576a914d6b6a5667f48a2f0d24f49651542dc0719bb01c96888acfeffffff22222222222222222222222222222222222222222222222222222222222222220300000000feffffff0200e1f505000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac98192c04000000001976a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac68100000",
+      "line": "P2Pool BCH chipnet (ebfe6801): take back 2 of the shares I locked, fee 0 of 169999000 share units, height 4100, 4250, digest 08ccbb64ea6b47788fa0d28d79fc81e4913cad6e9ecac821358fdf8308fc8330",
+      "signature_base64": "IOJsyJsSopeu7dBrubphrdDPbwU/aOnoRJQeVyMaItHNXJ9oaw+6UpJy0BCoUUPFs2Wd3KEeT/vvgkCKzJfAY9o=",
+      "reason": "the key is not the refund key"
+    },
+    "signature_pushed_the_long_way": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "0200000003111111111111111111111111111111111111111111111111111111111111111100000000434c4120baf4882e7d53c0f4f13ccd03892d86ef9deb5b5e9a70a2b5f82c88180acc933f16056c5f9866065d6fab1bd4a82e649da457e7102a9a02be4c6665c4e9b87d5effffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe",
+      "signature_base64": "ILr0iC59U8D08TzNA4kthu+d61temnCitfgsiBgKzJM/FgVsX5hmBl1vqxvUqC5knaRX5xAqmgK+TGZlxOm4fV4=",
+      "reason": "a push is not in its shortest form"
+    },
+    "one_push_too_many": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "0200000003111111111111111111111111111111111111111111111111111111111111111100000000434120baf4882e7d53c0f4f13ccd03892d86ef9deb5b5e9a70a2b5f82c88180acc933f16056c5f9866065d6fab1bd4a82e649da457e7102a9a02be4c6665c4e9b87d5e51ffffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe",
+      "signature_base64": "ILr0iC59U8D08TzNA4kthu+d61temnCitfgsiBgKzJM/FgVsX5hmBl1vqxvUqC5knaRX5xAqmgK+TGZlxOm4fV4=",
+      "reason": "the unlocking script has a push that no form has"
+    },
+    "signature_without_its_first_byte": {
+      "network": "chipnet",
+      "spent": [
+        {
+          "txid": "1111111111111111111111111111111111111111111111111111111111111111",
+          "vout": 0,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4100
+        },
+        {
+          "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+          "vout": 3,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4250
+        },
+        {
+          "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+          "vout": 1,
+          "value": 100000000,
+          "script": "76a914d6b6a5667f48a2f0d24f49651542dc0719bb01c988ac",
+          "height": 4175
+        }
+      ],
+      "transaction": "02000000031111111111111111111111111111111111111111111111111111111111111111000000004140baf4882e7d53c0f4f13ccd03892d86ef9deb5b5e9a70a2b5f82c88180acc933f16056c5f9866065d6fab1bd4a82e649da457e7102a9a02be4c6665c4e9b87d5effffffff22222222222222222222222222222222222222222222222222222222222222220300000000ffffffff33333333333333333333333333333333333333333333333333333333333333330100000000ffffffff0300e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00e1f505000000001976a914380096da9857bdc9805d400e1b632ff9b74bf84388ac00000000",
+      "line": "P2Pool BCH chipnet (ebfe6801): give 3 of my shares to tp2pool:qquqp9k6nptmmjvqt4qquxmr9lumwjlcgve0dl0nr9, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest 6dde5ffef014dd1317909792282580cb6f33e1a2d5f1a715502bfcf49a0391fe",
+      "signature_base64": "ILr0iC59U8D08TzNA4kthu+d61temnCitfgsiBgKzJM/FgVsX5hmBl1vqxvUqC5knaRX5xAqmgK+TGZlxOm4fV4=",
+      "reason": "the signature is not 65 bytes"
+    }
+  }
+}

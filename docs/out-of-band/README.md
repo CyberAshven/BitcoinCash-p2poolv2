@@ -215,6 +215,12 @@ nobody can do much with a copy of it. A transaction that fails its check costs
 your shares one of the misses they allow at that node in a week, and nothing at
 any other.
 
+Read the line before you sign it, on any page. A line that says `give`, `lock`,
+`claim` or `take back` after the colon, where this one says `my shares`, can
+move your shares
+([Moving shares by signing a line of text](../sharechain/signed-lines.md)). No
+page needs one to send a transaction.
+
 Two things to know. Without `p2p=` in your miner, your shares belong to the
 node it mines on, and only its operator sends for free with their signature
 there. And a node announces for others only if its operator sets a dedicated

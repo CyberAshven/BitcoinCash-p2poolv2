@@ -54,6 +54,9 @@ pub enum TradeError {
     /// A lock transaction was given no coins to spend.
     #[error("no coins to spend")]
     NoCoins,
+    /// A coin can be spent once.
+    #[error("the coin {0} is named twice")]
+    SameCoinTwice(OutPoint),
     /// The coins do not cover the outputs and the fee.
     #[error("coins hold {available} satoshis but the outputs and fee need {required}")]
     InsufficientFunds { available: u64, required: u64 },
@@ -66,6 +69,12 @@ pub enum TradeError {
     /// The secret does not hash to the contract's secret hash.
     #[error("the secret does not match the contract's secret hash")]
     WrongSecret,
+    /// The way back out of the contract opens after a share has expired.
+    #[error(
+        "the way back opens at share {opens}, and the share of height {height} can be spent only \
+         up to share {last}"
+    )]
+    WayBackTooLate { opens: u32, height: u32, last: u32 },
     /// Satoshi amounts overflowed.
     #[error("amounts overflow")]
     Overflow,
@@ -358,7 +367,7 @@ fn p2pkh_unlocking_script(signature: &[u8], public_key: &[u8]) -> ScriptBuf {
     ScriptBuf::from_bytes(script)
 }
 
-fn unsigned_input(outpoint: OutPoint, sequence: Sequence) -> TxIn {
+pub(crate) fn unsigned_input(outpoint: OutPoint, sequence: Sequence) -> TxIn {
     TxIn {
         previous_output: outpoint,
         script_sig: ScriptBuf::new(),
@@ -410,7 +419,7 @@ fn fee_for(transaction: &Transaction, fee_per_byte: u64) -> Result<u64, TradeErr
         .ok_or(TradeError::Overflow)
 }
 
-fn check_dust(output: &TxOut) -> Result<(), TradeError> {
+pub(crate) fn check_dust(output: &TxOut) -> Result<(), TradeError> {
     let threshold = dust_threshold(output);
     let value = output.value.to_sat();
     if value < threshold {

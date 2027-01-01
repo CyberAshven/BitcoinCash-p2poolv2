@@ -53,6 +53,21 @@ fn a_genesis_share_follows_and_desires_version_one() {
     );
 }
 
+/// Every rule stays when a later version adds one.
+#[test]
+fn every_version_from_4_on_carries_signed_lines() {
+    let carries = |version| {
+        ShareVersion {
+            version,
+            desired_version: version,
+        }
+        .carries_signed_lines()
+    };
+    assert!(!carries(BCH_SHARE_VERSION_4 - 1));
+    assert!(carries(BCH_SHARE_VERSION_4));
+    assert!(carries(BCH_SHARE_VERSION_4 + 1));
+}
+
 #[test]
 fn the_vote_span_is_the_oldest_tenth_of_three_days() {
     assert_eq!(SHARE_VERSION_VOTE_DEPTH, 25_920);

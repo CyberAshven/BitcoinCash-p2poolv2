@@ -57,6 +57,12 @@ output (root 1,000) --\
 output (root 5,000) --/                \-> output B (root 1,000)
 ```
 
+The one exception on Bitcoin Cash is a transaction signed as a line of text,
+which no share can carry yet
+([Moving shares by signing a line of text](signed-lines.md)). It moves shares
+one by one: output `i` keeps the root height of input `i`, and holds no more
+units.
+
 Wallets that split and merge share outputs must choose inputs with care, and
 should warn before a merge shortens an output's life. An output whose
 ancestry a node could not resolve when it stored it is refused as a spend

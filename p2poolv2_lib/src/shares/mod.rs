@@ -10,6 +10,7 @@ pub mod bch_coinbase;
 pub mod bch_genesis;
 pub mod bch_headers;
 pub mod bch_htlc;
+pub mod bch_message_spend;
 pub mod bch_payout_covenant;
 pub mod bch_schnorr;
 pub mod bch_script;

@@ -461,7 +461,9 @@ this fork's own interpreter (`shares/bch_script.rs`), not `bitcoinconsensus`;
 the script and output rules are on
 [Share transactions](../sharechain/transactions.md).
 `p2poolv2_cli bch-trade` builds and signs those transactions with a key the
-owner's wallet exports.
+owner's wallet exports. Share version 4, which no node asks for yet, lets the
+wallet sign a line of text instead, so that the key stays in it
+([Moving shares by signing a line of text](../sharechain/signed-lines.md)).
 
 ### `p2p=self`
 

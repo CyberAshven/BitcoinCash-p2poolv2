@@ -4,8 +4,8 @@
 
 //! Bitcoin Cash script checks for share-chain transactions.
 //!
-//! The share chain accepts two spends and nothing else, which is stricter
-//! than Bitcoin Cash and never looser:
+//! The share chain accepts two spends here and nothing else, which is
+//! stricter than Bitcoin Cash and never looser:
 //!
 //! - **P2PKH.** A share coinbase pays its owner's 25-byte
 //!   `OP_DUP OP_HASH160 <20 bytes> OP_EQUALVERIFY OP_CHECKSIG` script, spent
@@ -41,10 +41,14 @@
 //!   are rejected.
 //! - The script code a contract signature commits to is the redeem script.
 //! - Inputs carry no witness, because Bitcoin Cash has no witness data.
+//!
+//! From share version 4 on a wallet's signature of a line of text moves shares
+//! too: [`bch_message_spend`](crate::shares::bch_message_spend).
 
 use crate::shares::bch_htlc::{
     HtlcContract, LOCKTIME_THRESHOLD, SECRET_LENGTH, minimal_pushes, p2sh32_hash,
 };
+use crate::shares::bch_message_spend::MessageSpendError;
 use crate::shares::bch_sighash::{self, SighashError, SighashType};
 use bitcoin::consensus::encode::VarInt;
 use bitcoin::hashes::{Hash, hash160, sha256, sha256d};
@@ -186,12 +190,20 @@ pub enum BchScriptError {
     /// The transaction's lock time is not yet reached at the including height.
     #[error("transaction lock time {lock_time} is not final at share height {block_height}")]
     NotFinal { lock_time: u32, block_height: u32 },
+    /// A transaction signed as a line of text breaks a rule of its own.
+    #[error("{0}")]
+    Message(MessageSpendError),
 }
 
 /// Check every input of a non-coinbase Bitcoin Cash share transaction.
 ///
 /// `spent_outputs` holds one `(input_index, output)` pair per input, in
 /// input order, as `ChainStoreHandle::get_all_prevouts` returns them.
+///
+/// The check a share asks for is
+/// [`bch_message_spend::verify_transaction`](crate::shares::bch_message_spend::verify_transaction),
+/// which knows the share's version and comes here for all but the
+/// transactions signed as a line of text.
 pub fn verify_transaction(
     transaction: &Transaction,
     spent_outputs: &[(usize, TxOut)],

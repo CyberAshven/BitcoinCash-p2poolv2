@@ -235,7 +235,9 @@ OP_EQUALVERIFY OP_CHECKSIG
 
 Bytes, with the refund height as a minimal script number of `n` bytes
 (1 to 4); the script is 93 + `n` bytes, 96 for any height from 32,768 to
-8,388,607, locked behind a P2SH32 output:
+8,388,607, locked behind a P2SH32 output. A refund height is 17 to 499,999,999:
+script has an opcode of its own for 1 to 16, and from 500,000,000 on a lock time
+is a time and not a height.
 
 ```text
 63 82 01 20 88 a8 20 <32-byte secret hash> 88 76 a9 14 <20-byte claim key hash>
@@ -350,7 +352,9 @@ since block 332,450: one lock unit is ten one-minute blocks.
 
 4. **Seller locks the shares** from a mature output (100 shares deep), the
    coin at input 0 and the contract at output 0, so the right moves into the
-   contract and the seller keeps holding it:
+   contract and the seller keeps holding it. First the seller checks the expiry
+   as in step 5: a refund that opens after the output has expired brings nothing
+   back.
 
    ```sh
    p2poolv2_cli bch-trade lock --chain share --network chipnet \
@@ -488,12 +492,14 @@ On Bitcoin Cash only; Bitcoin keeps upstream's rules.
 | `p2poolv2_cli bch-trade claim` | Signs a claim with the secret |
 | `p2poolv2_cli bch-trade refund` | Signs a refund and prints `valid_from_height` |
 | `p2poolv2_cli bch-trade extract-secret` | Reads the secret from a counterparty's claim |
+| `p2poolv2_cli bch-trade line` | For a key that stays in its wallet: prints the line of text the wallet signs to give, lock, claim or take back shares, and with the signature the transaction. The share chain does not accept it yet ([Moving shares by signing a line of text](../sharechain/signed-lines.md)) |
 | `p2poolv2_cli transactions submit` | Hands a signed share transaction to a node, which checks, relays and mines it (`POST /share_transaction`) |
 
 Keys come from `--wif-file` or a hidden prompt, the secret from
 `--secret-file` or a prompt, never from the command line, and the tools
 generate neither. Library: `shares::bch_htlc` (template), `shares::bch_trade`
-(building and signing), `shares::bch_script` (share-chain validation).
+(building and signing), `shares::bch_script` (share-chain validation),
+`shares::bch_message_spend` (signed lines).
 
 ## Limits and tests
 
