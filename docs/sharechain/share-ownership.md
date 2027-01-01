@@ -184,17 +184,15 @@ So who buys one share mostly gets nothing and sometimes a whole payment. Who
 holds many is paid like a miner with as much work.
 
 **Consensus.** A signed line is one more way to unlock an output that exists
-already. It would come by vote, as a share version of its own, and every older
-share stays valid. A node that does not know it refuses such a share, so all
-nodes have to update before the vote is through. A token beside a share that
+already. It comes by vote, as share version 4, and every older share stays
+valid. A node that does not know it refuses such a share, so all nodes have to
+update before the vote is through. A token beside a share that
 its key still owns would make the validity of a share depend on transactions of
 another chain, which nothing does today.
 
 ## Still open
 
-- Switching the rule for signed lines on. That is a change of its own, after
-  which the shares vote.
-- OPTN and Paytaca with a real wallet, before that.
+- OPTN and Paytaca with a real wallet.
 - A page on which the connected wallet moves shares, for the visitors of a
   public node too. Today a command writes the line, and only a node's own login
   hands in the transaction.
