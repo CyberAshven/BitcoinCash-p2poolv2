@@ -248,11 +248,11 @@ fn shares_table(view: &GiveView, choice: &Choice, has_boxes: bool) -> Html {
             }
         }
         div.table-x {
-            table.table {
+            table.table.shares-to-give {
                 thead {
                     tr {
                         @if has_boxes { th { "Give" } }
-                        th { "Height" } th { "Share" } th { "Difficulty" } th { "Paid now" } th { "Can move for" }
+                        th { "Height" } th { "Paid now" } th { "Can move for" } th { "Difficulty" } th { "Share" }
                     }
                 }
                 tbody { @for share in &choice.shares { (share_row(share, choice, has_boxes)) } }
@@ -283,13 +283,13 @@ fn share_row(share: &ShareOutput, choice: &Choice, has_boxes: bool) -> Html {
                 }
             }
             td { (height) }
-            td { @if let Some(right) = right { (share_link(&right.share_hash)) } }
-            td.mono { @if let Some(right) = right { (difficulty_of(&right.share_work)) } }
             td { @if right.is_some_and(|right| right.paid_by_window) { "yes" } @else { "no" } }
             td {
                 @if let Some(obstacle) = obstacle { (obstacle) }
                 @else if let Some(last) = share.last_spendable_height { (time_left(last, choice.next_height)) }
             }
+            td.mono { @if let Some(right) = right { (difficulty_of(&right.share_work)) } }
+            td { @if let Some(right) = right { (share_link(&right.share_hash)) } }
         }
     }
 }
@@ -318,18 +318,18 @@ fn sign(view: &GiveView, signing: &Signing) -> Html {
             @if let Some(newest) = signing.newest { input type="hidden" name="newest" value=(newest); }
             @for share in &signing.shares { input type="hidden" name="share" value=(share); }
             p { strong { "1. Sign this line in your wallet" } }
-            p.form-note { span.mono { (signing.line) } }
+            p.line-to-sign.mono { (signing.line) }
+            p { "Sign it with this address: " code { (signing.sign_with) } }
             p {
-                "Sign it with the address " code { (signing.sign_with) } ". In Electron Cash that is \"Sign/Verify "
-                "Message\" in the \"Tools\" menu: paste the line and the address, then press \"Sign\"."
+                "In Electron Cash that is \"Sign/Verify Message\" in the \"Tools\" menu: paste the line and the "
+                "address, then press \"Sign\"."
             }
             p {
-                "Read the line in the wallet first. It has to give "
-                (count_of(signing.heights.len() as u64, "share")) " to " code { (signing.to) }
-                ", which a wallet writes as " code { (signing.to_in_a_wallet) } ", and name what you ticked: "
-                "height " (heights.join(", ")) ". A wallet may show a long line only in part, so scroll to its "
-                "end."
+                "Read the line in the wallet first, down to its end: a wallet may show a long line only in part. "
+                "It has to name what you ticked, height " (heights.join(", ")) ", and give "
+                (count_of(signing.heights.len() as u64, "share")) " to this address: " code { (signing.to) }
             }
+            p { "A wallet writes that address like this: " code { (signing.to_in_a_wallet) } }
             p { strong { "2. Paste the signature" } }
             label for="give-signature" { "What the wallet shows after it signed" }
             input #give-signature type="text" name="signature" required autocomplete="off"
@@ -372,7 +372,7 @@ fn sent_answer(sent: &Sent) -> Html {
             "Done.",
             html! {
                 @if let Some((count, receiver)) = moved {
-                    "It moved " (count_of(*count as u64, "share")) " to " code { (receiver) } ". "
+                    "It moved " (count_of(*count as u64, "share")) " to " code { (receiver) } br;
                 }
                 "It is in " a href=(share_href(share)) { "share " (height) } ", with "
                 (count_of(u64::from(*shares_above), "share")) " on top of it. "
