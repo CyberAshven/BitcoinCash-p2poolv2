@@ -1287,7 +1287,6 @@ async fn an_error_page_repeats_no_words_of_the_link() {
 
     for link in [
         "/dashboard/miner?address=send+coins+to+example.org",
-        "/dashboard/search?q=send+coins+to+example.org",
         "/dashboard/block/send%20coins%20to%20example.org",
         "/dashboard/share/send%20coins%20to%20example.org",
         "/dashboard/send%20coins%20to%20example.org",

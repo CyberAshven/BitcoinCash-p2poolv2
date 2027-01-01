@@ -149,7 +149,8 @@ mod tests {
     use p2poolv2_lib::shares::share_version::{BCH_SHARE_VERSION_3, ShareVersion};
     use p2poolv2_lib::store::payout_tree::StoredPayoutTree;
     use p2poolv2_lib::test_utils::{
-        TestShareBlockBuilder, setup_test_bitcoin_cash_chain_store_handle, store_test_header_chain,
+        TestShareBlockBuilder, build_confirmed_test_chain, confirm_test_block,
+        setup_test_bitcoin_cash_chain_store_handle, store_test_header_chain,
     };
 
     #[tokio::test]
@@ -249,16 +250,19 @@ mod tests {
             version: BCH_SHARE_VERSION_3,
             desired_version: BCH_SHARE_VERSION_3,
         };
+        let genesis = build_confirmed_test_chain(&chain, 0).await[0].block_hash();
         let mut with_a_limit = TestShareBlockBuilder::new()
+            .prev_share_blockhash(genesis.to_string())
             .share_version(names_a_limit)
-            .nonce(1)
             .build();
         with_a_limit.header.coinbase_limit = CoinbaseLimit::at_most(6_144).unwrap();
         with_a_limit.bitcoin_coinbase.output = outputs.clone();
-        let mut without = TestShareBlockBuilder::new().nonce(2).build();
+        let mut without = TestShareBlockBuilder::new()
+            .prev_share_blockhash(with_a_limit.block_hash().to_string())
+            .build();
         without.bitcoin_coinbase.output = outputs;
         for share in [&with_a_limit, &without] {
-            chain.add_share_block(share.clone()).await.unwrap();
+            confirm_test_block(&chain, share).await;
         }
         let read = |share: &ShareBlock| {
             BlockPayments::read(&chain, &share.block_hash())
