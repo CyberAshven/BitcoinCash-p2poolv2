@@ -1566,7 +1566,6 @@ pub(crate) fn layout(
                     div.inner {
                         span { "P2Pool v2 · " (site.network) }
                         span { "Rendered by this node in Rust. No scripts, no tracking." }
-                        span { "A trial version. " a href="/source.tar.gz" { "Its source code" } " (AGPL-3.0)" }
                     }
                 }
             }
@@ -2533,9 +2532,8 @@ pub(crate) fn miner(view: &MinerView) -> Html {
                     @if let Some(slice) = slice(report.payout_fraction) {
                         br; small {
                             (fmt_sats(slice))
-                            @if report.payout_level_satoshis.is_some_and(|level| slice < level) {
-                                " on average, paid by a draw"
-                            } @else { " if it were found now" }
+                            @if report.paid_by_draw { " on average, paid by a draw" }
+                            @else { " if it were found now" }
                         }
                     }
                 }))
@@ -5753,6 +5751,7 @@ mod tests {
                 coinbase_value: Some(31_250_000),
                 payout_level: Some(5),
                 payout_level_satoshis: Some(17_472),
+                paid_by_draw: false,
                 expected_payments_a_month: Some(0.043),
                 expected_income_a_month: Some(300_000.0),
                 monthly_swing: Some(0.308),
@@ -5808,6 +5807,7 @@ mod tests {
                 coinbase_value: None,
                 payout_level: None,
                 payout_level_satoshis: None,
+                paid_by_draw: false,
                 expected_payments_a_month: None,
                 expected_income_a_month: None,
                 monthly_swing: None,
@@ -5906,6 +5906,7 @@ mod tests {
                 coinbase_value: Some(12_500),
                 payout_level: None,
                 payout_level_satoshis: None,
+                paid_by_draw: false,
                 expected_payments_a_month: None,
                 expected_income_a_month: None,
                 monthly_swing: None,
@@ -5980,20 +5981,19 @@ mod tests {
         assert!(!page.contains("weight"));
     }
 
-    /// Below its level a miner gets more than its slice, or nothing.
+    /// A draw pays more than the slice, or nothing.
     #[test]
     fn the_miner_page_says_when_a_draw_decides_about_the_payout() {
-        let mut view = weak_miner_view();
-        view.report.payout_level = Some(5);
-        let words_at = |level_satoshis, view: &mut MinerView| {
-            view.report.payout_level_satoshis = Some(level_satoshis);
-            let page = miner(view).into_string();
+        let words_when = |paid_by_draw| {
+            let mut view = weak_miner_view();
+            view.report.paid_by_draw = paid_by_draw;
+            let page = miner(&view).into_string();
             let (_, rest) = page.split_once("2,500 sats").expect("the slice is shown");
             rest.split('<').next().unwrap().to_string()
         };
 
-        assert_eq!(words_at(2_500, &mut view), " if it were found now");
-        assert_eq!(words_at(2_501, &mut view), " on average, paid by a draw");
+        assert_eq!(words_when(false), " if it were found now");
+        assert_eq!(words_when(true), " on average, paid by a draw");
     }
 
     #[test]

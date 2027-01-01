@@ -56,6 +56,17 @@ const HEADER_TIME_DISORDER_SECS: u32 = 24 * 3600;
 /// (`BCHN_FINALIZATION_TICKS`).
 const DEEPEST_REORG_BLOCKS: u64 = 100;
 
+/// Where a pool block ended a round, as the work of the share chain up to
+/// there.
+#[derive(Debug, Clone, Copy)]
+enum RoundEnd {
+    /// At its own share.
+    AtShare(Work),
+    /// At the confirmed height kept when the block reset the running counter,
+    /// as its own share is not in the share chain.
+    AtReset(Work),
+}
+
 /// A Bitcoin Cash block candidate, accepted only after BCHN verification.
 ///
 /// Candidate and accepted column families use the same key and value
@@ -564,6 +575,12 @@ impl Store {
     /// not say which came first. One below a block that says it is passed
     /// over, as it was normally found earlier.
     ///
+    /// A block whose work does not count was found later than the one asked
+    /// about, as its share shows. The height of a reset shows no such thing: the
+    /// share chain can have gone over to other shares since, or a share was
+    /// confirmed between the reset and the reading of the height. Then it is as
+    /// if the block said nothing.
+    ///
     /// After a reorganisation of the Bitcoin Cash chain a later find can lie
     /// below an earlier one, so the greatest work among the blocks down to
     /// `reorg_blocks` heights below the first that counts is the newest. Each
@@ -597,16 +614,16 @@ impl Store {
         {
             let found_block = decode_found_block(key, value)?;
             match self.work_at_round_end(&found_block)? {
-                Some(work) if counts(work) => {
+                Some(RoundEnd::AtShare(work) | RoundEnd::AtReset(work)) if counts(work) => {
                     newest = Some(
                         newest.map_or((found_block.bitcoin_height, work), |(height, greatest)| {
                             (height, greatest.max(work))
                         }),
                     );
                 }
-                Some(_) => {}
-                None if newest.is_some_and(|(height, _)| found_block.bitcoin_height < height) => {}
-                None => return Ok(None),
+                Some(RoundEnd::AtShare(_)) => {}
+                _ if newest.is_some_and(|(height, _)| found_block.bitcoin_height < height) => {}
+                _ => return Ok(None),
             }
             iterator.prev();
         }
@@ -619,22 +636,24 @@ impl Store {
         }
     }
 
-    /// The share chain's work where `found_block` ended a round: at its share,
-    /// or for a block without one at the height of the confirmed chain kept
-    /// when it reset the running counter. `None` when this node has neither,
-    /// or has gone over to a confirmed chain that does not reach that height.
+    /// Where `found_block` ended a round: at its share, or for a block without
+    /// one at the height of the confirmed chain kept when it reset the running
+    /// counter. `None` when this node has neither, or has gone over to a
+    /// confirmed chain that does not reach that height.
     ///
     /// A block has no share in the share chain when its hash met a
     /// minimum-difficulty target and was too weak for one.
-    fn work_at_round_end(&self, found_block: &FoundBlock) -> Result<Option<Work>, StoreError> {
+    fn work_at_round_end(&self, found_block: &FoundBlock) -> Result<Option<RoundEnd>, StoreError> {
         if let Some(work) = self.share_chain_work(&found_block.share_blockhash)? {
-            return Ok(Some(work));
+            return Ok(Some(RoundEnd::AtShare(work)));
         }
         let Some(height) = self.get_effort_reset_height(&found_block.bitcoin_blockhash)? else {
             return Ok(None);
         };
         match self.get_confirmed_at_height(height) {
-            Ok(share_blockhash) => self.share_chain_work(&share_blockhash),
+            Ok(share_blockhash) => Ok(self
+                .share_chain_work(&share_blockhash)?
+                .map(RoundEnd::AtReset)),
             Err(StoreError::NotFound(_)) => Ok(None),
             Err(error) => Err(error),
         }

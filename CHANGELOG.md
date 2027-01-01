@@ -207,8 +207,10 @@ genesis re-pin.
 - What each share of a miner adds to its next payout, in satoshis, on the
   node's own pages. They listed two weights of 14 and 15 digits instead, in two
   different units. `GET /miner` gives `coinbase_value` and each share's
-  `payout_fraction` for it. Below the miner's payout level the page says that
-  this is an average, and that a draw pays it.
+  `payout_fraction` for it. Where a draw decides about a slice below the
+  miner's payout level the page says so, and that this is an average.
+  `GET /miner` says it as `paid_by_draw`: a miner alone at its level is paid
+  its slice by every block.
 - The node's Help page answers what a new miner asks: whether the miner works,
   when it is paid and how much, what shares, the window, uncles, weak shares
   and the payout draw are, and who holds the money. The overview of a node
@@ -947,7 +949,8 @@ genesis re-pin.
   nginx's own error page and stay there. It goes out as a `503`, because
   Cloudflare puts a page of its own in the place of a `502` or `504`.
 - A node waits at start for a Bitcoin Cash node that cannot be reached, that is
-  still loading, that refuses its login or its address, or that is on another
+  still loading, that refuses its login or its address, whose release is too old
+  for its network, for which BCHN switches its RPC off, or that is on another
   chain. It starts nothing that mines meanwhile, `/health` stays at `503`, and
   the dashboard and the log say what is wrong and what to do. It used to exit,
   and under systemd the unit had failed for good after half a minute. What
@@ -2196,6 +2199,11 @@ genesis re-pin.
 - The dashboard's error pages no longer repeat the words of the address that was
   asked for. Anybody can make a link, and the page showed its words as the
   node's own.
+- The page of a wallet connection opens only in the browser that began it, which
+  the node knows by a cookie for that one page. Whoever connected a wallet of
+  their own could pass the address of that page on, and who followed it found
+  the settings builder filled in with somebody else's addresses. A browser that
+  takes no cookies connects no wallet; the addresses can be typed in there.
 - A byte of a coinbase tag that is no printable ASCII reads as `?` in the log,
   the API and both dashboards. Another program can write any bytes there, among
   them some that turn the direction of a text or steer a terminal.

@@ -854,6 +854,66 @@ async fn test_effort_after_a_missing_share_begins_at_the_height_of_its_reset() {
     assert!((after_it_work - 2.0 * share_difficulty).abs() < 1e-6);
 }
 
+/// The chain can have gone over to other shares after a block without one reset
+/// the counter, the node heard of that block late, or a share was confirmed
+/// before it read the height of the reset. Then the next find can lie at that
+/// height, and nothing says how much of the work was for which: counted from the
+/// find before, it would have the work for both.
+#[tokio::test]
+async fn test_effort_of_a_find_at_the_height_of_an_earlier_reset_is_the_snapshot() {
+    let snapshot = EffortSnapshot {
+        work: 77.0,
+        network_difficulty: Some(447_000.0),
+    };
+    let next_after = async |without_share_height: u64, next_share_height: usize| {
+        let (chain_store, _temp_dir) =
+            setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+        let mut shares = build_confirmed_test_chain(&chain_store, 5).await;
+        let store = chain_store.store_handle().store();
+        let first = FoundBlock {
+            share_blockhash: shares[1].block_hash(),
+            ..accepted_block(100)
+        };
+        let without_share = FoundBlock {
+            bitcoin_blockhash: BlockHash::from_byte_array([0x44; 32]),
+            ..accepted_block(without_share_height)
+        };
+        assert!(store.record_accepted_found_block(&first).unwrap());
+        assert!(store.record_accepted_found_block(&without_share).unwrap());
+        store
+            .set_accepted_found_block_effort(&without_share.bitcoin_blockhash, snapshot)
+            .unwrap();
+        let sixth = TestShareBlockBuilder::new()
+            .prev_share_blockhash(shares[5].block_hash().to_string())
+            .time(1_700_000_006)
+            .build();
+        confirm_test_block(&chain_store, &sixth).await;
+        shares.push(sixth);
+        let next = FoundBlock {
+            share_blockhash: shares[next_share_height].block_hash(),
+            ..accepted_block(102)
+        };
+        assert!(store.record_accepted_found_block(&next).unwrap());
+        store
+            .set_accepted_found_block_effort(&next.bitcoin_blockhash, snapshot)
+            .unwrap();
+        let found_blocks = store.get_found_blocks().unwrap();
+        let next = found_blocks
+            .iter()
+            .find(|block| block.bitcoin_blockhash == next.bitcoin_blockhash);
+        let share_difficulty = Target::from_compact(shares[1].header.bits).difficulty_float();
+        (next.unwrap().effort.unwrap(), share_difficulty)
+    };
+
+    let (above_the_reset, share_difficulty) = next_after(101, 6).await;
+    let (at_the_reset, _) = next_after(101, 5).await;
+    let (at_one_height, _) = next_after(102, 5).await;
+
+    assert!((above_the_reset.work - share_difficulty).abs() < 1e-6);
+    assert_eq!(at_the_reset, snapshot);
+    assert_eq!(at_one_height, snapshot);
+}
+
 /// Another node's find has no snapshot here, so after a block without a share
 /// its effort is not known.
 #[tokio::test]

@@ -70,19 +70,20 @@ or Pickaxe sends the identity to the instance.
 The builder's buttons "Fill in with WizardConnect" and "Fill in with
 WalletConnect" read both addresses from the miner's wallet instead. The
 instance asks the wallet for its addresses and for no signature, and then ends
-the connection. An address with shares in the pool in the last week stays
-their owner; otherwise the wallet's first receiving address is paid and its
-second owns the shares. A share counts for this about 17 minutes after it was
-found, so a miner whose first shares are newer types the two addresses in.
-After a start the instance connects no wallet here until it has counted the
-week. That takes a few minutes, and longer in a pool that finds few shares;
-the two addresses can be typed in at any time. A wallet that names one address
-gets it for both; Cashonize names the one its user picks while pairing over
-WalletConnect. With WizardConnect the instance learns every receiving and
-change address of the wallet, later ones too, so on an instance that should
-not know them the two addresses are better typed in. The buttons are there
-while the instance's out-of-band service is on, and not at an instance that
-sets `miner_address`.
+the connection. The page that shows them opens only in the browser whose button
+was pressed, which the instance knows by a cookie. An address with shares in
+the pool in the last week stays their owner; otherwise the wallet's first
+receiving address is paid and its second owns the shares. A share counts for
+this about 17 minutes after it was found, so a miner whose first shares are
+newer types the two addresses in. After a start the instance connects no wallet
+here until it has counted the week. That takes a few minutes, and longer in a
+pool that finds few shares; the two addresses can be typed in at any time. A
+wallet that names one address gets it for both; Cashonize names the one its
+user picks while pairing over WalletConnect. With WizardConnect the instance
+learns every receiving and change address of the wallet, later ones too, so on
+an instance that should not know them the two addresses are better typed in.
+The buttons are there while the instance's out-of-band service is on, and not
+at an instance that sets `miner_address`.
 
 Firmware that cuts a password short can send `p2p=self`, which stands for the
 payout address's own key ([Miner options](miner-options.md#options)).

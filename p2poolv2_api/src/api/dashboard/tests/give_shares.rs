@@ -425,8 +425,25 @@ async fn a_wrong_address_can_be_corrected_in_the_form() {
     let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
     let (status, page) = node.open("?from=bchtest%3Aqwrong").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(page.contains("bchtest:qwrong"), "{page}");
     assert!(page.contains(r#"name="from""#));
+    assert!(page.contains(r#"value="bchtest:qwrong""#), "{page}");
+}
+
+/// Anybody can make a link, and its words would stand there as this node's.
+#[tokio::test]
+async fn what_is_wrong_with_a_link_is_said_without_its_words() {
+    let node = GivingNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    for link in [
+        "?from=send+coins+to+example.org",
+        "?sent=send+coins+to+example.org",
+        "?share=send+coins+to+example.org",
+    ] {
+        let (status, page) = node.open(link).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{link}");
+        //* The field it came from still has it, to be corrected there.
+        let said = page.replace(r#"value="send coins to example.org""#, "");
+        assert!(!said.contains("example.org"), "{link}: {page}");
+    }
 }
 
 /// The wallet signs what this page shows, and the share chain takes only a

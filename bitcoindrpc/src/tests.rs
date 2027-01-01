@@ -1036,6 +1036,22 @@ fn a_node_still_starting_is_transient() {
     assert!(error.is_warming_up());
 }
 
+/// Only an update or a restart changes its answer.
+#[test]
+fn a_node_out_of_date_is_told_by_its_code() {
+    let is_out_of_date = |code| {
+        let error = BitcoindRpcError::RpcError {
+            code,
+            message: "RPC is disabled.".to_string(),
+        };
+        assert!(!error.is_transient());
+        error.is_out_of_date()
+    };
+    assert!(!is_out_of_date(-99));
+    assert!(is_out_of_date(-100));
+    assert!(!is_out_of_date(-101));
+}
+
 #[test]
 fn a_cut_off_answer_is_transient() {
     let error = BitcoindRpcError::ParseError {

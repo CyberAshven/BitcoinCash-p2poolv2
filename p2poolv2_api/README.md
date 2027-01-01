@@ -393,6 +393,7 @@ An address with nothing in the window gets zero counts and an empty
 | `payout_fraction` | `number` | `weight` / `window.weight`: its fraction of the next block's PPLNS payout |
 | `coinbase_value`  | `number` | Coinbase value of the current template in satoshis, or `null` without a template |
 | `payout_level`, `payout_level_satoshis` | `number` | Bitcoin Cash: the level its slice of a block is drawn at, and the smallest payment at that level. A share chain address has the level of the payout address its newest entry pays. `null` on Bitcoin, with nothing in the window, and when that payout address receives a donation or fee, which is never drawn |
+| `paid_by_draw`    | `bool`   | Bitcoin Cash: whether a draw decides about its payment in the next block. That is so when its slice is below the level and others have slices below it at that level too; alone there, every block pays it the slice. `false` without a template |
 | `expected_income_a_month` | `number` | Estimated satoshis a month from its own weight, if it keeps the hashrate it had in the window and the chain its difficulty. `null` without a template or a pool hashrate |
 | `expected_payments_a_month` | `number` | Estimated payments a month at `payout_level`, at most one a block. A slice below the level wins as often as its part of what one win pays: the pot of all such slices at that level, shared out in payments of at least the level, or whole when it holds less. The coinbase draws the whole slice of a payout address, so a share chain address has the payments of the payout address that gives its level, also when others mine to it. `null` without a level, a template or a pool hashrate |
 | `monthly_swing`   | `number` | Estimated distance of a month's income from its mean, as a fraction of it, from its credits and its payments a month |
@@ -459,6 +460,7 @@ curl -u user:password 'http://127.0.0.1:46884/miner?address=qze95tc2dqrnltvxfa5y
   "coinbase_value": 250041305,
   "payout_level": 5,
   "payout_level_satoshis": 17472,
+  "paid_by_draw": false,
   "expected_payments_a_month": 441.1745852183273,
   "expected_income_a_month": 1134820536.0531526,
   "hashrate": null,

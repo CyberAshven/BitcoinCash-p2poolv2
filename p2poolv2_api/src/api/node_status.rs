@@ -558,6 +558,7 @@ impl Facts {
             FailureKind::Starting => "Starting",
             FailureKind::LoginRefused => "Login refused",
             FailureKind::AddressRefused => "Access refused",
+            FailureKind::OutOfDate => "Out of date",
             FailureKind::NotUnderstood => "No usable answer",
         };
         let mut message = format!("It {}", failure.kind.advice());

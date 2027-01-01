@@ -137,6 +137,10 @@ fn error_from_failed_response(status_code: u16, body: String) -> BitcoindRpcErro
 /// `RPC_IN_WARMUP`: the node is starting and does not answer yet.
 const RPC_IN_WARMUP: i32 = -28;
 
+/// `RPC_DISABLED`: BCHN has switched its RPC off, because the network's rules
+/// have changed, or soon will, since its release (`src/software_outdated.cpp`).
+const RPC_DISABLED: i32 = -100;
+
 /// `RPC_METHOD_NOT_FOUND`: the node has no RPC of that name.
 const RPC_METHOD_NOT_FOUND: i32 = -32601;
 
@@ -224,6 +228,12 @@ impl BitcoindRpcError {
     /// as one does while it loads its blocks.
     pub fn is_warming_up(&self) -> bool {
         matches!(self, BitcoindRpcError::RpcError { code, .. } if *code == RPC_IN_WARMUP)
+    }
+
+    /// Whether the node answered that it has switched its RPC off because its
+    /// release is out of date, as BCHN does to every request (`RPC_DISABLED`).
+    pub fn is_out_of_date(&self) -> bool {
+        matches!(self, BitcoindRpcError::RpcError { code, .. } if *code == RPC_DISABLED)
     }
 
     /// Whether the node answered that it has no RPC of that name, as BCHD does

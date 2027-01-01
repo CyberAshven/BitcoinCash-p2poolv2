@@ -34,6 +34,7 @@ use p2poolv2_lib::test_utils::{
     setup_test_chain_store_handle, store_test_bch_chain, store_test_header_chain,
     test_bch_prepared,
 };
+use std::collections::HashSet;
 use std::sync::RwLock;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -1103,6 +1104,46 @@ async fn every_page_has_the_menu_and_no_script() {
         assert!(body.contains("=\"/dashboard/search\""), "{path}");
         assert!(body.contains("aria-current=\"page\""), "{path}");
         assert!(!body.contains("<script"), "{path}");
+    }
+}
+
+/// Every link of a page to this node leads to something.
+#[tokio::test]
+async fn no_page_names_an_address_this_node_does_not_have() {
+    let (mut state, _store, _metrics) = build_state(None, Some(BchShareNetwork::Chipnet)).await;
+    let chain = state.chain_store_handle.clone();
+    chain
+        .init_or_setup_genesis(genesis_for_tests())
+        .await
+        .unwrap();
+    let mut window = PplnsWindow::new(Network::Signet);
+    window.update(&chain).unwrap();
+    Arc::get_mut(&mut state).unwrap().pplns_window = Some(Arc::new(MinerWindowSource::new(
+        Arc::new(RwLock::new(window)),
+    )));
+    let mut seen = HashSet::new();
+    for path in [
+        "/dashboard",
+        "/dashboard/shares",
+        "/dashboard/blocks",
+        "/dashboard/miners",
+        "/dashboard/payouts",
+        "/dashboard/peers",
+        "/dashboard/search",
+        "/dashboard/help",
+        "/dashboard/give",
+        "/dashboard/transaction",
+    ] {
+        let (status, page, _) = get(&state, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        for link in page.split(" href=\"/").skip(1) {
+            let (link, _) = link.split_once('"').unwrap();
+            let address = link.split('#').next().unwrap().replace("&amp;", "&");
+            if seen.insert(address.clone()) {
+                let (status, _, _) = get(&state, &format!("/{address}")).await;
+                assert_ne!(status, StatusCode::NOT_FOUND, "/{address} on {path}");
+            }
+        }
     }
 }
 

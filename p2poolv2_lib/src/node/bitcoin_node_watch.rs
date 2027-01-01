@@ -83,6 +83,8 @@ pub enum FailureKind {
     LoginRefused,
     /// It takes no calls from this computer's address.
     AddressRefused,
+    /// It takes no calls any more, because its release is too old.
+    OutOfDate,
     /// Something answers, but not as a full node does.
     NotUnderstood,
 }
@@ -97,6 +99,7 @@ impl From<&BitcoindRpcError> for FailureKind {
                 status_code: 403, ..
             } => Self::AddressRefused,
             error if error.is_warming_up() => Self::Starting,
+            error if error.is_out_of_date() => Self::OutOfDate,
             error if error.is_transient() => Self::Silent,
             _ => Self::NotUnderstood,
         }
@@ -120,6 +123,10 @@ impl FailureKind {
             Self::AddressRefused => {
                 "takes no calls from this computer. Allow its address there (BCHN: rpcallowip in \
                  bitcoin.conf) and restart that node."
+            }
+            Self::OutOfDate => {
+                "has switched its RPC off, because its release is too old for the rules of its \
+                 network. Update it."
             }
             Self::NotUnderstood => {
                 "does not answer as a full node does. Check that url under [bitcoinrpc] is its RPC \
@@ -150,6 +157,7 @@ impl BitcoinNodeFailure {
             FailureKind::Silent => now.saturating_sub(self.since) >= LOST_CONTACT_AFTER.as_secs(),
             FailureKind::LoginRefused
             | FailureKind::AddressRefused
+            | FailureKind::OutOfDate
             | FailureKind::NotUnderstood => true,
         }
     }

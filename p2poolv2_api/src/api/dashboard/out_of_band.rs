@@ -31,6 +31,7 @@ use axum::routing::get;
 use axum::{Extension, Router};
 use bitcoin::Txid;
 use bitcoin::consensus::serialize;
+use connector::{Connector, open_page};
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::bar::Route;
 use p2poolv2_lib::out_of_band::envelope::Note;
@@ -273,9 +274,7 @@ async fn send(
         return match cashconnect::start_operator(out_of_band, &pasted.transactions, choice, network)
             .await
         {
-            Ok(token) => crate::api::dashboard::connector_redirect(&format!(
-                "/dashboard/transaction/cashconnect/{token}"
-            )),
+            Ok(token) => open_page(Connector::CashConnect, &token),
             Err(reason) => error_page(state, ApiError::BadRequest(reason)),
         };
     }
@@ -300,9 +299,7 @@ async fn send(
         )
         .await
         {
-            Ok(token) => crate::api::dashboard::connector_redirect(&format!(
-                "/dashboard/transaction/walletconnect/{token}"
-            )),
+            Ok(token) => open_page(Connector::WalletConnect, &token),
             Err(reason) => error_page(state, ApiError::BadRequest(reason)),
         };
     }
@@ -322,7 +319,7 @@ async fn send(
         return match wizard::start_operator(out_of_band, &pasted.transactions, choice, network)
             .await
         {
-            Ok(token) => crate::api::dashboard::wizard_redirect(&token),
+            Ok(token) => open_page(Connector::Wizard, &token),
             Err(reason) => error_page(state, ApiError::BadRequest(reason)),
         };
     }

@@ -11,10 +11,10 @@
 //! help page with two of the addresses in the builder, as if they had been
 //! typed.
 
-use super::connector::{Connector, JobStatus};
+use super::connector::{Connector, JobStatus, open_page};
 use super::wizard::Pool;
-use super::{PAGE, refuse_other_site, walletconnect, wizard};
-use crate::api::dashboard::{DashboardState, connector_redirect, error_page};
+use super::{refuse_other_site, walletconnect, wizard};
+use crate::api::dashboard::{DashboardState, error_page};
 use crate::api::error::ApiError;
 use axum::Router;
 use axum::extract::{Path, State};
@@ -56,7 +56,7 @@ async fn connect(
         }
     };
     match started {
-        Ok(token) => connector_redirect(&format!("{PAGE}/{}/{token}", connector.path())),
+        Ok(token) => open_page(connector, &token),
         Err(reason) => error_page(state, ApiError::BadRequest(reason)),
     }
 }

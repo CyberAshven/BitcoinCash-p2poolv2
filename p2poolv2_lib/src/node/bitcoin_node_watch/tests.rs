@@ -258,6 +258,10 @@ fn an_error_is_told_apart_by_what_the_operator_can_do() {
         code: -28,
         message: "Loading block index...".to_string(),
     };
+    let too_old = BitcoindRpcError::RpcError {
+        code: -100,
+        message: "RPC is disabled.".to_string(),
+    };
     let another_program = BitcoindRpcError::HttpError {
         status_code: 404,
         message: "<html>Not Found</html>".to_string(),
@@ -272,6 +276,7 @@ fn an_error_is_told_apart_by_what_the_operator_can_do() {
         FailureKind::from(&loading_its_blocks),
         FailureKind::Starting
     );
+    assert_eq!(FailureKind::from(&too_old), FailureKind::OutOfDate);
     assert_eq!(
         FailureKind::from(&another_program),
         FailureKind::NotUnderstood
@@ -294,11 +299,16 @@ fn a_silent_node_has_a_minute_before_it_needs_somebody() {
         kind: FailureKind::LoginRefused,
         ..silent.clone()
     };
+    let out_of_date = BitcoinNodeFailure {
+        kind: FailureKind::OutOfDate,
+        ..silent.clone()
+    };
 
     assert!(!silent.needs_somebody(1_059));
     assert!(silent.needs_somebody(1_060));
     assert!(!starting.needs_somebody(9_000));
     assert!(refused.needs_somebody(1_000));
+    assert!(out_of_date.needs_somebody(1_000));
 }
 
 /// Nothing listens at port 1. Ten minutes pass at once here, so a connection

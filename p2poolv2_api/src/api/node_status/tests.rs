@@ -703,6 +703,27 @@ fn a_bitcoin_node_that_refuses_the_login_is_urgent_and_one_that_starts_is_not() 
     assert_eq!(bitcoin_node.value, "Starting");
 }
 
+/// BCHN takes no calls any more once its release is too old for its network.
+#[test]
+fn a_bitcoin_node_that_is_too_old_is_to_be_updated() {
+    let mut facts = node_in_order();
+    facts.running = None;
+    facts.bitcoin_node.failure = Some(BitcoinNodeFailure {
+        since: NOW,
+        reason: "RPC error -100: RPC is disabled.".to_string(),
+        kind: FailureKind::OutOfDate,
+    });
+    let bitcoin_node = finding(&facts.judge(), "bitcoin_node");
+    assert_eq!(bitcoin_node.level, Level::Urgent);
+    assert_eq!(bitcoin_node.value, "Out of date");
+    assert!(
+        bitcoin_node
+            .message
+            .unwrap()
+            .contains("too old for the rules of its network. Update it.")
+    );
+}
+
 /// It answers and has its whole chain, but not this pool's.
 #[test]
 fn a_bitcoin_node_of_another_chain_is_not_in_order() {

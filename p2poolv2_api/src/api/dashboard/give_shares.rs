@@ -166,7 +166,15 @@ async fn open(
     }
     match owner_key(&order.from, chain.network.share_network()) {
         Ok(owner) => choose(state, &order, owner, None).await,
-        Err(reason) => Ok(reply(state, &order, Step::Ask, Some(reason))),
+        //* The reason repeats the address, and a link can bring any words as one.
+        Err(_) => {
+            let trouble = format!(
+                "That is not an address that can own shares on {}: check it for a mistyped \
+                 character, or ask the wallet for a regular receiving address (q...).",
+                site(state).network
+            );
+            Ok(reply(state, &order, Step::Ask, Some(trouble)))
+        }
     }
 }
 

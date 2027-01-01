@@ -168,6 +168,11 @@ pub struct MinerResponse {
     pub payout_level: Option<u8>,
     /// The smallest payment at `payout_level`, `546 * 2^k` satoshis.
     pub payout_level_satoshis: Option<u64>,
+    /// Whether a draw decides about the payment in the next block: the slice
+    /// is below the level, and so are the slices of others at that level.
+    /// Alone there, every block pays the slice as it is. False without a
+    /// level or a template.
+    pub paid_by_draw: bool,
     /// An estimate of the payments a month this address can expect at
     /// `payout_level`: the pool's blocks a month, from its recent hashrate
     /// and the chain's difficulty, or below its level the part of them whose
@@ -589,6 +594,17 @@ pub(super) enum MinerAddress {
     ShareOwner(ShareOwner),
 }
 
+impl MinerAddress {
+    /// What the window credits to this address, `None` when it has nothing
+    /// there.
+    fn credits_in<'a>(&self, window_credits: &'a WindowCredits) -> Option<&'a MinerCredits> {
+        match self {
+            Self::Payout(address) => window_credits.of_payout_address(address),
+            Self::ShareOwner(owner) => window_credits.by_share_owner.get(owner),
+        }
+    }
+}
+
 /// Returns one miner's shares and weight in the PPLNS window the next share
 /// this node mines would pay.
 ///
@@ -659,6 +675,12 @@ pub(crate) async fn miner_report(
         .get(&response.address)
         .copied();
     response.coinbase_value = template_coinbase_value(state);
+    response.paid_by_draw = miner
+        .credits_in(&snapshot.credits)
+        .zip(response.coinbase_value)
+        .is_some_and(|(credits, coinbase_value)| {
+            is_paid_by_draw(&snapshot.credits, credits, coinbase_value)
+        });
     response.hashrate = rate.map(|stat| stat.hashrate);
     response.recent_window = rate.map(|stat| (stat.count, stat.span_secs));
     Ok(response)
@@ -912,20 +934,18 @@ fn build_response(
     pool_blocks: Option<PoolBlocks>,
     window_span_seconds: Option<u32>,
 ) -> MinerResponse {
-    let (address, address_type, miner_credits) = match miner {
+    let (address, address_type) = match miner {
         MinerAddress::Payout(address) => (
             payout_address_string(address, app_config.cash_network),
             "payout",
-            window_credits.of_payout_address(address),
         ),
         MinerAddress::ShareOwner(owner) => (
             to_address_string(owner, app_config.network, app_config.cash_network),
             "share",
-            window_credits.by_share_owner.get(owner),
         ),
     };
     let no_credits = MinerCredits::default();
-    let miner_credits = miner_credits.unwrap_or(&no_credits);
+    let miner_credits = miner.credits_in(window_credits).unwrap_or(&no_credits);
     let shares = miner_credits
         .credits
         .iter()
@@ -983,6 +1003,7 @@ fn build_response(
         coinbase_value: None,
         payout_level: miner_credits.payout_level,
         payout_level_satoshis: miner_credits.payout_level.map(level_amount),
+        paid_by_draw: false,
         expected_payments_a_month,
         expected_income_a_month,
         monthly_swing,
@@ -993,41 +1014,66 @@ fn build_response(
 }
 
 /// The payments a month of a payee at `level` with `drawn_fraction` of the
-/// window, on the pool's `pool_blocks`: one a block when its slice reaches the
-/// level, and otherwise the part of the blocks whose draw it wins, its slice
-/// over [`drawn_payment`]. None without a slice, as that of a miner who gives
-/// everything away.
+/// window, on the pool's `pool_blocks`.
 fn expected_payments_a_month(
     window_credits: &WindowCredits,
     drawn_fraction: f64,
     level: u8,
     pool_blocks: PoolBlocks,
 ) -> f64 {
-    let slice = pool_blocks.amount_per_block(drawn_fraction);
-    let payment = drawn_payment(window_credits, level, pool_blocks);
     let blocks_a_month = pool_blocks.blocks_per_second * MONTH_SECONDS;
+    let window_satoshis = pool_blocks.amount_per_block(1.0);
+    blocks_a_month * payment_chance(window_credits, drawn_fraction, level, window_satoshis)
+}
+
+/// Whether a draw decides about the payment of a miner with `miner_credits`
+/// in the next block, worth `coinbase_value` satoshis
+/// ([`MinerResponse::paid_by_draw`]).
+fn is_paid_by_draw(
+    window_credits: &WindowCredits,
+    miner_credits: &MinerCredits,
+    coinbase_value: u64,
+) -> bool {
+    let drawn_fraction = fraction(miner_credits.drawn_weight, window_credits.window_weight);
+    miner_credits.payout_level.is_some_and(|level| {
+        let chance = payment_chance(window_credits, drawn_fraction, level, coinbase_value as f64);
+        chance > 0.0 && chance < 1.0
+    })
+}
+
+/// The part of the blocks that pay a payee at `level` with `drawn_fraction`
+/// of the window, when a block gives the whole window `window_satoshis`: all
+/// of them when its slice reaches the level, and otherwise those whose draw
+/// it wins, its slice over [`drawn_payment`]. None without a slice, as that
+/// of a miner who gives everything away.
+fn payment_chance(
+    window_credits: &WindowCredits,
+    drawn_fraction: f64,
+    level: u8,
+    window_satoshis: f64,
+) -> f64 {
+    let slice = drawn_fraction * window_satoshis;
+    let payment = drawn_payment(window_credits, level, window_satoshis);
     if slice <= 0.0 {
         0.0
     } else if slice >= level_amount(level) as f64 || slice >= payment {
-        blocks_a_month
+        1.0
     } else {
-        blocks_a_month * slice / payment
+        slice / payment
     }
 }
 
-/// What one win in the draw at `level` pays in each of the pool's
-/// `pool_blocks`, in satoshis: the slices below the level of all its payees
+/// What one win in the draw at `level` pays in a block that gives the whole
+/// window `window_satoshis`: the slices below the level of all its payees
 /// make one pot, which `draw_group` pays out in as many parts of at least the
 /// level as it holds, or whole when it holds less than one.
-fn drawn_payment(window_credits: &WindowCredits, level: u8, pool_blocks: PoolBlocks) -> f64 {
+fn drawn_payment(window_credits: &WindowCredits, level: u8, window_satoshis: f64) -> f64 {
     let level_satoshis = level_amount(level) as f64;
     let pot: f64 = window_credits
         .by_payout_address
         .values()
         .filter(|payee| payee.payout_level == Some(level))
-        .map(|payee| {
-            pool_blocks.amount_per_block(fraction(payee.weight, window_credits.window_weight))
-        })
+        .map(|payee| fraction(payee.weight, window_credits.window_weight) * window_satoshis)
         .filter(|slice| *slice < level_satoshis)
         .sum();
     pot / (pot / level_satoshis).floor().max(1.0)
@@ -1115,6 +1161,7 @@ mod tests {
     use p2poolv2_lib::shares::bch_headers::BchHeaderRules;
     use p2poolv2_lib::shares::share_block::ShareBlock;
     use p2poolv2_lib::shares::share_version::BCH_SHARE_VERSION;
+    use p2poolv2_lib::stratum::work::block_template::BlockTemplate;
     use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
     use p2poolv2_lib::test_utils::{
         PUBKEY_G, TestShareBlockBuilder, genesis_for_tests, setup_test_chain_store_handle,
@@ -1130,7 +1177,8 @@ mod tests {
     use p2poolv2_lib::shares::share_commitment::ShareCommitment;
     use p2poolv2_lib::stratum::sv2::preparation::prepare_coinbase;
     use p2poolv2_lib::test_utils::{
-        test_bch_job_token_and_template, test_bch_prepared, test_share_chain_id,
+        test_bch_job_token_and_template, test_bch_prepared, test_bch_prepared_for_template,
+        test_share_chain_id,
     };
     use std::collections::HashMap;
     use tokio::sync::{oneshot, watch};
@@ -2332,6 +2380,93 @@ mod tests {
         assert!((payments - 30.0).abs() < 1e-9, "{payments}");
     }
 
+    /// A hundredth of the next block, just below level 5's 17,472 satoshis and
+    /// just at them: a draw decides about the smaller slice when others have as
+    /// little. Alone, it wins every time.
+    #[test]
+    fn a_draw_decides_about_the_next_payment_only_among_several() {
+        let payee = |key_hash_byte| {
+            PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([key_hash_byte; 20]),
+                Network::Regtest,
+            ))
+        };
+        let is_drawn = |weight: u128, others: &[u8], coinbase_value| {
+            let credits = MinerCredits {
+                weight,
+                drawn_weight: weight,
+                payout_level: Some(5),
+                ..MinerCredits::default()
+            };
+            let credits_of = |byte: &u8| (payee(*byte), credits.clone());
+            let window_credits = WindowCredits {
+                anchor_height: 200,
+                newest_height: Some(100),
+                oldest_height: Some(0),
+                window_share_count: 101,
+                window_weight: 100,
+                weight_scale: 1,
+                by_payout_address: [&[0x55], others].concat().iter().map(credits_of).collect(),
+                by_share_owner: HashMap::new(),
+            };
+            is_paid_by_draw(&window_credits, &credits, coinbase_value)
+        };
+
+        assert!(is_drawn(1, &[0x66], 1_747_199));
+        assert!(!is_drawn(1, &[0x66], 1_747_200), "at the level");
+        assert!(!is_drawn(1, &[], 1_747_199), "alone at its level");
+        assert!(!is_drawn(0, &[0x66], 1_747_199), "nothing to be paid");
+    }
+
+    /// Two shares of one second tell no hashrate, and no estimate goes without
+    /// one. Whether a draw decides is known all the same.
+    #[tokio::test]
+    async fn the_draw_is_named_without_a_pool_hashrate() {
+        let genesis = bitcoin_cash_genesis();
+        let window = Arc::new(RwLock::new(
+            PplnsWindow::new(Network::Signet)
+                .for_chain(Chain::BitcoinCash)
+                .with_weak_ceiling(genesis.header.bits),
+        ));
+        let (mut state, _temp_dir) = build_test_state(
+            BitcoinCashNetwork::Chipnet.legacy_network(),
+            Some(BchShareNetwork::Chipnet),
+            Some(window),
+        )
+        .await;
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis.clone())
+            .await
+            .unwrap();
+        let payout_address = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x55; 20]),
+            Network::Bitcoin,
+        ));
+        let share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(genesis.block_hash().to_string())
+            .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+            .payout_address(payout_address.clone())
+            .payout_level(MIN_PAYOUT_LEVEL)
+            .build();
+        confirm_share(&state, &share).await;
+        update_window(&state);
+        let (_, template) = test_bch_job_token_and_template();
+        let template = BlockTemplate {
+            coinbasevalue: level_amount(MIN_PAYOUT_LEVEL),
+            ..(*template).clone()
+        };
+        let work = test_bch_prepared_for_template(template);
+        Arc::get_mut(&mut state).unwrap().node_watch.work = watch::channel(Some(work)).1;
+        let address = payout_address_string(&payout_address, Some(BchShareNetwork::Chipnet));
+
+        let report = miner_report(&state, &address, 1).await.unwrap();
+
+        assert!(report.payout_fraction > 0.0 && report.payout_fraction < 1.0);
+        assert_eq!(report.expected_payments_a_month, None);
+        assert!(report.paid_by_draw);
+    }
+
     /// Its shares give it a payout level and everything they earn to somebody
     /// else, and no other payee is drawn at that level: the pot is empty.
     #[test]
@@ -2405,15 +2540,9 @@ mod tests {
             by_share_owner: HashMap::new(),
         };
 
-        let pool_blocks = PoolBlocks {
-            coinbase_value: 1_000_000,
-            blocks_per_second: ONE_BLOCK_A_DAY,
-            slice_growth: 1.0,
-        };
-
-        let at_level_6 = drawn_payment(&window_credits, 6, pool_blocks);
+        let at_level_6 = drawn_payment(&window_credits, 6, 1_000_000.0);
         assert!((at_level_6 - 54_000.0).abs() < 1e-6, "{at_level_6}");
-        let at_level_5 = drawn_payment(&window_credits, 5, pool_blocks);
+        let at_level_5 = drawn_payment(&window_credits, 5, 1_000_000.0);
         assert!((at_level_5 - 25_500.0).abs() < 1e-6, "{at_level_5}");
     }
 
@@ -2448,13 +2577,7 @@ mod tests {
             by_share_owner: HashMap::new(),
         };
 
-        let pool_blocks = PoolBlocks {
-            coinbase_value: 305_175,
-            blocks_per_second: ONE_BLOCK_A_DAY,
-            slice_growth: 1.0,
-        };
-
-        let payment = drawn_payment(&window_credits, 7, pool_blocks);
+        let payment = drawn_payment(&window_credits, 7, 305_175.0);
 
         assert!((payment - 7_124.0).abs() < 1e-6, "{payment}");
     }

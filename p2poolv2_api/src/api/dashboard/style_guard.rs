@@ -683,6 +683,7 @@ fn miner_report(shares: Vec<MinerShare>) -> MinerResponse {
         coinbase_value: Some(312_500_000),
         payout_level: Some(5),
         payout_level_satoshis: Some(17_472),
+        paid_by_draw: false,
         expected_payments_a_month: Some(4.5),
         expected_income_a_month: Some(78_624.0),
         monthly_swing: Some(0.25),
