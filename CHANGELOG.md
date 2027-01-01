@@ -85,7 +85,8 @@ genesis re-pin.
   it such a transaction stays invalid. The line names every share by its height,
   and each keeps that height when it moves. `p2poolv2_cli bch-trade line` prints
   the line to sign and, with the wallet's signature, the transaction
-  (`docs/sharechain/signed-lines.md`).
+  (`docs/sharechain/signed-lines.md`). The pages that show a line to sign for an
+  out-of-band transaction name the words of the lines that move shares.
 - The WASM dashboard polls its overview panels on the 30-second timer and
   its visible chart tab on a 60-second timer, so hidden chart resources are
   not fetched. `/sharechain` is polled only on the Sharechain tab,

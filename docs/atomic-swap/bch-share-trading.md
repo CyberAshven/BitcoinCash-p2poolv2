@@ -352,7 +352,9 @@ since block 332,450: one lock unit is ten one-minute blocks.
 
 4. **Seller locks the shares** from a mature output (100 shares deep), the
    coin at input 0 and the contract at output 0, so the right moves into the
-   contract and the seller keeps holding it:
+   contract and the seller keeps holding it. First the seller checks the expiry
+   as in step 5: a refund that opens after the output has expired brings nothing
+   back.
 
    ```sh
    p2poolv2_cli bch-trade lock --chain share --network chipnet \

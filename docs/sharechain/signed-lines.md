@@ -10,28 +10,40 @@ share away or to sell it, that key signs a
 Bitcoin Cash transactions. So the miner has to take the key out of the wallet
 ([Trading shares for BCH](../atomic-swap/bch-share-trading.md#tools)).
 
-Every wallet signs a line of text, though. From share version 4 on, a share
+Many wallets sign a line of text, though. From share version 4 on, a share
 may carry a transaction whose owner signed one line that says in plain words
 what the transaction does. Whatever signature was valid before stays valid.
 
 ## The lines
 
 ```text
-P2Pool BCH mainnet (e51d6c0a): give 3 of my shares (height 4100, 4250, 4175) to p2pool:q..., fee 0 of 300000000 share units, digest <64 hex>
-P2Pool BCH mainnet (e51d6c0a): lock 3 of my shares (height 4100, 4250, 4175) for p2pool:q... to claim with the secret whose SHA256 is <64 hex>, or for me to take back above share height 67280, fee 0 of 300000000 share units, digest <64 hex>
-P2Pool BCH mainnet (e51d6c0a): claim 3 of the shares locked for me (height 4100, 4250, 4175), fee 0 of 300000000 share units, digest <64 hex>
-P2Pool BCH mainnet (e51d6c0a): take back 3 of the shares I locked (height 4100, 4250, 4175), fee 0 of 300000000 share units, digest <64 hex>
+P2Pool BCH mainnet (e51d6c0a): give 3 of my shares to p2pool:q..., fee 0 of 300000000 share units, height 4100, 4250, 4175, digest <64 hex>
+P2Pool BCH mainnet (e51d6c0a): lock 3 of my shares for p2pool:q... to claim with the secret whose SHA256 is <64 hex>, or for me to take back above share height 67280, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest <64 hex>
+P2Pool BCH mainnet (e51d6c0a): claim 3 of the shares locked for me, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest <64 hex>
+P2Pool BCH mainnet (e51d6c0a): take back 3 of the shares I locked, fee 0 of 300000000 share units, height 4100, 4250, 4175, digest <64 hex>
 ```
 
 - **The network** is `mainnet`, `chipnet`, `regtest` or `scalenet`. The genesis
   tag after it is the first eight digits of the genesis share's hash, as the
   hash is displayed.
 - **The number of shares** is the number of outputs spent, also when it is one.
-- **The heights** name each of them, in the order of the inputs: its
-  [root height](spending-outputs.md), the height of the share whose coinbase its
-  units came from. For a share that never moved, that is its own height.
+- **The address** in a gift or a lock is the receiver's
+  [share address](../architecture/address-format.md#bitcoin-cash) with its
+  prefix: `p2pool:`, on chipnet `tp2pool:`, on regtest `rp2pool:` and on
+  scalenet `sp2pool:`.
+- **The hash of the secret** is written in the order SHA256 gives it, not
+  reversed.
 - **The fee** is the share units the transaction burns, out of all it spends. A
   share is mined with 100,000,000 of them.
+- **The heights** name each share, in the order of the inputs: its
+  [root height](spending-outputs.md), the height of the share whose coinbase its
+  units came from. For a share that never moved, that is its own height. The
+  word is `height` for one share and for many.
+
+Only the digest stands behind the heights. Whoever builds the transaction
+decides how many shares it names, and a wallet may show only the start of a
+line. In this order more shares never push the receiver or the way back out of
+sight.
 
 Every node writes the line itself, from the transaction and from what it has
 stored of the shares it spends, and looks which key signed it. A page that shows
@@ -45,7 +57,8 @@ break.
 ## The rule
 
 A transaction is signed as a line when the unlocking script of its first input
-is one of these, with pushes only and each in its shortest form:
+is one of these, with pushes only and each in its shortest form. For a gift, its
+first output has to pay a share address too.
 
 | Action | Every output spent | First unlocking script | Every output made |
 |---|---|---|---|
@@ -81,9 +94,10 @@ SigCheck for each input ([Share transactions](transactions.md#rules)).
 
 **The outputs it makes:** output `i` keeps the root height of the output that
 input `i` spends, where any other transaction gives all its outputs the
-[lowest one](spending-outputs.md#merging-outputs). The first unlocking script
-and the number of outputs alone decide which of the two it is, not the version
-of the share around it, so an output has one root height wherever it is read.
+[lowest one](spending-outputs.md#merging-outputs). The transaction alone decides
+which of the two it is: it is signed as a line and has as many outputs as
+inputs. The version of the share around it does not count, so an output has one
+root height wherever it is read.
 
 **The digest** in the line is SHA256d of the genesis share's hash (32 bytes, as
 hashed), the fork id that transaction signatures use (0, four bytes, little
@@ -121,9 +135,9 @@ have the seller lock shares in a contract whose way back goes to somebody else.
   without reading it can lose shares, as with a transaction. A line that moves
   shares goes on after the genesis tag with `give`, `lock`, `claim` or `take
   back`. The lines that the [out-of-band service](../out-of-band/README.md) asks
-  for go on with `my shares` there and move nothing. Its pages have to say so
-  before any node asks for version 4; today they say only that their own
-  signature moves no coins.
+  for go on with `my shares` there and move nothing. Its pages name the four
+  words already, because a line signed today would move shares as soon as
+  version 4 is in force.
 - **The words do not say what a share is worth.** They name neither the work
   behind it nor whether it still carries its payout right. An output made with a
   transaction signature goes by the lowest height that went in, and may carry no
@@ -132,9 +146,16 @@ have the seller lock shares in a contract whose way back goes to somebody else.
 - **In a sale the seller picks the secret,** so the seller compares its hash in
   the line with their own. A buyer who already knew the secret could claim the
   shares without paying.
-- **A long line may be cut off.** The line of a lock is about 390 characters
-  long, and longer with more shares. A wallet that shows only the start of it
-  shows the shares and the buyer, but perhaps not the hash and the way back.
+- **A long line may be cut off.** The receiver ends at about character 105. In
+  a lock the hash, the way back and the fee follow, up to about character 300.
+  Then come the heights. A wallet that does not show all of them does not show
+  which shares go, and a dishonest page could put in newer ones than the owner
+  has in mind.
+- **A way back can come too late.** A share can be spent up to 121,063 shares
+  after its root height ([expiry](spending-outputs.md)). When the way back opens
+  after that and the buyer does not claim, nobody gets the share. The rule takes
+  such a lock, as it takes one signed by a key, because it harms nobody but the
+  signer. The command below refuses to make one.
 - **A signed line has no end.** Whoever has the signed transaction can hand it
   in while the shares are unspent and not expired. Giving the shares to an
   address of your own makes it worthless.
@@ -146,6 +167,12 @@ line, and with the wallet's signature the transaction
 ([command](../../p2poolv2_cli/README.md#bch-trade)). They need no key and no
 node. A share is named by its output, its units and its root height, which
 `GET /share_utxos` gives as `outpoint`, `units` and `coinbase_root_height`.
+`p2poolv2_cli transactions submit` hands the finished transaction to a node,
+with that node's login. There is no page for it yet.
+
+The Bitcoin Cash half of a sale still takes a key in a file, for `bch-trade
+claim` and `bch-trade refund` with `--chain bch`. The key of a fresh address is
+enough: it only receives the price or gets it back.
 
 Any wallet with "Sign message" will do, when it can sign with the key of the
 share address. That key has to be in short form, as in nearly every wallet. One
@@ -155,4 +182,6 @@ shares with a transaction signature.
 Code: `p2poolv2_lib/src/shares/bch_message_spend.rs`. The
 [test vectors](../porting/vectors/README.md) `message_spends.json` were made
 with Electron Cash's own code: accepted and refused transactions with their
-lines.
+lines, and the root height of every output that an accepted one makes. They have
+no case for a witness, an output below dust, an unknown root height or an output
+spent twice.

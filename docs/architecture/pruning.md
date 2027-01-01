@@ -810,8 +810,10 @@ then neither stored nor marked Invalid. Two cases hit this:
 { Height(u32), Unknown }` (`store/transaction_store.rs`).
 - **Write.** Record `Unknown` only when an input is not found. Read and
   decode errors still propagate.
-- **Propagate.** `Unknown` is the bottom value: a transaction with any
-  `Unknown` input writes `Unknown` outputs.
+- **Propagate.** `Unknown` is the bottom value: where the outputs take the
+  oldest root of all inputs, one `Unknown` input makes all of them `Unknown`. In
+  a transaction signed as a line of text, output `i` takes the root of input `i`
+  alone, so it makes only that one `Unknown`.
 - **Validate.** `check_prevouts` rejects it with
   `PrevoutRejection::UnknownCoinbaseRoot`.
 - **Confirm.** `recheck_block_prevouts_with_overlay` asks whether each

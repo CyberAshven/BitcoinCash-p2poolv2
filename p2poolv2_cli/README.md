@@ -224,7 +224,8 @@ p2poolv2_cli bch-trade line give --network chipnet \
 ```
 
 `lock`, `claim` and `take-back` take the contract as `--redeem-script`, and
-`claim` the secret as above. `--coin` repeats for more shares, `--fee` burns
+`claim` the secret as above. `lock` refuses a contract whose way back opens
+after a share has expired. `--coin` repeats for more shares, `--fee` burns
 share units, and `--genesis` names a share chain other than the network's own.
 
 ### out-of-band
