@@ -35,7 +35,7 @@ use crate::shares::share_commitment::{
     append_pool_merge_mining, append_share_version, append_weak_shares, build_commitment_prefix,
     build_commitment_suffix, commitment_digest,
 };
-use crate::shares::share_version::{BCH_SHARE_VERSION_3, ShareVersion};
+use crate::shares::share_version::ShareVersion;
 use crate::shares::transactions::coinbase::compute_witness_root;
 use crate::shares::validation::BLOCK_TXS_SIZE_LIMIT;
 use crate::shares::weak::{
@@ -356,8 +356,8 @@ pub struct PreparedNotifyParams {
     /// Set on a Bitcoin Cash P2Pool node's own params: how to rebuild them
     /// for a miner's own donation ([`Self::for_miner`]).
     miner_donations: Option<Box<MinerDonations>>,
-    /// Set on Bitcoin Cash params whose shares may set a coinbase limit: how
-    /// to rebuild them within one ([`Self::for_login`]).
+    /// Set on Bitcoin Cash params that keep no coinbase limit yet and may
+    /// need one: how to rebuild them within it ([`Self::for_login`]).
     coinbase_limits: Option<Box<CoinbaseLimits>>,
     /// The limit every share on these params sets on its coinbase, which
     /// `payout_split` keeps: none but on a rebuild for miners that need one.
@@ -689,8 +689,7 @@ impl PreparedNotifyParams {
     ///
     /// `Ok(None)` means these params are the miner's. A share sets a limit
     /// only when it needs one, so while the payout list is short every miner
-    /// shares the same jobs. Before share version 3 no share may set one, and
-    /// the miner gets the whole coinbase.
+    /// shares the same jobs.
     pub(crate) fn for_login(
         &self,
         donation: Option<u16>,
@@ -722,7 +721,8 @@ impl PreparedNotifyParams {
     }
 
     /// `own`, or these params when it is `None`, rebuilt within
-    /// `coinbase_limit`. Where no share may set a limit, `own` as it is.
+    /// `coinbase_limit`. Params without [`Self::coinbase_limits`] stay as
+    /// they are.
     fn within_limit(
         &self,
         own: Option<Arc<PreparedNotifyParams>>,
@@ -1405,8 +1405,8 @@ impl PreparedNotifyParamsBuilder {
     }
 
     /// The limit every share on these params sets on its coinbase, which
-    /// `payout_split` must keep already; none by default. Needs share version
-    /// 3 (`shares::coinbase_limit`).
+    /// `payout_split` must keep already; none by default
+    /// (`shares::coinbase_limit`).
     fn coinbase_limit(mut self, coinbase_limit: CoinbaseLimit) -> Self {
         self.coinbase_limit = coinbase_limit;
         self
@@ -1543,11 +1543,6 @@ impl PreparedNotifyParamsBuilder {
                 tokens.placeholder_commitment()
             })
         });
-        if !self.coinbase_limit.is_none() && self.share_version.version < BCH_SHARE_VERSION_3 {
-            return Err(WorkError {
-                message: "a coinbase limit needs share version 3".to_string(),
-            });
-        }
         if merge_tokens.is_some()
             && self.payout_split
                 != PayoutSplit::for_chain(crate::config::Chain::BitcoinCash, true)
@@ -1729,7 +1724,6 @@ impl PreparedNotifyParamsBuilder {
         //* donation and a fee it has three payees at most, which fit the
         //* smallest one (`CoinbaseLimit::SMALLEST_BYTES`).
         let coinbase_limits = (self.include_merge_mining
-            && self.share_version.version >= BCH_SHARE_VERSION_3
             && self.coinbase_limit.is_none()
             && self.pplns_weights.is_some()
             && !self.pays_paying_share_alone)

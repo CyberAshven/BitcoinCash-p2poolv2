@@ -61,8 +61,8 @@ keeps mining its last short job, so every share it finds is late, and a pool
 of such devices stands still: on 2026-12-31 the chipnet share chain stopped
 for 39 minutes when a load test brought the payout list to about 240 miners.
 
-From share version 3 on a miner names the longest coinbase its device can
-read, with `max-coinbase=` in its login
+So a miner names the longest coinbase its device can read, with
+`max-coinbase=` in its login
 ([Miner options](../miner-options.md#coinbase-length)). While the coinbase is
 shorter, nothing changes. Once it is longer, the node gives that miner a job
 whose share sets a limit in its header

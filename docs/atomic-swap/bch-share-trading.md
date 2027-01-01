@@ -497,7 +497,7 @@ On Bitcoin Cash only; Bitcoin keeps upstream's rules.
 | `p2poolv2_cli bch-trade claim` | Signs a claim with the secret |
 | `p2poolv2_cli bch-trade refund` | Signs a refund and prints `valid_from_height` |
 | `p2poolv2_cli bch-trade extract-secret` | Reads the secret from a counterparty's claim |
-| `p2poolv2_cli bch-trade line` | For a key that stays in its wallet: prints the line of text the wallet signs to give, lock, claim or take back shares, and with the signature the transaction. The share chain accepts it from share version 4 on ([Moving shares by signing a line of text](../sharechain/signed-lines.md)) |
+| `p2poolv2_cli bch-trade line` | For a key that stays in its wallet: prints the line of text the wallet signs to give, lock, claim or take back shares, and with the signature the transaction ([Moving shares by signing a line of text](../sharechain/signed-lines.md)) |
 | `p2poolv2_cli transactions submit` | Hands a signed share transaction to a node, which checks, relays and mines it (`POST /share_transaction`) |
 
 Keys come from `--wif-file` or a hidden prompt, the secret from

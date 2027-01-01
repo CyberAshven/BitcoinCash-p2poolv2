@@ -27,7 +27,6 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::chain::chain_store_handle::ConfirmedHeaderResult;
 use crate::shares::share_block::{ShareHeader, ShareTransaction};
-use crate::shares::share_version::{BCH_SHARE_VERSION, BCH_SHARE_VERSION_2};
 use crate::store::dag_store::MAX_UNCLES_DEPTH;
 use crate::store::writer::StoreError;
 use bitcoin::Address;
@@ -171,33 +170,26 @@ pub struct PayingBlock {
     /// from it and pays only the shares on its chain, give or take one block
     /// (mining on the current chain). Other windows ignore it.
     pub bch_prev: Option<BlockHash>,
-    /// The share version the paying share follows
-    /// (`shares::share_version::ShareVersion::version`). It picks the rule
-    /// by which a Bitcoin Cash window also pays its main chain
-    /// (`PplnsWindow::paid_bch_prevs`).
-    pub share_version: u32,
 }
 
 impl PayingBlock {
     /// A paying block claiming `claimed_difficulty` and building on
-    /// `bch_prev`, whose share follows `share_version`.
-    pub fn new(claimed_difficulty: u128, bch_prev: BlockHash, share_version: u32) -> Self {
+    /// `bch_prev`.
+    pub fn new(claimed_difficulty: u128, bch_prev: BlockHash) -> Self {
         Self {
             claimed_difficulty,
             bch_prev: Some(bch_prev),
-            share_version,
         }
     }
 }
 
 impl From<u128> for PayingBlock {
     /// A paying block known only by its claimed difficulty: the window is
-    /// sized by it and pays every share, whatever the share version.
+    /// sized by it and pays every share.
     fn from(claimed_difficulty: u128) -> Self {
         Self {
             claimed_difficulty,
             bch_prev: None,
-            share_version: BCH_SHARE_VERSION,
         }
     }
 }
@@ -564,13 +556,13 @@ pub const BCH_PER_SHARE_CUTS_RULE_TAG: &str = "cuts-per-share";
 
 /// Protocol tag segment for the Bitcoin Cash main-chain fallback
 /// (`bch_eligibility::main_chain_tip`): while the paying chain holds less than
-/// half of the window's work, a block also pays the window's main chain, so
-/// a deep Bitcoin Cash reorg cannot leave the share chain unable to pay. A
-/// node without it stops the share chain on a deep reorg, so the two must
-/// not peer. From share version 2 on the main chain must hold more than half
-/// of that work (`PplnsWindow::paid_bch_prevs`), which a version vote brings
-/// in and the tag does not name.
-pub const BCH_MAIN_CHAIN_RULE_TAG: &str = "main-chain-half";
+/// half of the window's work, a block also pays the window's main chain if
+/// that one holds more than half of it (`PplnsWindow::paid_bch_prevs`), so a
+/// deep Bitcoin Cash reorg leaves the window someone to pay. Replaces
+/// `main-chain-half`, under which the chain with the most work was paid
+/// however little it held: the two rules pay different miners while the work
+/// is split over three or more chains, so their nodes must not peer.
+pub const BCH_MAIN_CHAIN_RULE_TAG: &str = "main-chain-majority";
 
 /// Protocol tag segment for keeping the Bitcoin Cash genesis share unpaid
 /// (`ResolvedWindow::pays`): the genesis key never receives a coinbase
@@ -810,9 +802,9 @@ struct ResolvedWindow {
 
 /// The BCH prevs of the window shares and uncles a paying block pays: those
 /// on its chain, give or take one block, and when its chain holds less than
-/// half of the window's work, those on the window's main chain too, which
-/// from share version 2 on must hold more than half of it
-/// (`bch_eligibility`, `PplnsWindow::paid_bch_prevs`).
+/// half of the window's work, those on the window's main chain too if that
+/// one holds more than half of it (`bch_eligibility`,
+/// `PplnsWindow::paid_bch_prevs`).
 struct PaidBchPrevs {
     /// The paying block's own BCH prev.
     paying_prev: BlockHash,
@@ -2197,12 +2189,8 @@ impl PplnsWindow {
             transferred_payees,
         );
         if let Some(paying_prev) = paying_prev {
-            resolved.paid_bch_prevs = Some(self.paid_bch_prevs(
-                &resolved,
-                &paying_prev,
-                paying_block.share_version,
-                chain_store_handle,
-            )?);
+            resolved.paid_bch_prevs =
+                Some(self.paid_bch_prevs(&resolved, &paying_prev, chain_store_handle)?);
         }
         Ok(resolved)
     }
@@ -2250,7 +2238,7 @@ impl PplnsWindow {
     }
 
     /// The BCH prevs of the shares and uncles in `resolved` that a block on
-    /// `paying_prev` pays, when its share follows `share_version`.
+    /// `paying_prev` pays.
     ///
     /// The block pays the work on its own chain: entries whose prev is on
     /// the chain ending at `paying_prev` or one block off it. When that is
@@ -2258,14 +2246,11 @@ impl PplnsWindow {
     /// window's main chain (`main_chain_tip`), so a reorg that orphans every
     /// block the window was mined on still leaves the window someone to pay.
     ///
-    /// The main chain is the one with the most work. From version 2 on it is
-    /// paid only when it holds more than half of the window's work, so no
-    /// fork that most of the pool did not mine on is ever paid by another
-    /// chain's block. In version 1 it is paid however much it holds: with
-    /// the work split over three or more chains, a hostile fork with the
-    /// most work is paid this way below half of the window's work. A window
-    /// split over two chains pays the same in both versions: a paying chain
-    /// with less than half leaves the other more than half.
+    /// The main chain is the one with the most work, and it is paid only when
+    /// it holds more than half of the window's work, so no fork that most of
+    /// the pool did not mine on is ever paid by another chain's block. In a
+    /// window split over two chains, a paying chain with less than half always
+    /// leaves the other more than half.
     ///
     /// An entry's work is its base weight (`WeightUnit`) at its own prev,
     /// before the uncle split and cuts; the genesis share, on the all-zero
@@ -2278,7 +2263,6 @@ impl PplnsWindow {
         &mut self,
         resolved: &ResolvedWindow,
         paying_prev: &KnownBchHeader,
-        share_version: u32,
         chain_store_handle: &ChainStoreHandle,
     ) -> Result<PaidBchPrevs, WindowError> {
         let mut work_by_prev: HashMap<BlockHash, u128> = HashMap::new();
@@ -2348,17 +2332,14 @@ impl PplnsWindow {
         } else {
             None
         };
-        //* From version 2 on, a main chain without more than half of the
-        //* window's work is not paid.
+        //* A main chain without more than half of the window's work is not
+        //* paid.
         let main_chain = main_chain
             .map(|main_chain| {
                 let prevs = prevs_paid_by(&main_chain, &placed);
                 (main_chain, prevs)
             })
-            .filter(|(_, prevs)| {
-                share_version < BCH_SHARE_VERSION_2
-                    || work_of(prevs).saturating_mul(2) > window_work
-            });
+            .filter(|(_, prevs)| work_of(prevs).saturating_mul(2) > window_work);
         let main_chain = main_chain.map(|(main_chain, prevs)| {
             paid.extend(prevs);
             main_chain
@@ -7256,14 +7237,14 @@ mod tests {
         let at_the_tip = window
             .share_rights_snapshot(
                 headers[0].block_hash(),
-                PayingBlock::new(1, tree["c1"].block_hash(), BCH_SHARE_VERSION),
+                PayingBlock::new(1, tree["c1"].block_hash()),
                 &store,
             )
             .unwrap();
         let at_genesis = window_of_genesis
             .share_rights_snapshot(
                 headers[1].block_hash(),
-                PayingBlock::new(1, BlockHash::all_zeros(), BCH_SHARE_VERSION),
+                PayingBlock::new(1, BlockHash::all_zeros()),
                 &store,
             )
             .unwrap();
@@ -8669,7 +8650,7 @@ mod tests {
         let tree = bch_tree();
         let headers = shares_around_the_paying_chain(&tree);
         let store = store_knowing(tree.values().copied());
-        let paying_block = PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION);
+        let paying_block = PayingBlock::new(1, tree["c3"].block_hash());
         let mut window = current_chain_window(5);
         cache_shares(&mut window, &headers);
 
@@ -8717,7 +8698,7 @@ mod tests {
     fn test_bch_window_with_genesis_alone_signals_pays_no_entry() {
         let tree = bch_tree();
         let store = store_knowing(tree.values().copied());
-        let paying_block = PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION);
+        let paying_block = PayingBlock::new(1, tree["c3"].block_hash());
 
         let alone = vec![share_on(BlockHash::all_zeros(), PUBKEY_5G, vec![])];
         let mut window = current_chain_window(5);
@@ -8752,7 +8733,7 @@ mod tests {
         let distribution = window
             .get_distribution_from_start_hash(
                 headers[0].block_hash(),
-                PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION),
+                PayingBlock::new(1, tree["c3"].block_hash()),
                 &store,
             )
             .unwrap();
@@ -8797,7 +8778,7 @@ mod tests {
         let distribution = window
             .get_distribution_from_start_hash(
                 nephew.block_hash(),
-                PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION),
+                PayingBlock::new(1, tree["c3"].block_hash()),
                 &store,
             )
             .unwrap();
@@ -8845,7 +8826,7 @@ mod tests {
         cache_shares(&mut window, &headers);
 
         let paid_by = |window: &mut PplnsWindow, paying_prev: BlockHash| {
-            let paying_block = PayingBlock::new(1, paying_prev, BCH_SHARE_VERSION);
+            let paying_block = PayingBlock::new(1, paying_prev);
             let distribution = window
                 .get_distribution_from_start_hash(headers[0].block_hash(), paying_block, &store)
                 .unwrap();
@@ -8927,7 +8908,7 @@ mod tests {
         let distribution = window
             .get_distribution_from_start_hash(
                 headers[0].block_hash(),
-                PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION),
+                PayingBlock::new(1, tree["c3"].block_hash()),
                 &store,
             )
             .unwrap();
@@ -8950,7 +8931,7 @@ mod tests {
         let store = store_knowing(tree.values().copied());
         let mut window = current_chain_window(5);
         cache_shares(&mut window, &headers);
-        let paying_block = PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION);
+        let paying_block = PayingBlock::new(1, tree["c3"].block_hash());
 
         assert!(matches!(
             window.get_distribution_from_start_hash(headers[0].block_hash(), paying_block, &store),
@@ -8984,7 +8965,7 @@ mod tests {
         let distribution = window
             .get_distribution_from_start_hash(
                 nephew.block_hash(),
-                PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION),
+                PayingBlock::new(1, tree["c3"].block_hash()),
                 &store,
             )
             .unwrap();
@@ -9012,7 +8993,7 @@ mod tests {
             share_on(BlockHash::all_zeros(), PUBKEY_5G, vec![]),
         ];
         let store = store_knowing(tree.values().copied());
-        let paying_block = PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION);
+        let paying_block = PayingBlock::new(1, tree["c3"].block_hash());
         let mut window = current_chain_window(5);
         cache_shares(&mut window, &headers);
 
@@ -9054,7 +9035,7 @@ mod tests {
             share_on(tree["c2"].block_hash(), PUBKEY_2G, vec![]),
         ];
         let store = store_knowing(tree.values().copied());
-        let paying_block = PayingBlock::new(1, tree["c1"].block_hash(), BCH_SHARE_VERSION);
+        let paying_block = PayingBlock::new(1, tree["c1"].block_hash());
         let window_with_extra_work_on_c3 = |extra: u128| {
             let mut window = current_chain_window(5);
             let mut on_c3 = entry_from_header(&mut window, &headers[0], 1);
@@ -9082,10 +9063,11 @@ mod tests {
     }
 
     /// A window of ten equal shares split 3, 4 and 3 over three chains, paid
-    /// by a block on a chain with 3. In version 1 the block also pays the
-    /// chain with 4, the most work of the three though less than half of it.
+    /// by a block on a chain with 3. The chain with 4 has the most work of the
+    /// three, but no more than half of the window's, so only the block's own
+    /// chain is paid. The window credits agree.
     #[test]
-    fn test_bch_window_pays_the_largest_of_three_chains_in_version_one() {
+    fn test_bch_window_pays_its_own_chain_alone_without_a_majority() {
         let tree = bch_tree();
         let [on_c3, on_f3, on_g3] = ["c3", "f3", "g3"].map(|name| tree[name].block_hash());
         let headers = vec![
@@ -9101,44 +9083,7 @@ mod tests {
             share_on(on_g3, PUBKEY_3G, vec![]),
         ];
         let store = store_knowing(tree.values().copied());
-        let mut window = current_chain_window(10);
-        cache_shares(&mut window, &headers);
-
-        let distribution = window
-            .get_distribution_from_start_hash(
-                headers[0].block_hash(),
-                PayingBlock::new(1, on_c3, BCH_SHARE_VERSION),
-                &store,
-            )
-            .unwrap();
-
-        let unit = window.base_weight(&headers[0]) * DIFFICULTY_SCALE;
-        assert_eq!(distribution.len(), 2);
-        assert_eq!(distribution[&headers[0].miner_bitcoin_address], unit * 3);
-        assert_eq!(distribution[&headers[3].miner_bitcoin_address], unit * 4);
-    }
-
-    /// The same window in version 2: the chain with 4 of the 10 shares holds
-    /// no more than half of the work, so only the block's own chain is paid.
-    /// The window credits agree.
-    #[test]
-    fn test_bch_window_pays_its_own_chain_alone_without_a_majority_in_version_two() {
-        let tree = bch_tree();
-        let [on_c3, on_f3, on_g3] = ["c3", "f3", "g3"].map(|name| tree[name].block_hash());
-        let headers = vec![
-            share_on(on_c3, PUBKEY_G, vec![]),
-            share_on(on_c3, PUBKEY_G, vec![]),
-            share_on(on_c3, PUBKEY_G, vec![]),
-            share_on(on_f3, PUBKEY_2G, vec![]),
-            share_on(on_f3, PUBKEY_2G, vec![]),
-            share_on(on_f3, PUBKEY_2G, vec![]),
-            share_on(on_f3, PUBKEY_2G, vec![]),
-            share_on(on_g3, PUBKEY_3G, vec![]),
-            share_on(on_g3, PUBKEY_3G, vec![]),
-            share_on(on_g3, PUBKEY_3G, vec![]),
-        ];
-        let store = store_knowing(tree.values().copied());
-        let paying_block = PayingBlock::new(1, on_c3, BCH_SHARE_VERSION_2);
+        let paying_block = PayingBlock::new(1, on_c3);
         let mut window = current_chain_window(10);
         cache_shares(&mut window, &headers);
 
@@ -9161,41 +9106,11 @@ mod tests {
         );
     }
 
-    /// One window answers for shares of both versions: each paying block gets
-    /// its own version's payouts, whichever was asked first.
+    /// The main chain needs more than half of the window's work: at exactly
+    /// half, 2 of 4 equal shares, it is not paid, and with one unit of work
+    /// more it is.
     #[test]
-    fn test_bch_window_keeps_the_payouts_of_two_versions_apart() {
-        let tree = bch_tree();
-        let headers = vec![
-            share_on(tree["c3"].block_hash(), PUBKEY_G, vec![]),
-            share_on(tree["f3"].block_hash(), PUBKEY_2G, vec![]),
-            share_on(tree["f3"].block_hash(), PUBKEY_2G, vec![]),
-            share_on(tree["g3"].block_hash(), PUBKEY_3G, vec![]),
-        ];
-        let store = store_knowing(tree.values().copied());
-        let mut window = current_chain_window(5);
-        cache_shares(&mut window, &headers);
-        let mut miners_paid_in = |share_version: u32| {
-            window
-                .get_distribution_from_start_hash(
-                    headers[0].block_hash(),
-                    PayingBlock::new(1, tree["c3"].block_hash(), share_version),
-                    &store,
-                )
-                .unwrap()
-                .len()
-        };
-
-        assert_eq!(miners_paid_in(BCH_SHARE_VERSION), 2);
-        assert_eq!(miners_paid_in(BCH_SHARE_VERSION_2), 1);
-        assert_eq!(miners_paid_in(BCH_SHARE_VERSION), 2);
-    }
-
-    /// In version 2 the main chain needs more than half of the window's work:
-    /// at exactly half, 2 of 4 equal shares, it is not paid, and with one unit
-    /// of work more it is.
-    #[test]
-    fn test_bch_window_pays_the_main_chain_above_half_of_the_work_in_version_two() {
+    fn test_bch_window_pays_the_main_chain_above_half_of_the_work() {
         let tree = bch_tree();
         let headers = [
             share_on(tree["c3"].block_hash(), PUBKEY_G, vec![]),
@@ -9204,7 +9119,7 @@ mod tests {
             share_on(tree["g3"].block_hash(), PUBKEY_3G, vec![]),
         ];
         let store = store_knowing(tree.values().copied());
-        let paying_block = PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION_2);
+        let paying_block = PayingBlock::new(1, tree["c3"].block_hash());
         let window_with_extra_work_on_f3 = |extra: u128| {
             let mut window = current_chain_window(5);
             let on_c3 = entry_from_header(&mut window, &headers[0], 3);
@@ -9236,11 +9151,11 @@ mod tests {
         assert!(distribution.contains_key(&headers[1].miner_bitcoin_address));
     }
 
-    /// After a plain reorg the window is split over two chains, and both
-    /// versions pay the same: a paying chain with less than half of the work
-    /// leaves the other more than half.
+    /// After a plain reorg the window is split over two chains, and all of it
+    /// is paid: a paying chain with less than half of the work leaves the
+    /// other more than half.
     #[test]
-    fn test_bch_window_split_over_two_chains_pays_the_same_in_both_versions() {
+    fn test_bch_window_split_over_two_chains_pays_all_of_it() {
         let tree = bch_tree();
         let headers = vec![
             share_on(tree["c3"].block_hash(), PUBKEY_G, vec![]),
@@ -9251,30 +9166,22 @@ mod tests {
         let mut window = current_chain_window(5);
         cache_shares(&mut window, &headers);
 
-        let version_one = window
+        let distribution = window
             .get_distribution_from_start_hash(
                 headers[0].block_hash(),
-                PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION),
-                &store,
-            )
-            .unwrap();
-        let version_two = window
-            .get_distribution_from_start_hash(
-                headers[0].block_hash(),
-                PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION_2),
+                PayingBlock::new(1, tree["c3"].block_hash()),
                 &store,
             )
             .unwrap();
 
-        assert_eq!(version_one.len(), 3);
-        assert_eq!(version_one, version_two);
+        assert_eq!(distribution.len(), 3);
     }
 
-    /// In version 2 a block whose own chain holds none of the work, with the
-    /// work split evenly over two others, pays neither: the window signals
+    /// A block whose own chain holds none of the work, with the work split
+    /// evenly over two others, pays neither: the window signals
     /// `WindowError::PaysNoEntry` and the block pays the paying share alone.
     #[test]
-    fn test_bch_window_without_own_work_or_a_majority_pays_no_entry_in_version_two() {
+    fn test_bch_window_without_own_work_or_a_majority_pays_no_entry() {
         let tree = bch_tree();
         let headers = vec![
             share_on(tree["f3"].block_hash(), PUBKEY_2G, vec![]),
@@ -9287,19 +9194,11 @@ mod tests {
         assert!(matches!(
             window.get_distribution_from_start_hash(
                 headers[0].block_hash(),
-                PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION_2),
+                PayingBlock::new(1, tree["c3"].block_hash()),
                 &store,
             ),
             Err(WindowError::PaysNoEntry { .. })
         ));
-        let version_one = window
-            .get_distribution_from_start_hash(
-                headers[0].block_hash(),
-                PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION),
-                &store,
-            )
-            .unwrap();
-        assert_eq!(version_one.len(), 1);
     }
 
     /// After a reorg, a share whose found block is on the main chain is
@@ -9319,7 +9218,7 @@ mod tests {
         let distribution = window
             .get_distribution_from_start_hash(
                 headers[0].block_hash(),
-                PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION),
+                PayingBlock::new(1, tree["c3"].block_hash()),
                 &store,
             )
             .unwrap();
@@ -9348,7 +9247,7 @@ mod tests {
             let error = window
                 .get_distribution_from_start_hash(
                     headers[0].block_hash(),
-                    PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION),
+                    PayingBlock::new(1, tree["c3"].block_hash()),
                     &without(missing),
                 )
                 .unwrap_err();
@@ -9378,7 +9277,7 @@ mod tests {
                     .map(|(_, block)| *block),
             )
         };
-        let paying_block = PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION);
+        let paying_block = PayingBlock::new(1, tree["c3"].block_hash());
         let mut window = current_chain_window(5);
         cache_shares(&mut window, &headers);
 
@@ -9426,17 +9325,18 @@ mod tests {
     /// What a window pays is settled once it can be worked out: shares on top
     /// of its anchor and BCH headers that arrive later change nothing, not
     /// even two more blocks on g, the chain that lost the tie for the main
-    /// chain to f. A node may therefore remember that a weak share pays its
-    /// window (`PassedWeakShares`) instead of working the window out again.
+    /// chain to f. Both hold two of the three shares, because the one on c1
+    /// is on every chain. A node may therefore remember that a weak share pays
+    /// its window (`PassedWeakShares`) instead of working the window out again.
     #[test]
     fn test_bch_window_pays_the_same_after_both_chains_moved_on() {
         let tree = bch_tree();
         let headers = [
-            share_on(tree["c3"].block_hash(), PUBKEY_G, vec![]),
+            share_on(tree["c1"].block_hash(), PUBKEY_G, vec![]),
             share_on(tree["f3"].block_hash(), PUBKEY_2G, vec![]),
             share_on(tree["g3"].block_hash(), PUBKEY_3G, vec![]),
         ];
-        let paying_block = PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION);
+        let paying_block = PayingBlock::new(1, tree["c3"].block_hash());
         let mut window = current_chain_window(5);
         cache_shares(&mut window, &headers);
 
@@ -9460,8 +9360,8 @@ mod tests {
         let on_g4 = share_on(g4.block_hash(), PUBKEY_4G, vec![]);
         let on_g5 = share_on(g5.block_hash(), PUBKEY_5G, vec![]);
         let mut later_window = current_chain_window(5);
-        let [on_c3, on_f3, on_g3] = headers;
-        let later_headers = [on_g5, on_g4, on_c3, on_f3, on_g3];
+        let [on_c1, on_f3, on_g3] = headers;
+        let later_headers = [on_g5, on_g4, on_c1, on_f3, on_g3];
         cache_shares(&mut later_window, &later_headers);
         let rights = later_window
             .rights
@@ -9512,7 +9412,7 @@ mod tests {
         let sized = window
             .get_distribution_from_start_hash(
                 headers[0].block_hash(),
-                PayingBlock::new(1, prev.block_hash(), BCH_SHARE_VERSION),
+                PayingBlock::new(1, prev.block_hash()),
                 &store,
             )
             .unwrap();
@@ -9668,8 +9568,8 @@ mod tests {
     //* weights, levels and draw seed, and the coinbase outputs
     //* `build_pplns_outputs` splits 200,000 satoshis into, are checked against
     //* the vector by name.
-    /// The version the shares of `pplns.json` carry where a vector does not
-    /// say: they follow version 1 and desire no newer one.
+    /// The version the shares of `pplns.json` carry: they follow version 1 and
+    /// desire no newer one.
     const VECTOR_SHARE_VERSION: ShareVersion = ShareVersion {
         version: 1,
         desired_version: 1,
@@ -9804,7 +9704,6 @@ mod tests {
         let paying_block = PayingBlock::new(
             bitcoin_block_difficulty(paying_bits, Network::Bitcoin),
             BlockHash::all_zeros(),
-            BCH_SHARE_VERSION,
         );
 
         let credits = window
@@ -10572,11 +10471,7 @@ mod tests {
         );
 
         let paying_difficulty = u128::from(vector["paying_block"]["difficulty"].as_u64().unwrap());
-        let paying_block = PayingBlock::new(
-            paying_difficulty,
-            chain_block_two.block_hash(),
-            BCH_SHARE_VERSION,
-        );
+        let paying_block = PayingBlock::new(paying_difficulty, chain_block_two.block_hash());
         let weights = window
             .get_weights_from_start_hash(share_four.block_hash(), paying_block, &bch_store)
             .unwrap();
@@ -10644,16 +10539,15 @@ mod tests {
         );
     }
 
-    /// The window's main chain by the paying share's version: with 2 of the 4
-    /// paid shares' work on f3 (anchor t4) only version 1 pays it, and with 3
-    /// of 5 (anchor t5) both do.
+    /// The window's main chain is paid by the majority rule: not with 2 of the
+    /// 4 paid shares' work on f3 (anchor t4), and with 3 of 5 (anchor t5).
     #[test]
-    fn test_bch_main_chain_by_share_version_matches_the_porting_vector() {
+    fn test_bch_main_chain_majority_matches_the_porting_vector() {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../../docs/porting/vectors/pplns.json"
         ))
         .expect("the PPLNS porting vectors are JSON");
-        let vector = &vectors["bch_main_chain_by_share_version"];
+        let vector = &vectors["bch_main_chain_majority"];
         let paying_tree_bits = CompactTarget::from_unprefixed_hex(
             vector["paying_block"]["bits_compact_hex"].as_str().unwrap(),
         )
@@ -10710,7 +10604,6 @@ mod tests {
             let paying_block = PayingBlock::new(
                 u128::from(vector["paying_block"]["difficulty"].as_u64().unwrap()),
                 known_block(vector["paying_block"]["bch_prev"].as_str().unwrap()).block_hash(),
-                case["paying_share_version"].as_u64().unwrap() as u32,
             );
             let weights = window
                 .get_weights_from_start_hash(anchor_hash, paying_block, &store)
@@ -10737,10 +10630,12 @@ mod tests {
             weights.weights.len()
         };
 
-        assert_eq!(weights_of_case(0), 3, "version 1 pays f3 at half");
-        assert_eq!(weights_of_case(1), 1, "version 2 does not");
-        assert_eq!(weights_of_case(2), 4, "version 1 pays f3 above half");
-        assert_eq!(weights_of_case(3), 4, "and so does version 2");
+        assert_eq!(
+            weights_of_case(0),
+            1,
+            "f3 with half of the work is not paid"
+        );
+        assert_eq!(weights_of_case(1), 4, "f3 with more than half is");
     }
 
     #[test]

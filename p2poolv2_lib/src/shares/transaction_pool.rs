@@ -30,7 +30,6 @@ use crate::shares::bch_message_spend::{self, LineChain, LineSource};
 use crate::shares::bch_script::{self, BchScriptError};
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::share_block::ShareTransaction;
-use crate::shares::share_version::{BCH_SHARE_VERSION_4, ShareVersion};
 use crate::shares::validation::{BCH_MAX_SHARE_SIGCHECKS, TXS_COUNT_LIMIT};
 use crate::store::transaction_store::{PrevoutCheck, PrevoutRejection};
 use crate::store::writer::StoreError;
@@ -143,12 +142,6 @@ pub enum PoolRejection {
     Prevout(PrevoutRejection),
     #[error("script check failed: {0}")]
     Script(BchScriptError),
-    #[error(
-        "the share chain takes transactions signed as a line of text from share version {first} \
-         on, and its tip has version {tip_version}",
-        first = BCH_SHARE_VERSION_4
-    )]
-    SignedLineTooEarly { tip_version: u32 },
     #[error("outputs {outputs} exceed inputs {inputs}")]
     OutputsExceedInputs { inputs: Amount, outputs: Amount },
     #[error("transaction is not final at share height {height}: {error}")]
@@ -206,9 +199,6 @@ struct PoolEntry {
     /// share coinbase pays a fixed unit, so nobody receives them.
     fee: u64,
     arrived_at: u64,
-    /// Whether it is signed as a line of text, which a share carries only
-    /// from version 4 on.
-    signed_line: bool,
 }
 
 impl PoolEntry {
@@ -459,8 +449,7 @@ enum Readiness {
     /// Valid in a share on the mining base.
     Ready,
     /// Not yet: an input is immature, its source is off the confirmed chain
-    /// for now, its lock time is ahead, or the mining base's version is too
-    /// old for it.
+    /// for now, or its lock time is ahead.
     Waiting,
     /// On the confirmed chain.
     Confirmed,
@@ -551,7 +540,6 @@ impl ShareTransactionPool {
             check_against_confirmed_chain(&self.chain_store_handle, &transaction, next_height)?;
 
         let entry = PoolEntry {
-            signed_line: bch_message_spend::is_signed_as_a_line(&transaction),
             transaction: Arc::new(ShareTransaction(transaction.clone())),
             txid,
             size,
@@ -595,11 +583,10 @@ impl ShareTransactionPool {
     /// confirmed chain comes back, and one that can never be valid again is
     /// dropped. A transaction is chosen when it is valid in a share on
     /// `mining_base`: its inputs unspent on the confirmed chain and by every
-    /// share from the confirmed tip up to `mining_base`, it is final and
-    /// mature at the share's height, and the version of `mining_base`, below
-    /// which no share on it goes, carries it. A store failure gives an empty
-    /// set rather than stop the notifier: the share is then simply built
-    /// without pool transactions.
+    /// share from the confirmed tip up to `mining_base`, and it is final and
+    /// mature at the share's height. A store failure gives an empty set rather
+    /// than stop the notifier: the share is then simply built without pool
+    /// transactions.
     pub fn select_for_share(&self, mining_base: BlockHash) -> Vec<ShareTransaction> {
         match self.try_select_for_share(mining_base) {
             Ok(selected) => selected,
@@ -635,10 +622,6 @@ impl ShareTransactionPool {
             .expected_height
             .ok_or(PoolRejection::NoChainTip)?
             + 1;
-        let base_version = self
-            .chain_store_handle
-            .get_share_header(&mining_base)?
-            .share_version;
         let Some(branch_spends) = self.branch_spends(mining_base)? else {
             return Ok(Vec::new());
         };
@@ -653,11 +636,11 @@ impl ShareTransactionPool {
         };
         let mut pending_readiness = Vec::with_capacity(pending.len());
         for entry in &pending {
-            pending_readiness.push(self.readiness(entry, next_height, base_version)?);
+            pending_readiness.push(self.readiness(entry, next_height)?);
         }
         let mut confirmed_readiness = Vec::with_capacity(recently_confirmed.len());
         for entry in &recently_confirmed {
-            confirmed_readiness.push(self.readiness(entry, next_height, base_version)?);
+            confirmed_readiness.push(self.readiness(entry, next_height)?);
         }
 
         let mut ready_txids: HashSet<Txid> = pending
@@ -743,14 +726,8 @@ impl ShareTransactionPool {
         Ok(Some(spends))
     }
 
-    /// Where `entry` stands for a share at `height` on the confirmed chain
-    /// whose parent has the version `base_version`.
-    fn readiness(
-        &self,
-        entry: &PoolEntry,
-        height: u32,
-        base_version: ShareVersion,
-    ) -> Result<Readiness, PoolRejection> {
+    /// Where `entry` stands for a share at `height` on the confirmed chain.
+    fn readiness(&self, entry: &PoolEntry, height: u32) -> Result<Readiness, PoolRejection> {
         let store = &self.chain_store_handle;
         if store.are_all_txids_confirmed(&[entry.txid])? {
             return Ok(Readiness::Confirmed);
@@ -775,9 +752,6 @@ impl ShareTransactionPool {
             return Ok(Readiness::Waiting);
         }
         if bch_script::verify_final(&entry.transaction, height).is_err() {
-            return Ok(Readiness::Waiting);
-        }
-        if entry.signed_line && !base_version.carries_signed_lines() {
             return Ok(Readiness::Waiting);
         }
         Ok(Readiness::Ready)
@@ -937,20 +911,13 @@ fn check_against_confirmed_chain(
 }
 
 /// What the line of `transaction` is written from, or `None` when it is not
-/// signed as one or this node cannot name its share chain. Refused while the
-/// confirmed tip's version carries no lines.
+/// signed as one or this node cannot name its share chain.
 fn line_source(
     chain_store_handle: &ChainStoreHandle,
     transaction: &Transaction,
 ) -> Result<Option<LineSource>, PoolRejection> {
     if !bch_message_spend::is_signed_as_a_line(transaction) {
         return Ok(None);
-    }
-    let tip_version = chain_store_handle.get_chain_tip_header()?.share_version;
-    if !tip_version.carries_signed_lines() {
-        return Err(PoolRejection::SignedLineTooEarly {
-            tip_version: tip_version.version,
-        });
     }
     let height_of = |outpoint: &OutPoint| {
         let (_output, origin) = chain_store_handle.get_output_with_origin(outpoint)?;
@@ -1010,11 +977,13 @@ mod tests {
     use crate::shares::bch_trade::build_refund_transaction;
     use crate::shares::bch_trade::{Coin, TradeKey, build_lock_transaction};
     use crate::shares::share_block::ShareBlock;
+    #[cfg(not(feature = "sim"))]
+    use crate::test_utils::confirm_test_block;
     use crate::test_utils::{
         TRADE_BUYER_SECRET_KEY, TRADE_SECRET, TRADE_SELLER_SECRET_KEY, TestShareBlockBuilder,
-        build_confirmed_chain_owned_from, coinbase_outpoint, confirm_test_block,
-        give_with_a_signed_line, setup_test_bitcoin_cash_chain_store_handle,
-        setup_test_chain_store_handle, test_coinbase_transaction, test_funding_transaction,
+        build_confirmed_chain_owned_from, coinbase_outpoint, give_with_a_signed_line,
+        setup_test_bitcoin_cash_chain_store_handle, setup_test_chain_store_handle,
+        test_coinbase_transaction, test_funding_transaction,
     };
     use bitcoin::hashes::Hash;
     use bitcoin::{
@@ -1025,30 +994,16 @@ mod tests {
     /// Units in one share coinbase output.
     const SHARE_UNITS: u64 = 100_000_000;
 
-    /// The seller's share on `parent` that follows `version`.
-    fn child_of(parent: &ShareBlock, time: u32, version: u32) -> ShareBlock {
-        TestShareBlockBuilder::new()
-            .prev_share_blockhash(parent.block_hash().to_string())
-            .share_owner(ShareOwner::CashP2pkh(seller().pubkey_hash()))
-            .time(time)
-            .share_version(ShareVersion {
-                version,
-                desired_version: version,
-            })
-            .build()
-    }
-
-    /// A chipnet node on a chain of 101 shares whose tip has a version of
-    /// choice. The seller owns the share of height 1, and it is mature.
+    /// A chipnet node on a chain of 101 shares. The seller owns the share of
+    /// height 1, and it is mature.
     struct ChipnetNode {
         chain_store_handle: ChainStoreHandle,
         blocks: Vec<ShareBlock>,
-        tip: ShareBlock,
         _directory: TempDir,
     }
 
     impl ChipnetNode {
-        async fn with_tip_of(version: u32) -> Self {
+        async fn new() -> Self {
             let (chain_store_handle, directory) =
                 setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
             let blocks = build_confirmed_chain_owned_from(
@@ -1057,12 +1012,9 @@ mod tests {
                 100,
             )
             .await;
-            let tip = child_of(&blocks[100], 1_700_000_101, version);
-            confirm_test_block(&chain_store_handle, &tip).await;
             Self {
                 chain_store_handle,
                 blocks,
-                tip,
                 _directory: directory,
             }
         }
@@ -1154,7 +1106,6 @@ mod tests {
             sig_checks: inputs.len(),
             fee: 0,
             arrived_at,
-            signed_line: false,
         }
     }
 
@@ -1785,8 +1736,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_signed_line_goes_into_a_share_on_a_tip_of_version_4() {
-        let node = ChipnetNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+    async fn a_signed_line_goes_into_a_share() {
+        let node = ChipnetNode::new().await;
         let (pool, _relay_rx) = node.pool();
         let gift = node.gift(1);
 
@@ -1794,29 +1745,15 @@ mod tests {
 
         assert_eq!(outcome, SubmitOutcome::Accepted(gift.compute_txid()));
         assert_eq!(
-            pool.select_for_share(node.tip.block_hash()),
+            pool.select_for_share(node.blocks[100].block_hash()),
             vec![ShareTransaction(gift)]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_signed_line_is_refused_while_the_tip_is_below_version_4() {
-        let node = ChipnetNode::with_tip_of(BCH_SHARE_VERSION_4 - 1).await;
-        let (pool, _relay_rx) = node.pool();
-
-        let refused = pool.submit(node.gift(1), TransactionSource::Local);
-
-        assert_eq!(
-            refused.unwrap_err().to_string(),
-            "the share chain takes transactions signed as a line of text from share version 4 \
-             on, and its tip has version 3"
         );
     }
 
     /// The pool names the height it has stored, not the one the signer saw.
     #[tokio::test]
     async fn a_signed_line_that_names_another_height_is_refused() {
-        let node = ChipnetNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+        let node = ChipnetNode::new().await;
         let (pool, _relay_rx) = node.pool();
 
         let refused = pool.submit(node.gift(2), TransactionSource::Local);
@@ -1833,13 +1770,13 @@ mod tests {
     /// height, so this looks at the height alone.
     #[tokio::test]
     async fn an_output_of_unknown_root_has_no_height_for_a_line() {
-        let node = ChipnetNode::with_tip_of(BCH_SHARE_VERSION_4).await;
+        let node = ChipnetNode::new().await;
         let missing = OutPoint::new(Txid::from_byte_array([0x42; 32]), 0);
         let rootless = test_funding_transaction(missing, SHARE_UNITS);
         let outpoint = OutPoint::new(rootless.compute_txid(), 0);
         let share = TestShareBlockBuilder::new()
-            .prev_share_blockhash(node.tip.block_hash().to_string())
-            .time(1_700_000_102)
+            .prev_share_blockhash(node.blocks[100].block_hash().to_string())
+            .time(1_700_000_101)
             .add_transaction(rootless)
             .build();
         node.chain_store_handle
@@ -1853,30 +1790,6 @@ mod tests {
             refused.unwrap_err().to_string(),
             PrevoutRejection::UnknownCoinbaseRoot(outpoint).to_string()
         );
-    }
-
-    /// A share takes its version from its parent, so on a branch that has not
-    /// switched yet the transaction would make it invalid.
-    #[tokio::test]
-    async fn a_signed_line_waits_on_a_mining_base_below_version_4() {
-        let node = ChipnetNode::with_tip_of(BCH_SHARE_VERSION_4).await;
-        let (pool, _relay_rx) = node.pool();
-        let gift = node.gift(1);
-        pool.submit(gift.clone(), TransactionSource::Local).unwrap();
-        let before_the_switch = child_of(&node.blocks[100], 1_700_000_102, BCH_SHARE_VERSION_4 - 1);
-        node.chain_store_handle
-            .add_share_block(before_the_switch.clone())
-            .await
-            .unwrap();
-        node.chain_store_handle
-            .organise_header(before_the_switch.header.clone())
-            .await
-            .unwrap();
-
-        let selected = pool.select_for_share(before_the_switch.block_hash());
-
-        assert!(selected.is_empty());
-        assert!(pool.contains(&gift.compute_txid()));
     }
 
     #[cfg(not(feature = "sim"))]

@@ -2633,10 +2633,7 @@ mod stratum_server_tests {
     #[tokio::test]
     async fn job_lines_keep_the_sessions_coinbase_limit() {
         let tracker_handle = start_tracker_actor();
-        let prepared = crate::test_utils::test_bch_prepared_at_version(
-            400,
-            crate::shares::share_version::BCH_SHARE_VERSION_3,
-        );
+        let prepared = crate::test_utils::test_bch_prepared_with_payee_count(400);
         let mut session = Session::<DifficultyAdjuster>::new(1, 1, None, DEFAULT_VERSION_MASK);
         session.parsed_address = Some(
             bitcoin::Address::p2pkh(
@@ -2660,7 +2657,6 @@ mod stratum_server_tests {
             + EXTRANONCE1_SIZE
             + EXTRANONCE2_SIZE;
         assert!(coinbase_bytes <= 6_000, "{coinbase_bytes}");
-        assert!(!session.coinbase_limit_warned);
     }
 
     /// A miner who asked for `pickaxe-merge` gets each job's leaves after

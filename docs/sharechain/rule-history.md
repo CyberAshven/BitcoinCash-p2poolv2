@@ -6,12 +6,17 @@ constant, genesis share or job token layout changed, when, and in which
 pull request. `CHANGELOG.md` lists the same changes from an operator's side.
 The Bitcoin share chain follows upstream P2Poolv2 and is not listed here.
 
-Every rule change up to 2026-12-17 was a flag day: every node upgraded
-together and started from a fresh share-chain store. Share versions 2 to 4
-go by the share-version vote (`shares::share_version`) instead: they keep the
-protocol string and the store ([Share versions](#share-versions)). On a flag day operators delete only the store directory: `payout_trees/` beside it keeps a
-copy of every payout tree still waiting, which the node puts back into the
-fresh store (`node/payout_tree_folder.rs`). Before deleting the store, check
+Until the mainnet share chain starts, every rule change is a flag day: the
+rule goes into share version 1, every node upgrades together, and the share
+chain starts anew from a fresh store. From that start on, a new rule is a new
+share version that the miners vote in, first on chipnet and then on mainnet
+under the same number ([Share versions](#share-versions)).
+
+On a flag day operators delete only the store directory: `payout_trees/`
+beside it keeps a copy of every payout tree still waiting, which the node
+puts back into the fresh store (`node/payout_tree_folder.rs`). A
+`[network] trusted_share` in the config goes as well, since the new chain has
+another share at its height. Before deleting the store, check
 that the folder holds a `<coinbase txid>.tree` file for every tree the old
 node lists at `/payout_trees` as not executed, then stop the node and check
 that its log shows no `Failed to save the payout tree` line after that check.
@@ -48,8 +53,8 @@ other's shares.
 
 | Change | How | Old and new nodes |
 | --- | --- | --- |
-| A share-chain rule, by flag day | A new rule tag segment; usually a new store format | Stop peering at once; every node upgrades together |
-| A share-chain rule, by share-version vote | `MAX_SUPPORTED_SHARE_VERSION` rises; the rule tag stays (a test pins the tag for each share version) | Keep peering while the vote runs; shares switch at 60% of the vote span's work, nodes produce the new version at 95%, and nodes still on the old version then fall behind. The upgrade watch (`node::upgrade_watch`, `/share_version`, the dashboard banner) tells their operators in stages. |
+| A share-chain rule, until the mainnet share chain starts | A flag day: the rule goes into share version 1, with a new rule tag segment and a new store format, and the share chain starts anew | Stop peering at once; every node upgrades together |
+| A share-chain rule, from that start on | The share-version vote, first on chipnet and then on mainnet: `MAX_SUPPORTED_SHARE_VERSION` rises; the rule tag stays (a test pins the tag for each share version) | Keep peering while the vote runs; shares switch at 60% of the vote span's work, nodes produce the new version at 95%, and nodes still on the old version then fall behind. The upgrade watch (`node::upgrade_watch`, `/share_version`, the dashboard banner) tells their operators in stages. |
 | A P2P message | `BCH_MESSAGE_VERSION` rises; the new message goes only to peers whose handshake gave that version | Keep peering for good |
 | Retiring old messages | `BCH_MIN_MESSAGE_VERSION` rises | Peers below it are disconnected |
 
@@ -62,7 +67,7 @@ Upstream P2Poolv2's process (`docs/C4.md` section 2.8 in
 after its first mainnet release: a consensus change merges disabled on
 mainnet with an activation mechanism such as miner signalling, after at
 least 30 days active on a test network. Before mainnet it allows a share
-chain reset instead, which is what the flag days here have been. On Bitcoin
+chain reset instead, which is what the flag days here are. On Bitcoin
 Cash the share-version vote is that signalling, and its header fields
 (`version`, `desired_version`) are already in every share.
 
@@ -85,10 +90,10 @@ The rule tag's segments today, in order:
 | `sigchecks3000-1452` | SigChecks per transaction and per share | `bch_sig_checks_rule_tag()` |
 | `no-segwit` | no witness commitment in a coinbase | `BCH_NO_SEGWIT_RULE_TAG` |
 | `weight-work` | shares weighted by exact work | `BCH_WORK_WEIGHT_RULE_TAG` |
-| `mm2-roots-asert8-ticks` | merge-mining format v2 and the token ASERT check | `BCH_MERGE_MINING_RULE_TAG` |
+| `mm2-roots-asert8-ticks-prev` | merge-mining format v2 and the token ASERT check, by the ticks of the known block a share builds on | `BCH_MERGE_MINING_RULE_TAG` |
 | `version-vote` | the share-version vote | `BCH_SHARE_VERSION_RULE_TAG` |
 | `bch-prev-1off-ticks` | mining on the current Bitcoin Cash chain | `BCH_CURRENT_CHAIN_RULE_TAG` |
-| `main-chain-half` | pay the window's main chain when the paying chain holds less than half of window work | `BCH_MAIN_CHAIN_RULE_TAG` |
+| `main-chain-majority` | pay the window's main chain when the paying chain holds less than half of the window's work and the main chain more than half | `BCH_MAIN_CHAIN_RULE_TAG` |
 | `genesis-unpaid` | genesis is never paid; a window paying no entry pays the paying share alone | `BCH_GENESIS_UNPAID_RULE_TAG` |
 | `band-c64` | the difficulty band | `BCH_BAND_RULE_TAG` |
 | `levels-546x2-k1` | payout levels | `BCH_PAYOUT_LEVELS_RULE_TAG` |
@@ -96,6 +101,9 @@ The rule tag's segments today, in order:
 | `own-work` | chain work counts each share's own work only | `BCH_OWN_WORK_RULE_TAG` |
 | `found-block-on-chain` | a share that found a block is paid only on a chain holding the block | `BCH_FOUND_BLOCK_RULE_TAG` |
 | `donation-any-address` | a donation may pay any payout address; peers check only its rate | `BCH_DONATION_ANY_ADDRESS_RULE_TAG` |
+| `canonical-targets` | `bits` and `wanted_bits` are canonical compact targets | `BCH_CANONICAL_TARGETS_RULE_TAG` |
+| `coinbase-limit` | a share may limit the length of its own coinbase | `BCH_COINBASE_LIMIT_RULE_TAG` |
+| `signed-lines` | a share may carry transactions that their owner signed as a line of text | `BCH_SIGNED_LINES_RULE_TAG` |
 
 The message tag today is `messages-by-handshake`, with message version 3.
 
@@ -125,6 +133,7 @@ The weak-share segment has its own table below.
 | 2026-12-05 | `found-block-on-chain` | A share whose hash meets the nBits Bitcoin Cash requires after its BCH prev found a block, and a coinbase pays it, as a share or an uncle, only when the paying chain holds that block. A withheld, invalid or orphaned block's share earns nothing, so Coinbase-Only Job Declaration is open to every miner. | #245 |
 | 2026-12-17 | `donation-any-address` | The donation address is a node setting (`donation_address`), as on upstream P2Poolv2, and peers check only the rate: at most 10% each for the node and for a miner. Before, every node required one built-in donation key, so changing the address needed a flag day. A node without `donation_address` donates nothing and refuses a miner's `donation=` above 0. The rule is looser than the one before it, so a store validated under the old rule needs no reset. | #327 |
 | 2026-12-17 | `main-chain-half`, `genesis-unpaid`, `uncle-coinbase` | Main-chain fallback when the paying chain holds less than half of window work; genesis is never paid and a window paying no entry pays the paying share alone (`genesis-unpaid` replaces `genesis-last-resort`); each uncle is judged by its own coinbase check instead of stored status (#262). | #314 |
+| 2027-01-01 | `mm2-roots-asert8-ticks-prev`, `main-chain-majority`, `canonical-targets`, `coinbase-limit`, `signed-lines` | One share version until mainnet: what share versions 2 to 4 brought ([Share versions](#share-versions)) holds for every share from the first one on, and the rules below them are gone. The first segment replaces `mm2-roots-asert8-ticks`, the second `main-chain-half`, and the other three are new. | #457 |
 
 ## Weak-share segment
 
@@ -182,6 +191,7 @@ needed a new store all the same, and #32 added a byte to each stored output.
 | 13 | 2026-12-04 | Bitcoin Cash chain work counts each share's own work only. | #234 |
 | 14 | 2026-12-10 | A share that found a block is paid only on a chain holding the block (`found-block-on-chain`). The flag day itself, on 2026-12-05, kept format 13, so a store validated under the old payout rule was not refused; format 14 refuses it. | #245 |
 | 15 | 2026-12-17 | Main-chain fallback (`main-chain-half`), genesis never paid (`genesis-unpaid`), and uncle coinbase validation (`uncle-coinbase`). | #314 |
+| 16 | 2027-01-01 | One share version: the rules of share versions 2 to 4 are part of version 1, and the share chain starts anew with them. | #457 |
 
 ## Constants
 
@@ -198,18 +208,30 @@ needed a new store all the same, and #32 added a byte to each stored output.
 
 ## Share versions
 
-Rules that a vote activates, by the version of the share that follows them.
-The segments above are the rules of version 1.
+Until the mainnet share chain starts there is one share version. Version 1 is
+every rule of the segments above, on every network, and a new rule goes into
+it by a flag day. So mainnet starts with the rules chipnet has run, under the
+same number, and no rule is kept for a chain that nobody has to stay
+compatible with. From that start on a vote activates each new rule as the
+next version, 2 and then 3: first on chipnet, then on mainnet under the same
+number. The maintainer decided this on 2027-01-01.
 
-| Version | Implemented | Rules it changes | PR |
+| Version | Since | Rules | PR |
 | --- | --- | --- | --- |
-| 1 | 2026-10-24 | The rule set every share chain starts at. | #33 |
-| 2 | 2026-12-23 | A window's main chain is paid only when it holds more than half of the window's work ([#325](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/325)). `bits` and `wanted_bits` are canonical compact targets ([#261](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/261)). A token share is checked by the known block it builds on, not by pinned switch heights ([#260](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/260)). | #349 |
-| 3 | 2026-12-31 | A share may limit the length of its own coinbase, for a miner whose device cannot read a longer one; the payees past the limit are paid through the payout tree ([#428](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/428)). The limit takes the five free bits of the payout level's byte, so a share without one encodes as in version 2. | [#432](https://github.com/CyberAshven/BitcoinCash-p2poolv2/pull/432) |
-| 4 | 2027-01-01 | A share may carry transactions that their owner signed as a line of text in a wallet: to give shares away, to lock them in the trade contract, to claim them or to take them back ([signed lines](signed-lines.md), [#175](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/175)). Each output of such a transaction keeps the root height of the input in its own place. What was valid before stays valid. | [#441](https://github.com/CyberAshven/BitcoinCash-p2poolv2/pull/441), [#452](https://github.com/CyberAshven/BitcoinCash-p2poolv2/pull/452) |
+| 1 | 2026-10-24 | Every rule of the segments above. | #33, then each flag day |
 
-A chain switches at the first share that 60% of the vote span's work allows,
-so each chain has its own switch height and none is written here.
+A chain switches to a voted version at the first share that 60% of the vote
+span's work allows, so each chain has its own switch height.
+
+Between 2026-12-23 and 2027-01-01 three sets of rules were written as
+versions 2 to 4, for the vote. They are part of version 1 now, and the
+numbers are free again:
+
+| Version then | Written | Rules it brought | Segment today | PR |
+| --- | --- | --- | --- | --- |
+| 2 | 2026-12-23 | A window's main chain is paid only when it holds more than half of the window's work ([#325](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/325)). `bits` and `wanted_bits` are canonical compact targets ([#261](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/261)). A token share is checked by the known block it builds on, not by pinned switch heights ([#260](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/260)). | `main-chain-majority`, `canonical-targets`, `mm2-roots-asert8-ticks-prev` | #349 |
+| 3 | 2026-12-31 | A share may limit the length of its own coinbase, for a miner whose device cannot read a longer one; the payees past the limit are paid through the payout tree ([#428](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/428)). The limit takes the five free bits of the payout level's byte. | `coinbase-limit` | [#432](https://github.com/CyberAshven/BitcoinCash-p2poolv2/pull/432) |
+| 4 | 2027-01-01 | A share may carry transactions that their owner signed as a line of text in a wallet: to give shares away, to lock them in the trade contract, to claim them or to take them back ([signed lines](signed-lines.md), [#175](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/175)). Each output of such a transaction keeps the root height of the input in its own place. | `signed-lines` | [#441](https://github.com/CyberAshven/BitcoinCash-p2poolv2/pull/441), [#452](https://github.com/CyberAshven/BitcoinCash-p2poolv2/pull/452) |
 
 ## Genesis shares
 
@@ -257,3 +279,4 @@ version from the one before
 | `sharechain-spec-6` | 2026-12-31 | Message version 3; the protocol string, store format, share versions and the rest unchanged | Nothing the share chain needs: a port may stay on message version 1. To take part in out-of-band payloads, give message version 3, trade message type 18 only with peers on version 3 or newer, and make and read claims in their one form: 135 bytes, signed as a wallet signs a message, over a line that names the base chain, the network and the genesis tag ([02](../porting/spec/02-wire-messages.md) sections 6.9a and 6.16, [08](../porting/spec/08-sync-and-relay.md) section 12a). The claims with a share key's Schnorr signature are gone, since 2026-12-28 and without a message version of their own. New vectors: the version 3 handshake in `wire.json`, and every claim in `out_of_band.json`. |
 | `sharechain-spec-7` | 2026-12-31 | Protocol string, store format 15, message version 3 and job token layout 5 unchanged; share version 3, activated by the vote | Implement version 3 beside versions 1 and 2 and set `desired_version` to 3: from version 3 on the payout level's byte holds a coinbase limit in its five high bits, in the header, in the commitment and in the job token ([03](../porting/spec/03-share-format.md) section 2.3, [06](../porting/spec/06-coinbase-and-commitments.md) sections 4.2, 7 and 11), and the coinbase keeps the lower of that limit and its split's own ([05](../porting/spec/05-validation.md) C6). Below version 3 a byte above 7 is refused, as before. New vector: `bch_coinbase_limits` in `coinbase.json`. |
 | `sharechain-spec-8` | 2027-01-01 | Protocol string, store format 15, message version 3 and job token layout 5 unchanged; share version 4, activated by the vote | Implement version 4 beside versions 1 to 3 and set `desired_version` to 4: from version 4 on a share may carry transactions signed as a line of text. [Signed lines](signed-lines.md) has their forms, the line a node writes for each, the digest and the checks ([05](../porting/spec/05-validation.md) V16). Each output of one takes the root height of the input in its own place, in a share of any version ([05](../porting/spec/05-validation.md) section 7.4.1). Below version 4 such a transaction makes its share invalid, as before. New vectors: `message_spends.json`. Not new, but not written down before: a transaction may spend an output of an earlier transaction of its share, never one of a later transaction ([05](../porting/spec/05-validation.md) section 7.5). |
+| `sharechain-spec-9` | 2027-01-01 | Flag day: 29 rule tag segments, with `mm2-roots-asert8-ticks-prev` in place of `mm2-roots-asert8-ticks`, `main-chain-majority` in place of `main-chain-half`, and `canonical-targets`, `coinbase-limit` and `signed-lines` at the end; store format 16; share version 1 alone; message version 3 and job token layout 5 unchanged | No rule that `sharechain-spec-8` did not have. Apply what share versions 2 to 4 brought to every share of version 1, take out the rules below them, and produce shares of version 1 that desire 1. Change the rule tag ([01](../porting/spec/01-transport-and-handshake.md) section 2.4). The vote stays as it was, and its check comes for every share before it is stored, relayed or served ([05](../porting/spec/05-validation.md) R10, H9), as the header checks of every uncle do before its nephew is valid (V11b). Vectors: in `pplns.json` `bch_main_chain_majority` replaces `bch_main_chain_by_share_version`, and `bch_main_chain_fallback` names the new segment; `bch_coinbase_limits` in `coinbase.json` has no versions any more. |

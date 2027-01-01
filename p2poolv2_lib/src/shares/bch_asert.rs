@@ -27,7 +27,6 @@
 //! whether a block is valid.
 
 use crate::config::BitcoinCashNetwork;
-use crate::shares::share_version::BCH_SHARE_VERSION_2;
 use bitcoin::CompactTarget;
 
 // The generated arithmetic trips these lints inside the external macro body,
@@ -191,13 +190,10 @@ impl TickSchedule {
     /// Mainnet (also testnet3, testnet4, scalenet and regtest, as in BCHN):
     /// one-minute blocks from 2027-05-15 12:00 UTC, no block pinned.
     ///
-    /// No share needs the pin once the share chain follows version 2, whose
-    /// token shares are checked by the ticks of the block they build on. The
-    /// header gate checks version 1 token shares by the pins, so pinning the
-    /// switch block changes its verdicts on them: a share-chain rule change,
-    /// never a quiet update. A SAFA covenant (`p2poolv2_safa`) sees one
-    /// header and is compiled with the pin, so one for mainnet needs the
-    /// switch pinned there and here.
+    /// No token share needs the pin: it is checked by the ticks of the block
+    /// it builds on. A SAFA covenant (`p2poolv2_safa`) sees one header and is
+    /// compiled with the pin, so one for mainnet needs the switch pinned
+    /// there and here.
     const MAINNET: Self = Self {
         timed: MAINNET_SWITCHES,
         pinned: [None; MAX_SWITCHES],
@@ -681,34 +677,21 @@ impl BchAsert {
         Ok(())
     }
 
-    /// [`Self::check_header_bits`] as every peer applies it to a token share
-    /// that follows `share_version`, so a token job is only worth handing a
-    /// miner when its header passes. `known_parent` is the tick info of the
-    /// block the header builds on, when its header is known.
-    ///
-    /// - Version 1 must pass by the pins, as the header gate checks it without
-    ///   a store, and by the known parent, as block validation does.
-    /// - Version 2 and newer must pass by the known parent alone. Peers wait
-    ///   for that block before they judge the share, so without it the check
-    ///   fails here.
+    /// [`Self::check_header_bits`] as every peer applies it to a token share,
+    /// so a token job is only worth handing a miner when its header passes.
+    /// `known_parent` is the tick info of the block the header builds on, when
+    /// its header is known. Peers wait for that block before they judge the
+    /// share, so without it the check fails here.
     pub fn check_token_share_bits(
         &self,
-        share_version: u32,
         bits: CompactTarget,
         header_time: u32,
         height: u64,
         known_parent: Option<TickInfo>,
     ) -> Result<(), String> {
-        if share_version >= BCH_SHARE_VERSION_2 {
-            let parent = known_parent
-                .ok_or_else(|| format!("the block below height {height} is not known yet"))?;
-            return self.check_header_bits(bits, header_time, height, Some(parent));
-        }
-        self.check_header_bits(bits, header_time, height, None)?;
-        match known_parent {
-            Some(parent) => self.check_header_bits(bits, header_time, height, Some(parent)),
-            None => Ok(()),
-        }
+        let parent = known_parent
+            .ok_or_else(|| format!("the block below height {height} is not known yet"))?;
+        self.check_header_bits(bits, header_time, height, Some(parent))
     }
 }
 

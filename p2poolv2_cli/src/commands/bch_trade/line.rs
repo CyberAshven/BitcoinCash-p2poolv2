@@ -7,7 +7,7 @@
 //! Each command runs twice with the same options. The first time it prints
 //! the line of text to sign and the wallet address to sign it with. With the
 //! wallet's signature in `--signature` it prints the transaction, after the
-//! check a share of version 4 makes ([`bch_message_spend`]).
+//! check every node makes ([`bch_message_spend`]).
 //!
 //! The command asks no node, so it writes the heights of the shares into the
 //! line as `--coin` names them. A node refuses the signature of a line with

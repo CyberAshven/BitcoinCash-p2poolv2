@@ -11,23 +11,23 @@
 //! grows by 34 bytes with every miner it pays, so a pool of such devices
 //! stands still once the payout list outgrows them.
 //!
-//! From share version 3 on ([`super::share_version::BCH_SHARE_VERSION_3`]) a
-//! share says in its header, and in its commitment, how long its coinbase may
-//! be. The hybrid payout then works as it does for a token share: the
-//! smallest payees are paid directly while they fit, the others through the
-//! payout tree (`accounting::payout::coinbase_budget`). Every node reads the
-//! limit from the header and rebuilds the same coinbase.
+//! So a share says in its header, and in its commitment, how long its
+//! coinbase may be. The hybrid payout then works as it does for a token
+//! share: the smallest payees are paid directly while they fit, the others
+//! through the payout tree (`accounting::payout::coinbase_budget`). Every node
+//! reads the limit from the header and rebuilds the same coinbase.
 //!
 //! The limit shares the header's payout level byte: the level takes the low
-//! three bits, the limit the five above. A share without a limit, the normal
-//! case, therefore encodes as one of version 2 does, and a node that does not
-//! know version 3 can still read it and tell its operator to upgrade.
+//! three bits, the limit the five above. Without a limit, the normal case, the
+//! byte is the level alone.
 
 use super::share_block::checked_payout_level;
-use super::share_version::BCH_SHARE_VERSION_3;
 use crate::accounting::payout::payout_levels::MAX_PAYOUT_LEVEL;
 use bitcoin::consensus::encode::Error;
 use serde::{Deserialize, Serialize};
+
+/// Names this rule in the share-chain rule tag of the protocol string.
+pub const BCH_COINBASE_LIMIT_RULE_TAG: &str = "coinbase-limit";
 
 /// Bits of the header's payout level byte the level itself takes.
 const PAYOUT_LEVEL_BITS: u32 = 3;
@@ -130,18 +130,9 @@ pub(crate) fn payout_level_byte(payout_level: u8, coinbase_limit: CoinbaseLimit)
     payout_level | (coinbase_limit.code() << PAYOUT_LEVEL_BITS)
 }
 
-/// The payout level and the coinbase limit in `byte` of a share that follows
-/// `share_version`.
-///
-/// Before version 3 the byte is the level alone, so a limit makes it a level
-/// above 7, which no node accepts.
-pub(crate) fn read_payout_level_byte(
-    byte: u8,
-    share_version: u32,
-) -> Result<(u8, CoinbaseLimit), Error> {
-    if share_version < BCH_SHARE_VERSION_3 {
-        return checked_payout_level(byte).map(|level| (level, CoinbaseLimit::NONE));
-    }
+/// The payout level and the coinbase limit in `byte`. Level 0 is refused,
+/// whatever the limit.
+pub(crate) fn read_payout_level_byte(byte: u8) -> Result<(u8, CoinbaseLimit), Error> {
     let payout_level = checked_payout_level(byte & MAX_PAYOUT_LEVEL)?;
     Ok((payout_level, CoinbaseLimit(byte >> PAYOUT_LEVEL_BITS)))
 }

@@ -36,13 +36,11 @@ use serde::{Deserialize, Serialize};
 /// with the test networks' band of an eighth to eight times the computed
 /// target (`asert8`; mainnet's is a half to 1.05 times).
 ///
-/// `-ticks`: the ASERT check of a token share computes its target from the
-/// CHIP-2025-03 ticks and next interval of the block the share builds on,
-/// its known header's where block validation has it and the network's pins
-/// by height at the header gate, which checks only version 1 token shares
-/// (`shares::share_version`). `docs/sharechain/rule-history.md` lists the
-/// earlier segments.
-pub const BCH_MERGE_MINING_RULE_TAG: &str = "mm2-roots-asert8-ticks";
+/// `-ticks-prev`: the ASERT check of a token share computes its target from
+/// the CHIP-2025-03 ticks and next interval of the block the share builds on,
+/// which its known header carries, and never from the network's pins by
+/// height. `docs/sharechain/rule-history.md` lists the earlier segments.
+pub const BCH_MERGE_MINING_RULE_TAG: &str = "mm2-roots-asert8-ticks-prev";
 
 /// The tag that opens the commitment's data: `"CTMM"`.
 pub const MERGE_MINING_MAGIC: [u8; 4] = *b"CTMM";

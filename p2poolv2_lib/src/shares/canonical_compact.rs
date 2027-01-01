@@ -2,9 +2,8 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Canonical compact targets in a Bitcoin Cash share header, a rule of share
-//! version 2 (`shares::share_version::BCH_SHARE_VERSION_2`,
-//! `docs/porting/spec/04-difficulty.md`, section 1.5).
+//! Canonical compact targets in a Bitcoin Cash share header
+//! (`docs/porting/spec/04-difficulty.md`, section 1.5).
 //!
 //! rust-bitcoin's `Target::from_compact` decodes forms BCHN's
 //! `arith_uint256::SetCompact` flags: a set sign bit decodes to target 0, a
@@ -15,17 +14,23 @@
 //! `Target::to_compact_lossy` (BCHN's `GetCompact`) writes for a target
 //! above zero ([`is_canonical_compact`]).
 //!
-//! A share of version 1 is not held to it. There a `wanted_bits` with the
-//! sign bit set decodes to target 0, whose work is the largest there is, so
-//! it counts as wanting `C_MAX` and moves the next band cap up by the largest
-//! step; and `bits` equal to the share's minimum by value but not by form
-//! pass the band, yet are not "at the minimum" for weak shares and weak
-//! work, which compare forms.
+//! Without the rule a `wanted_bits` with the sign bit set, which decodes to
+//! target 0 and so to the largest work there is, would count as wanting
+//! `C_MAX` and move the next band cap up by the largest step; and `bits`
+//! equal to the share's minimum by value but not by form would pass the band,
+//! yet not be "at the minimum" for weak shares and weak work, which compare
+//! forms.
 //!
 //! This is a share-chain rule. A Bitcoin Cash node never sees it: the nBits
 //! of a block P2Pool finds is the node's own, and BCHN checks it.
 
 use bitcoin::{CompactTarget, Target};
+
+/// Protocol tag segment for the rule that a Bitcoin Cash share writes its
+/// `bits` and `wanted_bits` in the canonical compact form. A node that takes
+/// any form that decodes accepts shares the others refuse, so the two must
+/// not peer.
+pub const BCH_CANONICAL_TARGETS_RULE_TAG: &str = "canonical-targets";
 
 /// Whether `compact` is the canonical compact form of a target above zero:
 /// it decodes to a nonzero target (`Target::from_compact`) and that target

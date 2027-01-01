@@ -40,7 +40,7 @@ const STORE_FORMAT_KEY: &[u8] = b"store_format";
 /// chain was validated under, change: the share-chain rule flag days and
 /// the chain work rule. `docs/sharechain/rule-history.md`
 /// lists each version.
-pub const STORE_FORMAT_VERSION: u32 = 15;
+pub const STORE_FORMAT_VERSION: u32 = 16;
 
 /// The format version a store records, as [`Store::read_store_format`]
 /// reads it without checking it against [`STORE_FORMAT_VERSION`].
@@ -1132,7 +1132,7 @@ impl Store {
              {STORE_FORMAT_VERSION}, where chain work counts uncle work on Bitcoin and only each \
              share's own work on Bitcoin Cash, Bitcoin Cash never pays \
              the genesis share (paying the paying share alone when a window pays no entry), \
-             pays the window's main chain when the paying chain holds less than half of the \
+             pays the window's main chain only when it holds more than half of the \
              window's work, judges each uncle by its own coinbase check, and Bitcoin Cash has \
              one share chain (the main and mini chains merged) whose headers carry a difficulty \
              band, a payout level and weak shares, with payees below their level paid by a draw \
@@ -1140,7 +1140,8 @@ impl Store {
              commits each carried weak share's whole encoding and their summary, whose weak \
              ratio follows the weak shares that ask for an easier weak target, and where each \
              known Bitcoin Cash header carries its ticks and next block interval (CHIP-2025-03), \
-             and a share that found a block is paid only on a chain that holds the block. \
+             a share that found a block is paid only on a chain that holds the block, \
+             and the rules of share versions 2 to 4 are part of share version 1. \
              Delete the store directory and restart to resync the share chain from peers.",
             self.path
         )))
@@ -1505,15 +1506,43 @@ mod tests {
             "{error}"
         );
         assert!(
-            error.to_string().contains(
-                "pays the window's main chain when the paying chain holds less than half"
-            ),
+            error
+                .to_string()
+                .contains("pays the window's main chain only when it holds more than half"),
             "{error}"
         );
         assert!(
             error
                 .to_string()
                 .contains("judges each uncle by its own coinbase check"),
+            "{error}"
+        );
+    }
+
+    /// A format 15 store holds a chain whose shares went through versions 1 to
+    /// 4. It is refused, and the message names the one version.
+    #[test]
+    fn test_store_with_format_15_from_before_the_one_share_version_is_refused() {
+        let temp_dir = tempdir().unwrap();
+        let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+        let genesis = TestShareBlockBuilder::new().build();
+        let mut batch = Store::get_write_batch();
+        store.setup_genesis(&genesis, &mut batch).unwrap();
+        store.commit_batch(batch).unwrap();
+        let metadata_cf = store.db.cf_handle(&ColumnFamily::Metadata).unwrap();
+        store
+            .db
+            .put_cf(&metadata_cf, STORE_FORMAT_KEY, 15u32.to_le_bytes())
+            .unwrap();
+
+        let error = store
+            .init_chain_state_from_store(genesis.block_hash())
+            .unwrap_err();
+        assert!(error.to_string().contains("has format 15"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("the rules of share versions 2 to 4 are part of share version 1"),
             "{error}"
         );
     }

@@ -398,10 +398,9 @@ pub(crate) fn build_declared_payout_outputs(
 /// Stateless: nothing is stored, and the job registry is not taken. The
 /// token is decoded, then `identity` resolved, then the scriptSig prefix
 /// written with the chain line of `share_chain_id` ([`answered_prefix`]),
-/// then the weights computed by the rules of the token's share version, then
-/// [`build_declared_payout_outputs`] runs outside the window lock
-/// (`weights_at` holds that lock only for the distribution). No identity is
-/// `invalid-request`, as is a height of zero
+/// then the weights computed, then [`build_declared_payout_outputs`] runs
+/// outside the window lock (`weights_at` holds that lock only for the
+/// distribution). No identity is `invalid-request`, as is a height of zero
 /// and a head the node does not take. No share chain or no window is
 /// `payout-outputs-unavailable`. An anchor this node does not hold, one more
 /// than [`MAX_VERIFY_ANCHOR_DEPTH`] shares below its confirmed tip, or one
@@ -437,12 +436,7 @@ pub(crate) fn verify_payout_outputs(
     let commitment =
         ShareCommitment::from_mining_job_token(token, identity.payout.clone(), identity.owner)
             .map_err(|_| INVALID_MINING_JOB_TOKEN)?;
-    let distribution = match weights.weights_at(
-        anchor,
-        request.nbits,
-        prev_hash,
-        commitment.share_version.version,
-    ) {
+    let distribution = match weights.weights_at(anchor, request.nbits, prev_hash) {
         Ok(distribution) => distribution,
         Err(WindowError::PaysNoEntry { .. }) => paying_share_alone_weights(
             &commitment.miner_bitcoin_address,

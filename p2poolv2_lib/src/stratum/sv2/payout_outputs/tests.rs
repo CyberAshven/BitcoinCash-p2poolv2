@@ -1,7 +1,6 @@
 use super::*;
 use crate::shares::bch_htlc::P2SH32_SCRIPT_LENGTH;
 use crate::shares::coinbase_limit::CoinbaseLimit;
-use crate::shares::share_version::BCH_SHARE_VERSION_3;
 use crate::stratum::sv2::custom_job::validate_custom_job;
 use crate::stratum::sv2::preparation::prepare_coinbase;
 use crate::stratum::sv2::session::DeclaredJob;
@@ -9,7 +8,7 @@ use crate::stratum::work::coinbase::EXTRANONCE_SEPARATOR;
 use crate::stratum::work::coinbase_tag::{MAX_COINBASE_TAG_BYTES, MAX_SCRIPT_HEAD_BYTES};
 use crate::test_utils::{
     TEST_DECLARED_COINBASE_TAG, test_bch_custom_job_with_aux, test_bch_prepared,
-    test_bch_prepared_at_version, test_bch_prepared_with_cuts, test_bch_prepared_with_payee_count,
+    test_bch_prepared_with_cuts, test_bch_prepared_with_payee_count,
     test_custom_job_from_payout_outputs, test_declared_script_head, test_declared_script_prefix,
     test_payout_outputs_request, test_share_chain_id,
 };
@@ -466,7 +465,7 @@ fn declared_within_six_thousand_bytes(payees: u32) -> (usize, bool, usize) {
         Network::Regtest,
     ));
     let owner = ShareOwner::CashP2pkh([0x22; 20]);
-    let prepared = test_bch_prepared_at_version(payees, BCH_SHARE_VERSION_3)
+    let prepared = test_bch_prepared_with_payee_count(payees)
         .for_declaration(None, Some(&payout), CoinbaseLimit::at_most(6_000).unwrap())
         .unwrap()
         .unwrap();
@@ -949,7 +948,6 @@ fn a_verify_for_an_anchor_past_the_depth_limit_is_unknown_without_the_window() {
             _anchor: BlockHash,
             _nbits: u32,
             _prev_hash: BlockHash,
-            _share_version: u32,
         ) -> Result<PplnsWeights, WindowError> {
             panic!("a too deep anchor must not reach the window");
         }
@@ -1120,7 +1118,6 @@ fn verify_payout_outputs_pays_paying_share_alone_on_pays_no_entry() {
             anchor: BlockHash,
             _nbits: u32,
             prev_hash: BlockHash,
-            _share_version: u32,
         ) -> Result<PplnsWeights, WindowError> {
             Err(WindowError::PaysNoEntry {
                 anchor,

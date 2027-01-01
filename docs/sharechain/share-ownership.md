@@ -11,12 +11,10 @@ January 2027, upstream at commit `b71e2b48`.
 - **The wallet a miner already has owns the shares.** A share address holds the
   same 20-byte key hash as an address of that wallet, so there is no wallet to
   install and nothing to mint.
-- **Moving a share is the step that is missing.** Its key signs a share
-  transaction, and no wallet does that, so today the key has to leave the
-  wallet. From share version 4 on, the wallet can sign one line of text instead
-  ([Moving shares by signing a line of text](signed-lines.md)). That is a new
-  share-chain rule, which the [vote](validation.md#share-versions-follow-a-vote)
-  switches on.
+- **To move a share, the wallet signs a line of text**
+  ([Moving shares by signing a line of text](signed-lines.md)). No wallet signs
+  a share transaction, so without such a line the key would have to leave the
+  wallet.
 - **A share is not made into a token.** Beside a share that its key still owns,
   a token can prove neither that the share is real nor that it is the only
   claim to it, and it is still there when the share has expired. It can be the
@@ -183,12 +181,11 @@ In a small pool a single share brings less than the default payout level of
 So who buys one share mostly gets nothing and sometimes a whole payment. Who
 holds many is paid like a miner with as much work.
 
-**Consensus.** A signed line is one more way to unlock an output that exists
-already. It comes by vote, as share version 4, and every older share stays
-valid. A node that does not know it refuses such a share, so all nodes have to
-update before the vote is through. A token beside a share that
-its key still owns would make the validity of a share depend on transactions of
-another chain, which nothing does today.
+**Share-chain rules.** A signed line is one more way to unlock an output that
+exists already, and part of the rules since the flag day of 2027-01-01
+([rule history](rule-history.md)). A token beside a share that its key still
+owns would make the validity of a share depend on transactions of another
+chain, which nothing does today.
 
 ## Still open
 
