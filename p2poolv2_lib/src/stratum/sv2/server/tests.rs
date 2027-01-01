@@ -1285,6 +1285,373 @@ fn mining_connection() -> Sv2Connection {
     connection
 }
 
+/// `message` as the node decodes it from a client's frame.
+fn received<T>(message: T, message_type: u8) -> Sv2Message
+where
+    T: binary_sv2::Serialize + binary_sv2::GetSize,
+{
+    Sv2Message {
+        channel_message: false,
+        extension_type: 0,
+        message_type,
+        payload: binary_sv2::to_bytes(message).unwrap(),
+    }
+}
+
+/// Three token requests that arrive in one read are answered in turn: while
+/// the client has not read the first answer, the second request is not
+/// handled. Once it reads, all three are answered in their order.
+#[tokio::test]
+async fn an_answer_is_written_before_the_next_request_is_handled() {
+    const PAYEES: u32 = 100;
+    let cache = PoolTransactionCache::new();
+    cache.set_prepared(test_bch_prepared_with_payee_count(PAYEES));
+    let registry = Arc::new(Mutex::new(JobRegistry::new(
+        cache,
+        Some(MergeMiningCommitment::empty()),
+    )));
+    let mut connection = Sv2Connection::new(Arc::clone(&registry));
+    let mut setup =
+        binary_sv2::to_bytes(test_sv2_setup(Protocol::JobDeclarationProtocol, 0)).unwrap();
+    connection
+        .handle_message(
+            common_messages_sv2::MESSAGE_TYPE_SETUP_CONNECTION,
+            &mut setup,
+        )
+        .unwrap();
+    assert!(connection.grant_large_templates());
+    connection.negotiated();
+    let requests = (1..=3)
+        .map(|request_id| {
+            received(
+                AllocateMiningJobToken {
+                    user_identifier: "miner".try_into().unwrap(),
+                    request_id,
+                },
+                MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN,
+            )
+        })
+        .collect::<Vec<_>>();
+    // Room for a part of one answer, which pays 100 payees.
+    let (mut writer, mut client) = tokio::io::duplex(1_024);
+    let (_shutdown_sender, mut shutdown) = watch::channel(());
+    let mut sent = Vec::new();
+    {
+        let answering = answer_in_turn(
+            &mut connection,
+            None,
+            None,
+            None,
+            requests,
+            None,
+            &mut writer,
+            &mut shutdown,
+        );
+        tokio::pin!(answering);
+
+        assert!(
+            timeout(Duration::from_millis(200), &mut answering)
+                .await
+                .is_err()
+        );
+        assert_eq!(registry.lock().unwrap().token_count(), 1);
+
+        let goes_on = loop {
+            tokio::select! {
+                goes_on = &mut answering => break goes_on,
+                count = client.read_buf(&mut sent) => assert!(count.unwrap() > 0),
+            }
+        };
+        assert_eq!(goes_on, Ok(true));
+    }
+    assert_eq!(registry.lock().unwrap().token_count(), 3);
+    drop(writer);
+    client.read_to_end(&mut sent).await.unwrap();
+    let mut answered = Vec::new();
+    let mut rest = sent.as_slice();
+    while !rest.is_empty() {
+        assert_eq!(rest[2], MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN_SUCCESS);
+        let length = u32::from_le_bytes([rest[3], rest[4], rest[5], 0]) as usize;
+        let mut payload = rest[6..6 + length].to_vec();
+        let answer = AllocateMiningJobTokenSuccess::from_bytes(&mut payload).unwrap();
+        answered.push(answer.request_id);
+        rest = &rest[6 + length..];
+    }
+    assert_eq!(answered, [1, 2, 3]);
+}
+
+/// Two shares arrive in one read from a miner that is gone when the node
+/// answers the first. The node takes both.
+#[tokio::test]
+async fn a_share_behind_an_answer_that_cannot_be_written_is_taken() {
+    let (ctx, mut emissions, _directories) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let tracker = Arc::clone(&ctx.tracker_handle);
+    let (_template_sender, template_rx) = watch::channel(Some(test_bch_prepared()));
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let mut connection = mining_connection();
+    let payout = bitcoin::Address::p2pkh(
+        bitcoin::PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    );
+    let identity = encode_payout_address(&payout, BchShareNetwork::Regtest).unwrap();
+    let opened = handle_messages(
+        &mut connection,
+        Some(&mut channels),
+        Some(&template_rx),
+        None,
+        vec![received(
+            OpenExtendedMiningChannel {
+                request_id: 1,
+                user_identity: identity.as_str().try_into().unwrap(),
+                nominal_hash_rate: 1.0,
+                max_target: U256::new(&[0xff; 32]).unwrap(),
+                min_extranonce_size: 8,
+            },
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+        )],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        opened[0][2],
+        MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS
+    );
+    let mut opened_payload = opened[0][6..].to_vec();
+    let channel = OpenExtendedMiningChannelSuccess::from_bytes(&mut opened_payload).unwrap();
+    let job_frame = opened
+        .iter()
+        .find(|frame| frame[2] == MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB)
+        .unwrap();
+    let mut job_payload = job_frame[6..].to_vec();
+    let job = NewExtendedMiningJob::from_bytes(&mut job_payload).unwrap();
+    let tracked = tracker.get_job(tracker.get_latest_job_id()).unwrap();
+    let extranonce_prefix = hex::encode(channel.extranonce_prefix.as_bytes());
+    let first = crate::test_utils::solve_job(&tracked, &extranonce_prefix, "0000000000000000");
+    let second = crate::test_utils::solve_job(&tracked, &extranonce_prefix, "0000000000000001");
+    let submissions = vec![
+        received(
+            SubmitSharesExtended {
+                channel_id: channel.channel_id,
+                sequence_number: 1,
+                job_id: job.job_id,
+                nonce: first.header.nonce,
+                ntime: first.header.time,
+                version: job.version,
+                extranonce: B032::new(&[0; 8]).unwrap(),
+            },
+            MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED,
+        ),
+        received(
+            SubmitSharesExtended {
+                channel_id: channel.channel_id,
+                sequence_number: 2,
+                job_id: job.job_id,
+                nonce: second.header.nonce,
+                ntime: second.header.time,
+                version: job.version,
+                extranonce: B032::new(&[0, 0, 0, 0, 0, 0, 0, 1]).unwrap(),
+            },
+            MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED,
+        ),
+    ];
+    let (mut writer, client) = tokio::io::duplex(1_024);
+    drop(client);
+    let (_shutdown_sender, mut shutdown) = watch::channel(());
+
+    let goes_on = answer_in_turn(
+        &mut connection,
+        Some(&mut channels),
+        Some(&template_rx),
+        None,
+        submissions,
+        None,
+        &mut writer,
+        &mut shutdown,
+    )
+    .await;
+
+    assert_eq!(goes_on, Ok(false));
+    assert_eq!(emissions.try_recv().unwrap().header, first.header);
+    assert_eq!(emissions.try_recv().unwrap().header, second.header);
+}
+
+/// A declarator asks for two tokens and pushes a solution in one read, and is
+/// gone when the node answers the first request. The second request gets no
+/// token, and the block goes to the Bitcoin node. The `sim` feature submits
+/// no blocks.
+#[cfg(not(feature = "sim"))]
+#[tokio::test]
+async fn a_solution_behind_an_answer_that_cannot_be_written_is_submitted() {
+    let bitcoin_node = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({"method": "submitblock"}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"result": null, "error": null, "id": 1})),
+        )
+        .expect(1)
+        .mount(&bitcoin_node)
+        .await;
+    let (ctx, _emissions, _directories) = test_bch_stratum_context(&bitcoin_node.uri()).await;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let prepared = test_bch_prepared();
+    let cache = PoolTransactionCache::new();
+    cache.set_prepared(Arc::clone(&prepared));
+    let registry = Arc::new(Mutex::new(JobRegistry::new(
+        cache,
+        Some(MergeMiningCommitment::empty()),
+    )));
+    let mut connection = Sv2Connection::new(Arc::clone(&registry));
+    let mut setup =
+        binary_sv2::to_bytes(test_sv2_setup(Protocol::JobDeclarationProtocol, 1)).unwrap();
+    connection
+        .handle_message(MESSAGE_TYPE_SETUP_CONNECTION, &mut setup)
+        .unwrap();
+    assert!(connection.grant_large_templates());
+    connection.negotiated();
+    let allocated = connection.on_allocate(1, "miner", None).unwrap();
+    let mut allocated_payload = allocated[0][6..].to_vec();
+    let allocated = AllocateMiningJobTokenSuccess::from_bytes(&mut allocated_payload).unwrap();
+    let token = allocated.mining_job_token.as_bytes().to_vec();
+    let selected: bitcoin::Transaction =
+        deserialize(&hex::decode(bch_template_transaction(1).data).unwrap()).unwrap();
+    let (mut custom_bytes, declared) = test_bch_custom_job(
+        Arc::clone(&prepared),
+        token.clone(),
+        vec![selected.clone()],
+        true,
+        prepared.template().coinbasevalue,
+    );
+    let declaration = declared.declaration.unwrap();
+    let excess_data = declaration.disclosure.encode();
+    let wtxid = selected.compute_wtxid().to_byte_array();
+    let mut declare = binary_sv2::to_bytes(DeclareMiningJob {
+        request_id: 2,
+        mining_job_token: B0255::new(&token).unwrap(),
+        version: declaration.version,
+        coinbase_tx_prefix: B064K::new(&declaration.prefix).unwrap(),
+        coinbase_tx_suffix: B064K::new(&declaration.suffix).unwrap(),
+        wtxid_list: Seq064K::new(vec![U256::new(&wtxid).unwrap()]).unwrap(),
+        excess_data: B064K::new(&excess_data).unwrap(),
+    })
+    .unwrap();
+    connection
+        .handle_message(MESSAGE_TYPE_DECLARE_MINING_JOB, &mut declare)
+        .unwrap();
+    let transaction = serialize(&selected);
+    let mut provide = binary_sv2::to_bytes(ProvideMissingTransactionsSuccess {
+        request_id: 2,
+        transaction_list: Seq064K::new(vec![B016M::new(&transaction).unwrap()]).unwrap(),
+    })
+    .unwrap();
+    let accepted = connection
+        .handle_message(
+            MESSAGE_TYPE_PROVIDE_MISSING_TRANSACTIONS_SUCCESS,
+            &mut provide,
+        )
+        .unwrap();
+    assert_eq!(accepted[0][2], MESSAGE_TYPE_DECLARE_MINING_JOB_SUCCESS);
+    let custom = SetCustomMiningJob::from_bytes(&mut custom_bytes).unwrap();
+    let extranonce_prefix = [0x11; 4];
+    let header = test_bch_solve_custom_job(&custom, &extranonce_prefix);
+    let mut extranonce = extranonce_prefix.to_vec();
+    extranonce.extend([0; 8]);
+    let prev_hash = header.prev_blockhash.to_byte_array();
+    let messages = vec![
+        received(
+            AllocateMiningJobToken {
+                user_identifier: "miner".try_into().unwrap(),
+                request_id: 3,
+            },
+            MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN,
+        ),
+        received(
+            AllocateMiningJobToken {
+                user_identifier: "miner".try_into().unwrap(),
+                request_id: 4,
+            },
+            MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN,
+        ),
+        received(
+            PushSolution {
+                extranonce: B032::new(&extranonce).unwrap(),
+                prev_hash: U256::from(&prev_hash),
+                nonce: header.nonce,
+                ntime: header.time,
+                nbits: header.bits.to_consensus(),
+                version: custom.version,
+            },
+            MESSAGE_TYPE_PUSH_SOLUTION,
+        ),
+    ];
+    let (mut writer, client) = tokio::io::duplex(1_024);
+    drop(client);
+    let (_shutdown_sender, mut shutdown) = watch::channel(());
+
+    let goes_on = answer_in_turn(
+        &mut connection,
+        Some(&mut channels),
+        None,
+        None,
+        messages,
+        None,
+        &mut writer,
+        &mut shutdown,
+    )
+    .await;
+
+    assert_eq!(goes_on, Ok(false));
+    // The declared token and the one of the first request.
+    assert_eq!(registry.lock().unwrap().token_count(), 2);
+    bitcoin_node.verify().await;
+}
+
+/// An error in a message closes the connection, and the answer to the
+/// message before it has been sent.
+#[tokio::test]
+async fn an_error_leaves_the_answer_before_it_sent() {
+    let mut connection = mining_connection();
+    let messages = vec![
+        Sv2Message {
+            channel_message: false,
+            extension_type: EXTENSIONS_NEGOTIATION,
+            message_type: REQUEST_EXTENSIONS,
+            payload: extensions_payload(9, &[MERGE_DISCLOSURE_EXTENSION]),
+        },
+        Sv2Message {
+            channel_message: false,
+            extension_type: 0x7FFF,
+            message_type: 0,
+            payload: Vec::new(),
+        },
+    ];
+    let (mut writer, mut client) = tokio::io::duplex(1_024);
+    let (_shutdown_sender, mut shutdown) = watch::channel(());
+
+    let answered = answer_in_turn(
+        &mut connection,
+        None,
+        None,
+        None,
+        messages,
+        None,
+        &mut writer,
+        &mut shutdown,
+    )
+    .await;
+
+    assert_eq!(
+        answered,
+        Err("unsupported Stratum V2 extension 0x7fff".to_string())
+    );
+    drop(writer);
+    let mut sent = Vec::new();
+    client.read_to_end(&mut sent).await.unwrap();
+    assert_eq!(sent[2], REQUEST_EXTENSIONS_ERROR);
+}
+
 /// `RequestExtensions` asking for `0x4D4D` and an unknown extension on a
 /// Mining connection is answered with `0x4D4D` alone, and the connection's
 /// channels then get the merge-mining disclosure.
