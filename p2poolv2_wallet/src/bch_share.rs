@@ -20,6 +20,7 @@
 use crate::payout_address::PayoutAddress;
 use bitcoin::hashes::Hash;
 use bitcoin::{PubkeyHash, ScriptBuf};
+use std::ops::Range;
 
 pub(crate) const CHARSET: &[u8] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const GENERATOR: [u64; 5] = [
@@ -103,6 +104,10 @@ pub fn encode_cashaddr_payload(prefix: &str, version: u8, hash: &[u8]) -> String
     characters
 }
 
+/// The bytes of the public key hash inside a P2PKH script:
+/// `OP_DUP OP_HASH160 <20> <hash> OP_EQUALVERIFY OP_CHECKSIG`.
+const PUBKEY_HASH_IN_P2PKH: Range<usize> = 3..23;
+
 /// Network a Bitcoin Cash share address names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BchShareNetwork {
@@ -167,6 +172,17 @@ impl BchShareAddress {
     /// Build an address from a network and a 20-byte key hash.
     pub fn new(network: BchShareNetwork, hash: [u8; 20]) -> Self {
         Self { network, hash }
+    }
+
+    /// The share address of the key that `payout` pays on `network`, or
+    /// `None` when it pays no single key: only a P2PKH owns shares.
+    pub fn of_payout_key(payout: &PayoutAddress, network: BchShareNetwork) -> Option<Self> {
+        let script = payout.as_script();
+        if !script.is_p2pkh() {
+            return None;
+        }
+        let hash = script.as_bytes()[PUBKEY_HASH_IN_P2PKH].try_into().ok()?;
+        Some(Self::new(network, hash))
     }
 
     /// P2PKH script the share coinbase pays.

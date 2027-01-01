@@ -9,8 +9,8 @@
 //! summary just to fill five cards. The values are resolved with the same
 //! fallbacks the dashboard uses, so the tiles read the same.
 
+use crate::api::dashboard::hashrate_or_sample;
 use crate::api::dashboard::history::{self, HashrateHistory, Sample};
-use crate::api::dashboard::{hashrate_or_sample, online_counts_from_metrics};
 use crate::api::endpoints::hashrate::current_hashrate_point;
 use crate::api::error::ApiError;
 use crate::api::server::AppState;
@@ -120,8 +120,8 @@ async fn kpi(State(state): State<Arc<KpiState>>) -> Result<Json<KpiResponse>, Ap
     let samples = state.history.samples();
     let now = history::unix_now();
     let block_interval = history::block_interval_seconds(app);
-    let metrics = app.metrics_handle.get_metrics().await;
-    let current = current_hashrate_point(app, &samples, &metrics, now, block_interval).await?;
+    let totals = app.metrics_handle.get_totals().await;
+    let current = current_hashrate_point(app, &samples, &totals, now, block_interval).await?;
 
     let pool_hashrate = hashrate_or_sample(current.pool_hashrate, &samples, |sample| sample.pool);
     let network_hashrate =
@@ -134,12 +134,11 @@ async fn kpi(State(state): State<Arc<KpiState>>) -> Result<Json<KpiResponse>, Ap
         .or(network_difficulty_from_hashrate);
     let local_hashrate = local_hashrate_kpi(&samples, current.local_hashrate);
 
-    let (miners_online, workers_online) = online_counts_from_metrics(&metrics);
     let miners = MinersKpi {
-        miners_online,
-        workers_online,
-        accepted_shares_total: metrics.accepted_total,
-        rejected_shares_total: metrics.rejected_total,
+        miners_online: totals.miners_online,
+        workers_online: totals.workers_online,
+        accepted_shares_total: totals.accepted_total,
+        rejected_shares_total: totals.rejected_total,
     };
 
     let chain_store_handle = app.chain_store_handle.clone();
@@ -168,7 +167,7 @@ async fn kpi(State(state): State<Arc<KpiState>>) -> Result<Json<KpiResponse>, Ap
             local_hashrate,
             network_hashrate,
             share_difficulty: app.tracker_handle.get_pool_difficulty(),
-            work_since_last_block: Some(metrics.work_since_last_block),
+            work_since_last_block: Some(totals.work_since_last_block),
             network_difficulty,
             network_difficulty_from_hashrate,
             block_interval_secs: block_interval,

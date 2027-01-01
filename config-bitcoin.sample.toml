@@ -79,8 +79,8 @@ minimum_difficulty = 100
 # maximum_difficulty = 4294967296
 solo_address = "tb1qyazxde6558qj6z3d9np5e6msmrspwpf6k0qggk"
 # Share chain address owning every share this node mines. A share needs an
-# owner, so a miner that does not send p2p=<address> in its stratum
-# password gets this address instead.
+# owner, so a miner that does not send p2p=<address> in its user
+# identity gets this address instead.
 # Leave it unset only if every one of your miners sends p2p=; otherwise
 # they are rejected at authorize.
 #

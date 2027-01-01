@@ -4,16 +4,17 @@
 
 //! The addresses for a miner's login, read from a connected wallet.
 //!
-//! The help page's form makes a login from two addresses: one that owns the
-//! shares and one that is paid. Its buttons connect a wallet as a ticket does
-//! ([`wizard`], [`walletconnect`]), ask it for its addresses and nothing else,
-//! and end the connection. Two of the addresses then go into the form as if
-//! they had been typed.
+//! The help page's settings builder makes a login from two addresses: one that
+//! owns the shares and one that is paid. The buttons above it connect a wallet
+//! as a ticket does ([`wizard`], [`walletconnect`]), ask it for its addresses
+//! and nothing else, and end the connection. The connection's page then is the
+//! help page with two of the addresses in the builder, as if they had been
+//! typed.
 
-use super::connector::{Connector, JobStatus};
+use super::connector::{Connector, JobStatus, open_page};
 use super::wizard::Pool;
-use super::{PAGE, refuse_other_site, walletconnect, wizard};
-use crate::api::dashboard::{DashboardState, connector_redirect, error_page};
+use super::{refuse_other_site, walletconnect, wizard};
+use crate::api::dashboard::{DashboardState, error_page};
 use crate::api::error::ApiError;
 use axum::Router;
 use axum::extract::{Path, State};
@@ -24,9 +25,6 @@ use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::note::KeyHash;
 use std::sync::Arc;
 use tower_http::csrf::CsrfLayer;
-
-/// The page with the form.
-pub(crate) const HELP: &str = "/dashboard/help";
 
 /// Where the form's buttons go, for the side of the API that a public node
 /// opens to anyone.
@@ -58,7 +56,7 @@ async fn connect(
         }
     };
     match started {
-        Ok(token) => connector_redirect(&format!("{PAGE}/{}/{token}", connector.path())),
+        Ok(token) => open_page(connector, &token),
         Err(reason) => error_page(state, ApiError::BadRequest(reason)),
     }
 }

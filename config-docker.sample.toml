@@ -107,7 +107,7 @@ bitcoin_cash_network = "regtest"
 # Share address owning every share this node mines: a p2pool: (mainnet),
 # tp2pool: (chipnet) or rp2pool: (regtest) address made from a P2PKH key in
 # your own wallet with `p2poolv2_cli bch-share-address`. Leave it unset when
-# every miner sends its own p2p=<share address> in the Stratum password, as
+# every miner sends its own p2p=<share address> in its user identity, as
 # the regtest miner does. A miner sending a different p2p= is rejected.
 # There is deliberately no default: an address published here would own the
 # shares of everyone who copied this file.
@@ -138,7 +138,8 @@ zmqpubhashblock = "tcp://127.0.0.1:28332"
 # Stratum V2, required on Bitcoin Cash. Under compose, P2POOL_STRATUM_SV2_PORT
 # in .env sets it. Without the authority keys below, frames are unencrypted,
 # which only suits localhost or a trusted LAN; this container listens on every
-# interface, so set the keys before opening the port.
+# interface, so set the keys before opening the port. A Bitaxe always encrypts,
+# so it cannot mine at a node without them.
 sv2_port = 3336
 # sv2_authority_public_key = "9b..."
 # Keep the secret out of the file: P2POOL_STRATUM__SV2_AUTHORITY_SECRET_KEY

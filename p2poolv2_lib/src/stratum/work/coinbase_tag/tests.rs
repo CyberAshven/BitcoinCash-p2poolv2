@@ -164,6 +164,17 @@ fn a_full_tag_has_the_operator_node_and_chain_lines() {
     );
 }
 
+/// A tag that another program wrote, with an escape sequence, a change of
+/// direction (U+202E) and a byte that is no text at all.
+#[test]
+fn every_byte_of_a_tag_that_is_not_printable_reads_as_a_question_mark() {
+    assert_eq!(
+        tag_text(b"P2Poolv2\x0f\x1b[31mred\x0f\xe2\x80\xaeabc\x0f\xff"),
+        "P2Poolv2 | ?[31mred | ???abc | ?"
+    );
+    assert_eq!(tag_text(b"\x1f\x20\x7e\x7f"), "? ~?");
+}
+
 #[test]
 fn a_tag_without_an_operator_keeps_the_node_line_in_its_place() {
     let tag = NodeCoinbaseTag::new("", "BCHN 29.2.1 node1", test_share_chain_id());

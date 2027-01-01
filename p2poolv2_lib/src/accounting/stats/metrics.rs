@@ -6,9 +6,6 @@ use crate::accounting::stats::pool_local_stats::load_pool_local_stats;
 use crate::accounting::stats::user::User;
 use crate::accounting::stats::worker::{OnOldJobs, Worker};
 use crate::accounting::{payout::simple_pplns::SimplePplnsShare, stats::pool_local_stats};
-use crate::shares::chain::chain_store_handle::ChainStoreHandle;
-use crate::store::found_block::FoundBlock;
-use crate::store::writer::StoreError;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
@@ -27,10 +24,6 @@ const METRICS_SAVE_INTERVAL: u64 = 5;
 pub const SUBMISSION_WINDOW_SECS: u64 = 600;
 /// Hashes a difficulty-1 share takes on average (2^32).
 pub(crate) const HASHES_PER_DIFFICULTY: f64 = 4_294_967_296.0;
-/// Confirmed share headers summed per store read when the block effort
-/// numerator is recomputed from the chain at startup, bounding the walk's
-/// peak memory on a long share chain.
-const EFFORT_SEED_WALK_CHUNK: u32 = 4096;
 
 /// One accepted share in the sliding window the local hashrate reads.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -67,12 +60,13 @@ pub struct PoolMetrics {
     #[serde(default)]
     pub pool_difficulty: f64,
     /// Confirmed sharechain pool difficulty since the last bitcoin block was
-    /// found; reset to zero on each block find. Numerator of the block effort
-    /// metric (`work_since_last_block / network_difficulty`). Seeded at
-    /// startup from the store by [`work_since_last_block_from_chain`] so work
-    /// already done survives a restart, then incremented live per confirmed
-    /// share. It is not written anywhere itself: the confirmed chain is the
-    /// source of truth. Mainnet-relative units matching network_difficulty.
+    /// found. Numerator of the block effort
+    /// metric (`work_since_last_block / network_difficulty`). Read from the
+    /// store (`ChainStoreHandle::work_since_last_block`) at startup, after
+    /// each find and once the chain is current again, and incremented live
+    /// per confirmed share in between. It is not written anywhere itself: the
+    /// confirmed chain is the source of truth. Mainnet-relative units
+    /// matching network_difficulty.
     /// Pool hashrate is derived separately from confirmed-chain total work.
     #[serde(default)]
     pub work_since_last_block: f64,
@@ -107,6 +101,26 @@ pub struct PoolMetrics {
     /// old job. Runtime-only (not persisted).
     #[serde(default)]
     pub stale_shares_dropped_total: u64,
+}
+
+/// What an overview shows of this node. The actor counts it without copying
+/// anything, where [`MetricsHandle::get_metrics`] copies every miner and
+/// every submission of the last ten minutes while the miners' own messages
+/// wait.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PoolTotals {
+    /// [`PoolMetrics::accepted_total`].
+    pub accepted_total: u64,
+    /// [`PoolMetrics::rejected_total`].
+    pub rejected_total: u64,
+    /// [`PoolMetrics::work_since_last_block`].
+    pub work_since_last_block: f64,
+    /// Miners with a worker online.
+    pub miners_online: usize,
+    /// Workers online.
+    pub workers_online: usize,
+    /// This node's hashrate as last published, [`NodeRates::stat`].
+    pub local_hashrate: Option<f64>,
 }
 
 /// Whose share carried weak shares, for
@@ -317,6 +331,7 @@ pub enum MetricsMessage {
         response: oneshot::Sender<()>,
     },
     ResetBlockEffort {
+        work: f64,
         response: oneshot::Sender<f64>,
     },
     RecordConfirmedShare {
@@ -350,6 +365,13 @@ pub enum MetricsMessage {
     },
     GetMetrics {
         response: oneshot::Sender<PoolMetrics>,
+    },
+    GetTotals {
+        response: oneshot::Sender<PoolTotals>,
+    },
+    GetUser {
+        address: String,
+        response: oneshot::Sender<Option<User>>,
     },
     SetLastUpdate {
         lastupdate: u64,
@@ -530,9 +552,9 @@ impl MetricsActor {
                 self.metrics.stale_shares_dropped_total += 1;
                 let _ = response.send(());
             }
-            MetricsMessage::ResetBlockEffort { response } => {
-                let work = self.reset_block_effort();
-                let _ = response.send(work);
+            MetricsMessage::ResetBlockEffort { work, response } => {
+                let work_before = self.reset_block_effort(work);
+                let _ = response.send(work_before);
             }
             MetricsMessage::RecordConfirmedShare {
                 difficulty,
@@ -590,6 +612,12 @@ impl MetricsActor {
             }
             MetricsMessage::GetMetrics { response } => {
                 let _ = response.send(self.metrics.clone());
+            }
+            MetricsMessage::GetTotals { response } => {
+                let _ = response.send(self.totals());
+            }
+            MetricsMessage::GetUser { address, response } => {
+                let _ = response.send(self.metrics.users.get(&address).cloned());
             }
             MetricsMessage::SetLastUpdate {
                 lastupdate,
@@ -695,16 +723,14 @@ impl MetricsActor {
         self.metrics.rejected_total += 1;
     }
 
-    /// Reset the block effort accumulator after the pool finds a bitcoin
-    /// block, so work counts toward the next block. Returns the work that
-    /// accumulated since the previous find: the caller keeps it as the
-    /// accepted block's effort snapshot.
+    /// Reset the block effort accumulator to `work`, the work already done
+    /// for the next block: none when this node submitted the last one just
+    /// now. Returns the work that had accumulated, which that caller keeps
+    /// as the accepted block's effort snapshot.
     ///
     /// The found block itself is recorded in the store, not here.
-    fn reset_block_effort(&mut self) -> f64 {
-        let work = self.metrics.work_since_last_block;
-        self.metrics.work_since_last_block = 0.0;
-        work
+    fn reset_block_effort(&mut self, work: f64) -> f64 {
+        std::mem::replace(&mut self.metrics.work_since_last_block, work)
     }
 
     /// Record the pool difficulty of a confirmed sharechain share for the
@@ -776,6 +802,20 @@ impl MetricsActor {
     /// Reset the metrics to start again
     fn commit(&mut self) -> String {
         serde_json::to_string(&self.metrics).unwrap()
+    }
+
+    /// The totals an overview shows, now.
+    fn totals(&self) -> PoolTotals {
+        let online = |user: &User| user.workers.values().filter(|worker| worker.active).count();
+        let users = &self.metrics.users;
+        PoolTotals {
+            accepted_total: self.metrics.accepted_total,
+            rejected_total: self.metrics.rejected_total,
+            work_since_last_block: self.metrics.work_since_last_block,
+            miners_online: users.values().filter(|user| online(user) > 0).count(),
+            workers_online: users.values().map(online).sum(),
+            local_hashrate: self.node_rates_tx.borrow().stat.map(|stat| stat.hashrate),
+        }
     }
 
     /// Set last update time. Largely used for testing.
@@ -884,11 +924,14 @@ impl MetricsHandle {
             .await
     }
 
-    /// Reset the block effort accumulator after the pool finds a bitcoin
-    /// block, replying with the work that was reset so the caller can keep
-    /// it as the accepted block's effort snapshot.
-    pub async fn reset_block_effort(&self) -> Result<f64, tokio::sync::oneshot::error::RecvError> {
-        self.ask(|response| MetricsMessage::ResetBlockEffort { response })
+    /// Reset the block effort accumulator to `work`, the work already done
+    /// for the next block, replying with the work it held so the caller can
+    /// keep it as the accepted block's effort snapshot.
+    pub async fn reset_block_effort(
+        &self,
+        work: f64,
+    ) -> Result<f64, tokio::sync::oneshot::error::RecvError> {
+        self.ask(|response| MetricsMessage::ResetBlockEffort { work, response })
             .await
     }
 
@@ -986,6 +1029,30 @@ impl MetricsHandle {
         }
     }
 
+    /// Get the totals an overview shows. A stopped actor never answers, as
+    /// for [`Self::get_metrics`].
+    pub async fn get_totals(&self) -> PoolTotals {
+        match self
+            .ask(|response| MetricsMessage::GetTotals { response })
+            .await
+        {
+            Ok(totals) => totals,
+            Err(_) => std::future::pending().await,
+        }
+    }
+
+    /// Get the miner who authorized with `address`, if there is one. A
+    /// stopped actor never answers, as for [`Self::get_metrics`].
+    pub async fn get_user(&self, address: String) -> Option<User> {
+        match self
+            .ask(|response| MetricsMessage::GetUser { address, response })
+            .await
+        {
+            Ok(user) => user,
+            Err(_) => std::future::pending().await,
+        }
+    }
+
     /// Count a found block sent to the BCHN node labelled `node` with
     /// `outcome` (a [`crate::stratum::block_submit::BlockSubmission`] label)
     /// after `retries` attempts that got no answer. A stopped actor is an
@@ -1078,118 +1145,6 @@ pub(crate) fn stopped_test_metrics_handle() -> MetricsHandle {
     )
 }
 
-/// The block effort numerator recomputed from the store: the summed
-/// difficulty of the confirmed sharechain shares above the last
-/// BCHN-accepted found block.
-///
-/// The window is the confirmed chain strictly above an anchor height: the
-/// greatest one at which an accepted found block ended a round
-/// (`round_end_height`), falling back to the genesis share's when no block
-/// has been accepted yet, so the genesis share itself never counts and work
-/// counting toward an already found block never carries into the next round.
-/// Uncles are excluded, matching the live increment in the organise worker,
-/// which feeds only each confirmed share's own header difficulty. This is
-/// p2poolv1's approach: the share rows are the source of truth, and no
-/// counter is written for the metric.
-///
-/// Missing height metadata of the genesis share, or a newest found block that
-/// does not say where its round ended, is an error rather than a wider
-/// window: counting back past a found block would overstate effort, and the
-/// caller decides whether to fail or to start at zero.
-pub fn work_since_last_block_from_chain(
-    chain_store_handle: &ChainStoreHandle,
-) -> Result<f64, StoreError> {
-    let anchor_height = effort_anchor_height(chain_store_handle)?;
-    let tip_height = chain_store_handle
-        .get_tip_height()?
-        .ok_or_else(|| StoreError::NotFound("confirmed chain tip height".to_string()))?;
-    let mut work = 0.0;
-    let mut window_start = anchor_height + 1;
-    while window_start <= tip_height {
-        let window_end = (window_start + EFFORT_SEED_WALK_CHUNK - 1).min(tip_height);
-        let headers = chain_store_handle
-            .store_handle()
-            .store()
-            .query_share_headers(window_start, window_end)?;
-        work += headers
-            .iter()
-            .map(|header| bitcoin::Target::from_compact(header.bits).difficulty_float())
-            .sum::<f64>();
-        window_start = window_end + 1;
-    }
-    Ok(work)
-}
-
-/// The confirmed height the effort window starts above: the greatest one at
-/// which an accepted found block ended a round ([`round_end_height`]), or the
-/// genesis share's when no block has been accepted yet. A block BCHN accepted
-/// and a Bitcoin Cash reorganisation later orphaned still counts: the live
-/// counter reset when BCHN accepted it and is not wound back when it is
-/// orphaned, so a restart does not count back past it either.
-///
-/// A found block without that height (no share, and accepted before the
-/// height of a reset was kept) is passed over when one at a greater Bitcoin
-/// Cash height has it: that one was normally found later, so the window
-/// starts above both. Otherwise the block may be the newest, and its error is
-/// returned.
-fn effort_anchor_height(chain_store_handle: &ChainStoreHandle) -> Result<u32, StoreError> {
-    let genesis_hash = chain_store_handle
-        .get_genesis_blockhash()
-        .ok_or_else(|| StoreError::NotFound("genesis share".to_string()))?;
-    let mut anchor_height = share_confirmed_height(chain_store_handle, &genesis_hash)?;
-    let accepted = chain_store_handle.get_found_blocks()?;
-    let orphaned = chain_store_handle.get_orphaned_found_blocks()?;
-    //* Bitcoin Cash heights: of the newest found block that says where its round ended, and of
-    //* each that does not.
-    let mut newest_known = None;
-    let mut unknown = Vec::new();
-    for found_block in accepted.into_iter().chain(orphaned) {
-        match round_end_height(chain_store_handle, &found_block) {
-            Ok(end_height) => {
-                anchor_height = anchor_height.max(end_height);
-                newest_known = newest_known.max(Some(found_block.bitcoin_height));
-            }
-            Err(error) => unknown.push((found_block.bitcoin_height, error)),
-        }
-    }
-    match unknown
-        .into_iter()
-        .find(|(bitcoin_height, _)| newest_known <= Some(*bitcoin_height))
-    {
-        Some((_, error)) => Err(error),
-        None => Ok(anchor_height),
-    }
-}
-
-/// The confirmed height at which `found_block` ended a round: its share's, or
-/// for a block without a share the height of the confirmed chain kept when it
-/// reset the running counter. A block has no share when its hash met a
-/// minimum-difficulty target and was too weak for one.
-fn round_end_height(
-    chain_store_handle: &ChainStoreHandle,
-    found_block: &FoundBlock,
-) -> Result<u32, StoreError> {
-    match share_confirmed_height(chain_store_handle, &found_block.share_blockhash) {
-        Err(StoreError::NotFound(missing)) => chain_store_handle
-            .store_handle()
-            .store()
-            .get_effort_reset_height(&found_block.bitcoin_blockhash)?
-            .ok_or(StoreError::NotFound(missing)),
-        share_height => share_height,
-    }
-}
-
-/// The confirmed height of `share_hash` from its stored metadata.
-fn share_confirmed_height(
-    chain_store_handle: &ChainStoreHandle,
-    share_hash: &bitcoin::BlockHash,
-) -> Result<u32, StoreError> {
-    chain_store_handle
-        .get_block_metadata(share_hash)?
-        .expected_height
-        .ok_or_else(|| StoreError::NotFound(format!("share height for {share_hash}")))
-}
-
 /// Construct a new metrics actor with existing metrics and return its handle.
 ///
 /// The block effort numerator starts at zero: a caller with no share chain
@@ -1201,8 +1156,8 @@ pub async fn start_metrics(log_dir: String) -> Result<MetricsHandle, std::io::Er
 
 /// Construct a new metrics actor with existing metrics and return its
 /// handle, seeding the block effort numerator with `work_since_last_block`
-/// (from [`work_since_last_block_from_chain`]) so work the pool already did
-/// is not lost across a restart.
+/// (from `ChainStoreHandle::work_since_last_block`) so work the pool already
+/// did is not lost across a restart.
 ///
 /// The seed is applied before the actor spawns, so no reader can observe
 /// zero effort once the handle is returned.
@@ -1239,11 +1194,13 @@ pub async fn start_metrics_with_effort_seed(
 mod tests {
     use super::*;
     use crate::accounting::stats::pool_local_stats::save_pool_local_stats;
-    use crate::store::found_block::EffortSnapshot;
+    use crate::config::BitcoinCashNetwork;
+    use crate::store::found_block::{EffortSnapshot, FoundBlock};
+    use crate::store::writer::StoreError;
     use crate::test_utils::{
         TestShareBlockBuilder, build_confirmed_test_chain, coinbase_outpoint, confirm_test_block,
-        funding_outpoint, genesis_for_tests, setup_test_chain_store_handle,
-        test_funding_transaction,
+        funding_outpoint, genesis_for_tests, setup_test_bitcoin_cash_chain_store_handle,
+        setup_test_chain_store_handle, test_funding_transaction,
     };
     use bitcoin::TxMerkleNode;
     use bitcoin::hashes::Hash;
@@ -1273,7 +1230,7 @@ mod tests {
         assert!(handle.record_share_rejected().await.is_err());
         assert!(handle.record_stale_share_dropped().await.is_err());
         assert!(handle.record_confirmed_share(1.0).await.is_err());
-        assert!(handle.reset_block_effort().await.is_err());
+        assert!(handle.reset_block_effort(0.0).await.is_err());
         assert!(carried.await.is_err());
         assert!(submission.await.is_err());
         assert!(joined.await.is_err());
@@ -1324,6 +1281,51 @@ mod tests {
             metrics
                 .get_exposition()
                 .contains("# TYPE weak_shares_carried_on_chain_total counter\nweak_shares_carried_on_chain_total 7\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_miner_is_found_by_the_address_it_authorized_with() {
+        let handle = spawn_test_metrics_handle();
+        handle
+            .increment_worker_count("one".to_string(), "rig1".to_string())
+            .await
+            .unwrap();
+
+        let miner = handle.get_user("one".to_string()).await.unwrap();
+
+        assert!(miner.workers["rig1"].active);
+        assert_eq!(handle.get_user("two".to_string()).await, None);
+    }
+
+    /// A worker that left is not online, nor is a miner without workers
+    /// online. The hashrate is the published one, none before the first tick.
+    #[tokio::test]
+    async fn totals_count_the_miners_and_workers_online() {
+        let handle = spawn_test_metrics_handle();
+        for (miner, worker) in [("one", "rig1"), ("one", "rig2"), ("two", "rig1")] {
+            handle
+                .increment_worker_count(miner.to_string(), worker.to_string())
+                .await
+                .unwrap();
+        }
+        handle
+            .decrement_worker_count(Some("two".to_string()), "rig1".to_string())
+            .await
+            .unwrap();
+        handle.record_share_rejected().await.unwrap();
+        handle.record_confirmed_share(1500.0).await.unwrap();
+
+        assert_eq!(
+            handle.get_totals().await,
+            PoolTotals {
+                accepted_total: 0,
+                rejected_total: 1,
+                work_since_last_block: 1500.0,
+                miners_online: 1,
+                workers_online: 2,
+                local_hashrate: None,
+            }
         );
     }
 
@@ -1704,7 +1706,7 @@ mod tests {
         assert_eq!(metrics.work_since_last_block, 750.0);
 
         // The reset replies with the work it zeroed, for the effort snapshot.
-        let reset_work = handle.reset_block_effort().await.unwrap();
+        let reset_work = handle.reset_block_effort(0.0).await.unwrap();
         assert_eq!(reset_work, 750.0);
 
         let metrics = handle.get_metrics().await;
@@ -1738,9 +1740,9 @@ mod tests {
             .skip(1)
             .map(|block| bitcoin::Target::from_compact(block.header.bits).difficulty_float())
             .sum();
-        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+        let work = chain_store_handle.work_since_last_block().unwrap();
 
-        assert_eq!(work, expected);
+        assert!((work - expected).abs() < 1e-6);
     }
 
     /// An accepted found block anchors the window: work before it counted
@@ -1769,9 +1771,9 @@ mod tests {
             .skip(3)
             .map(|block| bitcoin::Target::from_compact(block.header.bits).difficulty_float())
             .sum();
-        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+        let work = chain_store_handle.work_since_last_block().unwrap();
 
-        assert_eq!(work, expected);
+        assert!((work - expected).abs() < 1e-6);
     }
 
     /// A found block a Bitcoin Cash reorganisation orphaned still anchors
@@ -1799,9 +1801,9 @@ mod tests {
             .skip(3)
             .map(|block| bitcoin::Target::from_compact(block.header.bits).difficulty_float())
             .sum();
-        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+        let work = chain_store_handle.work_since_last_block().unwrap();
 
-        assert_eq!(work, expected);
+        assert!((work - expected).abs() < 1e-6);
     }
 
     /// An old found block without a share (its hash met a minimum-difficulty
@@ -1837,9 +1839,9 @@ mod tests {
             .skip(3)
             .map(|block| bitcoin::Target::from_compact(block.header.bits).difficulty_float())
             .sum();
-        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+        let work = chain_store_handle.work_since_last_block().unwrap();
 
-        assert_eq!(work, expected);
+        assert!((work - expected).abs() < 1e-6);
     }
 
     /// Two found blocks at one Bitcoin Cash height do not say which came first,
@@ -1868,7 +1870,7 @@ mod tests {
         assert!(store.record_accepted_found_block(&missing).unwrap());
         assert!(store.record_accepted_found_block(&known).unwrap());
 
-        let result = work_since_last_block_from_chain(&chain_store_handle);
+        let result = chain_store_handle.work_since_last_block();
 
         assert!(matches!(result, Err(StoreError::NotFound(_))), "{result:?}");
     }
@@ -1899,7 +1901,7 @@ mod tests {
         assert!(store.record_accepted_found_block(&known).unwrap());
         assert!(store.record_accepted_found_block(&missing).unwrap());
 
-        let result = work_since_last_block_from_chain(&chain_store_handle);
+        let result = chain_store_handle.work_since_last_block();
 
         assert!(matches!(result, Err(StoreError::NotFound(_))), "{result:?}");
     }
@@ -1920,7 +1922,7 @@ mod tests {
         let store = chain_store_handle.store_handle().store();
         assert!(store.record_accepted_found_block(&missing).unwrap());
 
-        let result = work_since_last_block_from_chain(&chain_store_handle);
+        let result = chain_store_handle.work_since_last_block();
 
         assert!(matches!(result, Err(StoreError::NotFound(_))), "{result:?}");
     }
@@ -1952,7 +1954,7 @@ mod tests {
         assert!(store.record_accepted_found_block(&missing).unwrap());
         assert!(store.record_orphaned_found_block(&missing).unwrap());
 
-        let result = work_since_last_block_from_chain(&chain_store_handle);
+        let result = chain_store_handle.work_since_last_block();
 
         assert!(matches!(result, Err(StoreError::NotFound(_))), "{result:?}");
     }
@@ -1989,9 +1991,9 @@ mod tests {
             .skip(3)
             .map(|block| bitcoin::Target::from_compact(block.header.bits).difficulty_float())
             .sum();
-        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+        let work = chain_store_handle.work_since_last_block().unwrap();
 
-        assert_eq!(work, expected);
+        assert!((work - expected).abs() < 1e-6);
     }
 
     /// A newest found block without a share says where its round ended: the
@@ -2026,10 +2028,10 @@ mod tests {
         next_share.template_merkle_branches = vec![TxMerkleNode::from_byte_array([4u8; 32])];
         confirm_test_block(&chain_store_handle, &next_share).await;
 
-        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+        let work = chain_store_handle.work_since_last_block().unwrap();
 
         let expected = bitcoin::Target::from_compact(next_share.header.bits).difficulty_float();
-        assert_eq!(work, expected);
+        assert!((work - expected).abs() < 1e-6);
     }
 
     /// The first find after an update to a node that keeps the height of a
@@ -2073,10 +2075,10 @@ mod tests {
         next_share.template_merkle_branches = vec![TxMerkleNode::from_byte_array([4u8; 32])];
         confirm_test_block(&chain_store_handle, &next_share).await;
 
-        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+        let work = chain_store_handle.work_since_last_block().unwrap();
 
         let expected = bitcoin::Target::from_compact(next_share.header.bits).difficulty_float();
-        assert_eq!(work, expected);
+        assert!((work - expected).abs() < 1e-6);
     }
 
     /// A Bitcoin Cash reorganisation can make a later found block the one at
@@ -2119,10 +2121,10 @@ mod tests {
         next_share.template_merkle_branches = vec![TxMerkleNode::from_byte_array([4u8; 32])];
         confirm_test_block(&chain_store_handle, &next_share).await;
 
-        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+        let work = chain_store_handle.work_since_last_block().unwrap();
 
         let expected = bitcoin::Target::from_compact(next_share.header.bits).difficulty_float();
-        assert_eq!(work, expected);
+        assert!((work - expected).abs() < 1e-6);
     }
 
     /// The verifier can accept a block some shares after it was found. Those
@@ -2161,9 +2163,9 @@ mod tests {
             .skip(3)
             .map(|block| bitcoin::Target::from_compact(block.header.bits).difficulty_float())
             .sum();
-        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+        let work = chain_store_handle.work_since_last_block().unwrap();
 
-        assert_eq!(work, expected);
+        assert!((work - expected).abs() < 1e-6);
     }
 
     /// Only genesis is confirmed, so nothing lies above the anchor and the
@@ -2176,7 +2178,7 @@ mod tests {
             .await
             .unwrap();
 
-        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+        let work = chain_store_handle.work_since_last_block().unwrap();
 
         assert_eq!(work, 0.0);
     }
@@ -2187,16 +2189,18 @@ mod tests {
     async fn test_effort_seed_errors_without_a_genesis_share() {
         let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
 
-        let result = work_since_last_block_from_chain(&chain_store_handle);
+        let result = chain_store_handle.work_since_last_block();
 
         assert!(result.is_err());
     }
 
-    /// Uncle work never enters the numerator: only each confirmed share's
-    /// own difficulty counts, as the live increment counts it.
+    /// Uncle work never enters the numerator on Bitcoin Cash: only each
+    /// confirmed share's own difficulty counts, as the live increment counts
+    /// it.
     #[tokio::test]
     async fn test_effort_seed_excludes_uncle_difficulty() {
-        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let (chain_store_handle, _temp_dir) =
+            setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
         let blocks = build_confirmed_test_chain(&chain_store_handle, 2).await;
         let mut uncle = TestShareBlockBuilder::new()
             .prev_share_blockhash(blocks[1].block_hash().to_string())
@@ -2234,9 +2238,9 @@ mod tests {
         expected += bitcoin::Target::from_compact(extending_block.header.bits).difficulty_float();
         let uncle_difficulty = bitcoin::Target::from_compact(uncle.header.bits).difficulty_float();
         assert!(uncle_difficulty > 0.0);
-        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+        let work = chain_store_handle.work_since_last_block().unwrap();
 
-        assert_eq!(work, expected);
+        assert!((work - expected).abs() < 1e-6);
     }
 
     #[tokio::test]

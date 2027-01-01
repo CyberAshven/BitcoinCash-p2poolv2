@@ -122,7 +122,9 @@ impl ApiClient {
 
     /// The pool's found blocks, newest first, at most [`MAX_FOUND_BLOCKS`].
     pub async fn found_blocks(&self) -> Result<Vec<FoundBlock>, String> {
-        let mut blocks: Vec<FoundBlock> = self.get("/found_blocks").await?;
+        let mut blocks: Vec<FoundBlock> = self
+            .get(&format!("/found_blocks?num={MAX_FOUND_BLOCKS}"))
+            .await?;
         blocks.truncate(MAX_FOUND_BLOCKS);
         Ok(blocks)
     }
@@ -296,6 +298,7 @@ mod tests {
         let body = format!("[{}]", vec![block; MAX_FOUND_BLOCKS + 5].join(","));
         Mock::given(method("GET"))
             .and(path("/found_blocks"))
+            .and(query_param("num", "100"))
             .respond_with(ResponseTemplate::new(200).set_body_string(body))
             .mount(&server)
             .await;

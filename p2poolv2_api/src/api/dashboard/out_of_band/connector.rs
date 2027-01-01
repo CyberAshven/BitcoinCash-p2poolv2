@@ -6,24 +6,28 @@
 //! connectors. The browser only polls this page; each connector task talks to
 //! its relay and updates the job in memory.
 
-use super::login::HELP;
-use super::{Outcome, answer};
+use super::{Outcome, PAGE, answer};
 use crate::api::auth::is_operator;
+use crate::api::dashboard::miner_settings::Choices;
+use crate::api::dashboard::pages::HELP;
 use crate::api::dashboard::pages::out_of_band::{Filled, TITLE};
-use crate::api::dashboard::{DashboardState, connector_redirect, error_page, html, site};
+use crate::api::dashboard::reload::{Loading, Reload};
+use crate::api::dashboard::{DashboardState, error_page, html, settings_page, site};
 use crate::api::error::ApiError;
 use crate::api::server::WebOptions;
-use axum::http::{HeaderMap, header};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, Uri, header};
+use axum::response::{IntoResponse, Redirect, Response};
 use futures::SinkExt;
 use maud::{Html, html};
+use p2poolv2_lib::auth::password_to_hmac;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::node::relay_socket::{self, RelaySocket};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, timeout};
@@ -66,6 +70,45 @@ pub(super) fn unix_now() -> u64 {
 pub(super) fn token() -> String {
     hex::encode(random_bytes::<16>())
 }
+
+/// The cookie by which a status page knows the browser that began its session.
+const COOKIE: &str = "wallet-connection";
+
+/// Seconds a browser keeps it. This node forgets every session sooner.
+const COOKIE_SECONDS: u32 = 24 * 60 * 60;
+
+/// The cookie of the browser that began the session under `token`, as the
+/// browser sends it. Nobody can work it out from the address of the page.
+pub(crate) fn cookie(token: &str) -> String {
+    static KEY: LazyLock<String> = LazyLock::new(|| hex::encode(random_bytes::<32>()));
+    let proof = password_to_hmac(&KEY, token).expect("a key of any length makes an HMAC");
+    format!("{COOKIE}={proof}")
+}
+
+/// Whether `headers` are those of the browser that began the session under
+/// `token`.
+fn is_its_browser(headers: &HeaderMap, token: &str) -> bool {
+    let cookie = cookie(token);
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .flat_map(|line| line.as_bytes().split(|byte| *byte == b';'))
+        .any(|pair| pair.trim_ascii().ct_eq(cookie.as_bytes()).into())
+}
+
+/// Send the browser that began the session under `token` to its status page,
+/// which opens in no other one.
+pub(super) fn open_page(connector: Connector, token: &str) -> Response {
+    let page = format!("{PAGE}/{}/{token}", connector.path());
+    let cookie = format!(
+        "{}; Path={page}; Max-Age={COOKIE_SECONDS}; HttpOnly; SameSite=Lax",
+        cookie(token)
+    );
+    ([(header::SET_COOKIE, cookie)], Redirect::to(&page)).into_response()
+}
+
+/// Seconds between two looks of the status page at a session that is live.
+const LOOK_AGAIN_SECONDS: u32 = 2;
 
 /// How long a relay may take to answer a connection. Through Tor it takes
 /// several seconds.
@@ -389,15 +432,23 @@ fn page_name(path: &str) -> &'static str {
     if path == HELP { "Help" } else { TITLE }
 }
 
-/// The status page body for a connector session.
-pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> Html {
+/// The status page body for a connector session. It loads again with
+/// `look_again` while the session is live.
+pub(crate) fn job_page(
+    site: &crate::api::dashboard::pages::Site,
+    job: &Job,
+    look_again: &Reload,
+) -> Html {
     let body = html! {
         div.panel.transaction {
             h2 { "Wallet connection" }
             @match job.status() {
                 JobStatus::Pairing { uri, qr } => {
                     p { (job.connector.pairing_hint()) }
-                    p { a href=(uri) { (uri) } }
+                    //* A click that leads away from a page ends its reloads in Chromium and WebKit,
+                    //* also when all it opens is a wallet. So it leads into a frame.
+                    p { a href=(uri) target="wallet" { (uri) } }
+                    iframe name="wallet" hidden {}
                     div { (Html::from_already_escaped(qr.clone())) }
                     p.form-note { "Waiting for the wallet to connect..." }
                 }
@@ -445,28 +496,39 @@ pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> 
                 href: None,
             },
         ],
-        job.is_live().then_some(2),
-        None,
-        None,
-        "",
+        &Loading {
+            reload: job.is_live().then(|| look_again.clone()),
+            ..Loading::default()
+        },
         body,
     )
 }
 
-/// The status page for a connector session token. Once the wallet has signed,
-/// it is the page that a pasted signature leads to, and once the wallet has
-/// shown its addresses, the form they are for.
+fn kept_by_no_cache(page: Response) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], page).into_response()
+}
+
+/// The status page for a connector session token, which `uri` and `headers`
+/// asked for. Once the wallet has signed, it is the page that a pasted
+/// signature leads to, and once the wallet has shown its addresses, the help
+/// page with them in its form: an address of the help page that fills the form
+/// in would work for other sites too, with addresses of theirs.
+///
+/// So would the address of this page, which anybody can pass on once their own
+/// wallet has filled the form in. It opens only in the browser that began the
+/// session, and the answer to any other one does not say that there is one.
 pub(super) async fn status_page_for(
     state: &Arc<DashboardState>,
     web: &WebOptions,
+    uri: &Uri,
     headers: &HeaderMap,
     sessions: Option<&Sessions>,
     token: &str,
 ) -> Response {
     let app = &state.app;
     let job = match sessions {
-        Some(sessions) => sessions.get(token).await,
-        None => None,
+        Some(sessions) if is_its_browser(headers, token) => sessions.get(token).await,
+        _ => None,
     };
     match job {
         Some(Job {
@@ -479,22 +541,25 @@ pub(super) async fn status_page_for(
         Some(Job {
             status: JobStatus::Login { owner, payout },
             ..
-        }) => connector_redirect(&format!("{HELP}?owner={owner}&payout={payout}")),
-        Some(job) => {
-            let page = job_page(&site(app), &job);
-            let mut response = html(page).into_response();
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
-            response
+        }) => {
+            let choices = Choices {
+                payout,
+                share_owner: owner,
+                ..Choices::default()
+            };
+            kept_by_no_cache(settings_page(app, headers, &choices).await)
         }
-        None => error_page(
+        Some(job) => {
+            let look_again = Reload::in_place(LOOK_AGAIN_SECONDS, uri, headers);
+            kept_by_no_cache(html(job_page(&site(app), &job, &look_again)))
+        }
+        None => kept_by_no_cache(error_page(
             app,
             ApiError::NotFound(
-                "This wallet connection expired or does not exist. Go back and connect the wallet again."
+                "This wallet connection expired or does not exist in this browser. Go back and connect the wallet again. The browser has to accept this node's cookie, which shows that the connection is its own."
                     .to_string(),
             ),
-        ),
+        )),
     }
 }
 
@@ -502,11 +567,37 @@ pub(super) async fn status_page_for(
 mod tests {
     use super::super::PAGE;
     use super::*;
+    use axum::http::HeaderValue;
     use std::future::pending;
     use tokio::sync::oneshot;
 
     /// The most sessions that visitors can have at once.
     const VISITOR_SESSIONS: usize = MAX_SESSIONS - OPERATOR_SESSIONS;
+
+    /// A browser sends the cookies of every program at this node's name along,
+    /// whatever its port.
+    #[test]
+    fn a_browser_is_known_by_the_cookie_of_its_session() {
+        let session = token();
+        let knows = |lines: &[&[u8]]| {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append(header::COOKIE, HeaderValue::from_bytes(line).unwrap());
+            }
+            is_its_browser(&headers, &session)
+        };
+        let own = cookie(&session);
+        let among_others = [b"name=\xe9; ", own.as_bytes(), b"; theme=dark"].concat();
+        assert!(knows(&[own.as_bytes()]));
+        assert!(knows(&[&among_others]));
+        assert!(knows(&[b"theme=dark", own.as_bytes()]));
+
+        assert!(!knows(&[]));
+        assert!(!knows(&[cookie(&token()).as_bytes()]));
+        assert!(!knows(&[&own.as_bytes()[..own.len() - 1]]));
+        let from_the_link = format!("{COOKIE}={session}");
+        assert!(!knows(&[from_the_link.as_bytes()]));
+    }
 
     fn job(status: JobStatus) -> Arc<Mutex<Job>> {
         Arc::new(Mutex::new(Job::new(status, PAGE)))

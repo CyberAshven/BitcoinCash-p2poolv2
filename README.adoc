@@ -163,7 +163,8 @@ chains is in link:docs/small-miners.md[docs/small-miners.md].
 
 * *Built-in dashboard:* every node serves
   `http://<api hostname>:<api port>/dashboard`, rendered in Rust with no
-  scripts: pool, node and network hashrate, found blocks, the newest shares,
+  scripts: whether the node is in order and how far its sync has come, pool,
+  node and network hashrate, found blocks, the newest shares,
   and per-miner pages (`/dashboard/miner?address=` takes a payout or share
   address). With `auth_user` set it asks for the API login; set
   `public_dashboard = true` for a public node.

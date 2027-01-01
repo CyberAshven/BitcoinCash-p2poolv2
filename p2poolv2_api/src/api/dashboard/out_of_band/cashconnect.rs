@@ -35,7 +35,7 @@ use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, KeyInit};
 use axum::Extension;
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Uri};
 use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -1048,6 +1048,7 @@ pub(crate) async fn status_page(
     State(dashboard): State<Arc<DashboardState>>,
     Extension(web): Extension<WebOptions>,
     Path(token): Path<String>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Response {
     let sessions = dashboard
@@ -1055,7 +1056,7 @@ pub(crate) async fn status_page(
         .out_of_band
         .as_ref()
         .map(|out| out.cashconnect.jobs());
-    status_page_for(&dashboard, &web, &headers, sessions, &token).await
+    status_page_for(&dashboard, &web, &uri, &headers, sessions, &token).await
 }
 
 #[cfg(test)]

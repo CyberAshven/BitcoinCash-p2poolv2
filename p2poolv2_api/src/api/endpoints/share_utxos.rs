@@ -444,6 +444,8 @@ fn payout_right(right: &ShareRightRecord, app_config: &AppConfig) -> PayoutRight
 mod tests {
     use super::*;
     use crate::api::endpoints::miner::MinerWindowSource;
+    use crate::api::node_status::NodeWatch;
+    use crate::api::server::MinerTerms;
     use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
     use crate::api::test_utils::response_json;
     use bitcoin::hashes::Hash;
@@ -595,11 +597,13 @@ mod tests {
             sv2_pubkey: None,
             node_fee_bp: 0,
             donation_bp: 0,
+            miner_terms: MinerTerms::default(),
             pplns_window: Some(Arc::new(MinerWindowSource::new(Arc::new(RwLock::new(
                 window,
             ))))),
             out_of_band: None,
             store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+            node_watch: NodeWatch::default(),
         });
         (state, vec![genesis, first, second, third, fourth], temp_dir)
     }

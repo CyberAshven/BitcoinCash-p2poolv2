@@ -4,6 +4,31 @@ the design and remain consistent with the design choices.**
 
 # Async Flow and Concurrency Model
 
+## Start-Up
+
+`build_node` (`p2poolv2_node/src/lib.rs`) opens the API's port before anything
+it may have to wait for, so an operator sees what a start is waiting for:
+
+1. **Bitcoin node watcher** (`node/bitcoin_node_watch.rs`) -- one task asks the
+   node in `[bitcoinrpc]` how it is every 10 seconds, for as long as P2Pool
+   runs, and publishes the answer on a `watch` channel. The start waits on that
+   channel for the first answer, and the dashboard reads the newest one: no page
+   and no request asks the node how it is.
+2. **API server** (`ApiServer::open`) -- binds the port and serves
+   `starting.rs`: pages with the node's status, `/node_status`, and `503` for
+   the rest. `build_node` publishes each stage it enters on a second `watch`
+   channel.
+3. **The store**, opened and checked before the wait: a store that this
+   version cannot use ends the start at once, not after hours of syncing.
+4. **The checks and the sync** (`preflight.rs`) -- whatever the node answers
+   is waited out. A refused login and another chain need somebody, who may put
+   them right at that node, so the page keeps saying what to do and the log
+   repeats it as an error every minute; an exit would end both.
+5. **The actor and stratum**, as below.
+6. **`ApiServer::serve_node`** -- hands the running server the full router. The
+   listener takes the newest router from a `watch` channel for each request, so
+   the port never closes in between.
+
 ## The Node Actor Loop
 
 `NodeActor::run` (`node/actor.rs`) owns the libp2p `Swarm` and is the only
@@ -252,11 +277,13 @@ the dashboard's pages use the same slots:
 - A request that waits more than `STORE_READ_WAIT` (2s) for a slot gets
   503 with `Retry-After`. `/metrics` leaves out its store-backed
   series instead, and `/health` does not read the store at all.
+  `/node_status` takes a slot for the share chain's heights; the overview
+  reads them in the slot it has.
 - Four readers take no slot, because each already lets one read at a
   time reach the store, and a request waiting for its turn there would
   keep a slot from every other reader: the PPLNS window behind `/miner`,
-  `/miners` and `/jd_prepare` (`MinerWindowSource`), the sharechain
-  chart's shares (`ShareSeriesCache`, behind `/sharechain` and the
+  `/miners`, `/payouts` and `/jd_prepare` (`MinerWindowSource`), the
+  sharechain chart's shares (`ShareSeriesCache`, behind `/sharechain` and the
   overview's sharechain tab), what out-of-band transactions brought in
   (`/out_of_band/mined`), and the once-a-minute sampler of the hashrate
   history. They run on blocking threads too. A request waits for its turn

@@ -532,7 +532,7 @@ pub struct FoundBlockChartPoint {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct FoundBlockTagCount {
     pub tag: Option<String>,
-    pub count: u64,
+    pub count: usize,
 }
 
 /// `/out_of_band/mined`: what the pool earned with transactions that nodes
@@ -680,8 +680,9 @@ pub struct PayoutRow {
     /// of the template's coinbase value. `None` without a template.
     #[serde(default)]
     pub expected_payout_satoshis: Option<f64>,
-    /// Expected satoshis a month, from the pool's recent block rate. `None`
-    /// without a template or a pool hashrate.
+    /// Expected satoshis a month, if the payee keeps the hashrate it had in
+    /// the window and the chain its difficulty. `None` without a template or a
+    /// pool hashrate.
     #[serde(default)]
     pub expected_income_a_month: Option<f64>,
 }

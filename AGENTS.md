@@ -219,6 +219,7 @@ diff.
 | `p2poolv2_node` | Main binary: builds and runs the full node |
 | `p2poolv2_cli` | CLI utilities: share queries, address generation, auth signing |
 | `p2poolv2_api` | REST API + WebSocket server (axum) |
+| `p2poolv2_chart` | The Blocks chart of both dashboards: counts blocks by operator and lays out the ring; no dependency |
 | `p2poolv2_config` | TOML config parsing with phantom-type state machine (Raw -> Parsed) |
 | `p2poolv2_wallet` | Share chain address type: bech32m over a witness v1 (P2TR) output key, HRP `p2pool`/`tp2pool`/`sp2pool`/`rp2pool` |
 | `p2poolv2_tests` | Integration tests (multi-node P2P, stratum, API) |

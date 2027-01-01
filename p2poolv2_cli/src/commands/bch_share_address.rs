@@ -20,16 +20,10 @@
 //! generates private keys, and only `bch-trade` and `out-of-band` read one,
 //! to sign a trade or a note.
 
-use bitcoin::ScriptBuf;
 use p2poolv2_lib::address::bch_share::BchShareAddress;
 use p2poolv2_lib::config::{BitcoinCashNetwork, Chain, parse_payout_address};
 use std::error::Error;
 use std::io::Read;
-
-/// Bytes of the public key hash inside a P2PKH script:
-/// `OP_DUP OP_HASH160 <20> <hash> OP_EQUALVERIFY OP_CHECKSIG`.
-const PUBKEY_HASH_START: usize = 3;
-const PUBKEY_HASH_END: usize = 23;
 
 /// Parse a Bitcoin Cash network name as the config spells it.
 ///
@@ -56,20 +50,10 @@ fn encode(cash_address: &str, network: BitcoinCashNetwork) -> Result<String, Box
         network.legacy_network(),
         Some(network),
     )?;
-    let script = decoded.script_pubkey();
-    let hash = pubkey_hash(&script).ok_or(
+    let share_address = BchShareAddress::of_payout_key(&decoded, network.share_network()).ok_or(
         "only a P2PKH CashAddr (q... or its token-aware z...) can own shares. Ask the wallet for a regular receiving address.",
     )?;
-    Ok(BchShareAddress::new(network.share_network(), hash).encode())
-}
-
-fn pubkey_hash(script: &ScriptBuf) -> Option<[u8; 20]> {
-    if !script.is_p2pkh() {
-        return None;
-    }
-    let mut hash = [0u8; 20];
-    hash.copy_from_slice(&script.as_bytes()[PUBKEY_HASH_START..PUBKEY_HASH_END]);
-    Some(hash)
+    Ok(share_address.encode())
 }
 
 /// Read the CashAddr from the argument, or from stdin when none was given.

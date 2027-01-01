@@ -103,9 +103,9 @@ listed with their cut weight, no share count and no payout level. They count
 addresses that lock with one script as one payee, as the coinbase does. A
 miner asked for by its share address has the payout level of the payout
 address its newest entry pays, so it has none when that address receives a
-donation or fee. Its expected payments a month and the draw's part of its
-monthly swing go by the slice of that payout address, which the coinbase
-draws as a whole, while its income goes by its own weight. The exact payout weight snapshot used for job preparation
+donation or fee. Its expected payments a month, and its monthly swing with
+them, go by the slice of that payout address, which the coinbase draws as a
+whole, while its income goes by its own weight. The exact payout weight snapshot used for job preparation
 includes the cuts. A share-chain rule: its protocol tag segment is
 `cuts-per-share` (`BCH_PER_SHARE_CUTS_RULE_TAG`), set into the rule batch's
 tag with the others.

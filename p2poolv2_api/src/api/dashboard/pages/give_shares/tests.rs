@@ -5,6 +5,7 @@
 use super::super::tests::site;
 use super::*;
 use crate::api::endpoints::share_utxos::PayoutRight;
+use axum::http::{HeaderMap, Uri};
 
 /// Height of the next share on the chain of these pages.
 const NEXT: u32 = 5_000;
@@ -73,6 +74,11 @@ fn carried(shares_above: u32) -> Sent {
     }
 }
 
+fn waits() -> Sent {
+    let page = Uri::from_static("/dashboard/give?sent=00");
+    Sent::Waits(Reload::in_place(10, &page, &HeaderMap::new()))
+}
+
 fn view(step: Step) -> GiveView {
     GiveView {
         site: site(),
@@ -110,7 +116,7 @@ pub(crate) fn give_share_pages() -> Vec<String> {
         page(Step::Choose(choice(Vec::new()))),
         page(Step::Sign(signing())),
         give_shares(&refused).into_string(),
-        page(Step::Sent(Sent::Waits)),
+        page(Step::Sent(waits())),
         page(Step::Sent(Sent::Unknown)),
         page(Step::Sent(carried(3))),
     ]

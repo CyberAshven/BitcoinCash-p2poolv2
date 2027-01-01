@@ -122,11 +122,11 @@ pool software MUST use it in that case
 
 ### User identity
 
-- Before the first dot: the payout address, a P2PKH or P2SH CashAddr for the
-  node's network. The prefix may be left out (`qq...` is read as
+- Before the first dot: the payout address, a P2PKH, P2SH or P2SH32 CashAddr
+  for the node's network. The prefix may be left out (`qq...` is read as
   `bitcoincash:qq...` on mainnet); the checksum must still match it. A
   token-aware CashAddr (`z...`, `r...`) is paid like its plain `q...` or
-  `p...` form. P2SH32 addresses are not accepted yet.
+  `p...` form.
 - The dashboard, `/metrics` and the store know a miner by its address in
   full: prefix, lower case, plain form. Every spelling is one miner.
 - After the first dot: the worker name, optional.
@@ -316,13 +316,14 @@ pickaxe stratum-v2 serve \
 - `--upstream-user` is the Stratum V2 user identity, with the options above
   ([User identity](#user-identity), [Options](#options)).
 - `--upstream-key` pins the node's authority public key.
+- On chipnet the command needs `--chipnet` as well.
 - A source build runs the same command with `pickaxe_miner` in place of
   `pickaxe`.
 - Point the Stratum V1 device at `stratum+tcp://<your IP>:<port>`.
 
 The node's dashboard Help page shows this command with the node's own host,
-port and key. Stratum V1 is plain text, so keep the translator on the
-devices' own network.
+port and key, and builds it with your addresses in it. Stratum V1 is plain
+text, so keep the translator on the devices' own network.
 
 ## Node settings miners notice
 

@@ -2,6 +2,7 @@
 members = [
     "bitcoindrpc",
     "p2poolv2_wallet",
+    "p2poolv2_chart",
     "p2poolv2_coinbase_tag",
     "p2poolv2_config",
     "p2poolv2_lib",
@@ -151,6 +152,7 @@ time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 tokio-util = { version = "0.7.15", features = ["codec"] }
 bitcoindrpc = { path = "bitcoindrpc" }
 p2poolv2_wallet = { path = "p2poolv2_wallet" }
+p2poolv2_chart = { path = "p2poolv2_chart" }
 p2poolv2_coinbase_tag = { path = "p2poolv2_coinbase_tag" }
 p2poolv2_config = { path = "p2poolv2_config" }
 p2poolv2_api = { path = "p2poolv2_api" }

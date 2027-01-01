@@ -80,9 +80,11 @@ miner with hashrate `m` in it:
   slice ([the draw](sharechain/small-miners-design.md#4-payout-levels)). A
   payment is never below 546 satoshis, and its expected value is the slice.
 - **Payments a month:** about `income / L` for a miner below its level every
-  block, one each pool block for a miner above it. A node lowers a miner's
-  level, from its choice or the default, until the miner can expect at least
-  3 payments a month (`MIN_PAYMENTS_PER_MONTH`).
+  block, one each pool block for a miner above it. Where the pot is smaller
+  than `L`, one payee wins all of it, so the payments are smaller and more
+  frequent: in a pool with few small miners, up to one a block. A node lowers
+  a miner's level, from its choice or the default, until the miner can expect
+  at least 3 payments a month (`MIN_PAYMENTS_PER_MONTH`).
 - **Fee loss:** `148 / payment`: 0.85% at level 5, 14% at level 1, the lowest.
 
 ## Pool size: windows and block intervals

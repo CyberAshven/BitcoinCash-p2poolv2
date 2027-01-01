@@ -15,6 +15,7 @@ publish.workspace = true
 # natively so workspace tests, clippy and fmt cover it; only the pure logic
 # (formatting, chart scaling, parsing) is unit tested there.
 [dependencies]
+p2poolv2_chart = { workspace = true }
 leptos = { version = "0.8", features = ["csr"] }
 gloo-net = { version = "0.6", default-features = false, features = ["http", "json", "websocket"] }
 futures = { workspace = true }

@@ -6,7 +6,7 @@
 //! what its form sends. The JSON routes beside it open to the same people.
 
 use super::*;
-use crate::api::dashboard::out_of_band::{FORM, PAGE};
+use crate::api::dashboard::out_of_band::{FORM, PAGE, connector};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use bitcoin::hashes::Hash;
@@ -230,6 +230,29 @@ pub(super) async fn post_to(
     (status, String::from_utf8_lossy(&page).into_owned(), headers)
 }
 
+/// Go where the answer with `headers` to a form leads, as the browser that sent
+/// the form: with the cookie that came along.
+pub(super) async fn follow(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+) -> (StatusCode, String, HeaderMap) {
+    let page = headers[header::LOCATION].to_str().unwrap();
+    let cookie = headers[header::SET_COOKIE].to_str().unwrap();
+    let (cookie, terms) = cookie.split_once("; ").unwrap();
+    assert_eq!(
+        terms,
+        format!("Path={page}; Max-Age=86400; HttpOnly; SameSite=Lax")
+    );
+    get_with_headers(state, page, public(), &[("cookie", cookie)]).await
+}
+
+/// Open the `page` of a wallet connection as the browser that began it.
+pub(super) async fn open_own(state: &Arc<AppState>, page: &str) -> (StatusCode, String, HeaderMap) {
+    let (_, token) = page.rsplit_once('/').unwrap();
+    let cookie = connector::cookie(token);
+    get_with_headers(state, page, public(), &[("cookie", &cookie)]).await
+}
+
 #[tokio::test]
 async fn the_operator_gets_the_form_on_the_page_of_a_public_node() {
     let (state, _requests, _folders) = build_state_with_service(Some(LOGIN)).await;
@@ -239,7 +262,7 @@ async fn the_operator_gets_the_form_on_the_page_of_a_public_node() {
         .map(|(name, value)| (*name, value.as_str()));
     let (status, body, _) = get_with_headers(&state, PAGE, public(), &headers).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains(r#"action="/dashboard/transaction/send""#));
+    assert!(body.contains(r##"action="/dashboard/transaction/send#answer""##));
     assert!(body.contains("Waiting for a block"));
 }
 
@@ -611,14 +634,18 @@ async fn the_operators_wallet_gets_one_request_after_the_other() {
     let first = connect(&state, "walletconnect").await;
     let second = connect(&state, "walletconnect").await;
     let is_told_to_wait = async {
-        while !get(&state, &second).await.1.contains("an earlier request") {
+        while !open_own(&state, &second)
+            .await
+            .1
+            .contains("an earlier request")
+        {
             tokio::task::yield_now().await;
         }
     };
     tokio::time::timeout(Duration::from_secs(5), is_told_to_wait)
         .await
         .expect("the second ticket does not wait for the first");
-    let (_, page, _) = get(&state, &first).await;
+    let (_, page, _) = open_own(&state, &first).await;
     assert!(page.contains("Reading its addresses"), "{page}");
 }
 
@@ -627,7 +654,9 @@ async fn the_operators_wallet_gets_one_request_after_the_other() {
 async fn every_cashconnect_link_names_a_key_of_its_own() {
     let (state, _stays) = node_for_an_operator().await;
     let key_in_the_link = async || {
-        let page = get(&state, &connect(&state, "cashconnect").await).await.1;
+        let page = open_own(&state, &connect(&state, "cashconnect").await)
+            .await
+            .1;
         let (_, link) = page.split_once("bch-cc-v1:")?;
         Some(link[..64].to_string())
     };

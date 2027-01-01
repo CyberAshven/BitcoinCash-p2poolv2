@@ -33,6 +33,9 @@ nobody (`403`), since nobody can show that the node is theirs. Where only
 its operator reaches a node, `public_dashboard` stays off and no login is
 needed for anything.
 
+A page or JSON answered to the login says `Cache-Control: private`, so a cache
+in front of the node does not keep it for the next visitor.
+
 A browser adds the login it keeps to whatever a website makes it send to the
 node. So the routes that change something refuse a request that the browser
 says comes from another site (`403`). Programs and scripts are not affected.
@@ -58,6 +61,7 @@ dashboard's probes stay silent and drive their own `unauthorized` indicator.
 
 - [GET /dashboard](#get-dashboard) -- Monitoring dashboard (no auth required)
 - [GET /health](#get-health) -- Liveness check
+- [GET /node_status](#get-node_status) -- Whether the node and what it depends on are in order
 - [GET /metrics](#get-metrics) -- Pool metrics in Prometheus format
 - [GET /chain_info](#get-chain_info) -- Share chain state
 - [GET /shares](#get-shares) -- Confirmed shares by height range
@@ -88,8 +92,22 @@ dashboard's probes stay silent and drive their own `unauthorized` indicator.
 ### GET /dashboard
 
 The dashboard, rendered by the node in HTML without scripts: the overview,
-and pages for blocks, miners, shares and help under `/dashboard/`. It opens
-with the API login, or to anyone with `[api] public_dashboard = true`.
+and pages for blocks, miners, payouts, shares and help under `/dashboard/`. The
+overview, a miner's page, and the first page of the shares, the blocks, the
+peers and the payouts reload themselves every 10 seconds unless the address says
+`auto=off`. The dashboard opens with the API login, or to anyone with
+`[api] public_dashboard = true`.
+
+The overview's address says what its chart shows:
+
+- `chart=` is `sharechain` for the shares and `blocks` for who found the
+  Bitcoin Cash blocks; without it, the hashrate.
+- `range=` (`1h`, `24h`, `1w`, `1m`) is how much time it covers.
+- `until=<unix seconds>` is the moment it ends at, which is now without it.
+
+The Blocks chart counts the network's blocks from the headers the node keeps,
+about two months of them on a new node. For a time before that it estimates
+the total, and says so.
 
 `/dashboard/transaction` is "Get a transaction mined": what the pool earned
 with out-of-band transactions, and a form that sends one (`docs/out-of-band/`).
@@ -107,6 +125,8 @@ with out-of-band transactions, and a form that sends one (`docs/out-of-band/`).
   public.
 - **What became of it:** either page with `?id=<the id it gave>` says so without
   another check, for about 990 blocks.
+
+The overview opens with the node's status ([GET /node_status](#get-node_status)).
 
 `/dashboard/give` is "Give shares away", on a Bitcoin Cash node: it moves shares
 to another address with a line of text signed in the owner's wallet
@@ -129,17 +149,75 @@ because that signature is all that moves a share.
   can still use the limit up, on several nodes at once. `POST /share_transaction`
   on one's own node still works then.
 
-`/dashboard/help` has a form that makes a miner's login from two addresses. Its
-buttons post to `/dashboard/help/connect/wizard` and
-`/dashboard/help/connect/walletconnect`, which read the addresses from the
-miner's wallet ([Connecting a miner](../docs/connecting-a-miner.md#the-two-addresses)).
-Whoever reads the dashboard may press them, but no other website may send them:
-that gets a 403. A 400 says why no wallet can be connected: the out-of-band
-service is off, or the node has not counted the shares of the last week yet.
+The Help page (`/dashboard/help`) builds the settings for a miner
+(`docs/connecting-a-miner.md`). Its form is a `POST` to the same address, so
+no address a miner types ends up in a URL or a proxy's log. The node keeps
+nothing of it, and it answers a browser only when the form was sent from its
+own page (`403` otherwise): another site could fill the form in with a payout
+address of its own. What the operator set for every miner is left out of the
+form: the share owner on a node with a `miner_address`, and Coinbase-Only on
+one with `sv2_coinbase_only = false`.
+
+Two buttons above the form post to `/dashboard/help/connect/wizard` and
+`/dashboard/help/connect/walletconnect`, which read the miner's two addresses
+from a wallet ([Connecting a miner](../docs/connecting-a-miner.md#the-two-addresses)).
+The page of that connection, under `/dashboard/transaction/`, then is the Help
+page with the form filled in. Whoever reads the dashboard may press them, but no
+other website may send them: that gets a 403. A 400 says why no wallet can be
+connected: the out-of-band service is off, or the node has not counted the
+shares of the last week yet. A node without that service, or with a
+`miner_address`, shows no such buttons.
+
+Every page carries a Content-Security-Policy that lets the browser run no
+script and load nothing but the node's own stylesheets, fonts and logos
+(`src/api/dashboard/page_headers.rs`). A frontend under `web_root` gets no
+such header.
+
+`/robots.txt` asks search engines to read the front page and the help, and
+nothing else. The node answers it itself, also when `web_root` holds one.
 
 ### GET /health
 
-Returns `"OK"`. Useful for liveness checks.
+Returns `"OK"`. Useful for liveness checks. While the node is starting it
+answers `503`, as every route but the dashboard and `/node_status` does.
+
+### GET /node_status
+
+Whether the node, and what it depends on, is in order: what the dashboard's
+"Node status" shows. It opens as `/dashboard` does, and it answers from the
+first second, while the node still waits for its Bitcoin Cash node.
+
+```json
+{"level":"notice","version":"0.0.1-alpha+eedf90039000","as_of":1798538347,
+ "uptime_secs":2092,"stage":"running","stage_since":1798536255,
+ "checks":[
+   {"name":"bitcoin_node","label":"BCH node","level":"good","value":"Synced",
+    "detail":"BCHN 29.2.1, block 395858, 8 peers","message":null,"progress":null},
+   {"name":"share_chain","label":"Share chain","level":"notice",
+    "value":"Syncing, 55.1%","detail":"height 54206 of 98251",
+    "message":"This node catches up by itself.","progress":0.5517}],
+ "bitcoin_node":{"software":"BCHN 29.2.1","blocks":395858,"headers":395858,
+   "initial_block_download":false,"verification_progress":0.9999,"connections":8,
+   "clock_ahead_secs":0,"unanswered_since":null},
+ "share_chain":{"height":54206,"grew_at":1798538347,"newest_share_time":1798096250,
+   "header_height":98251,"current":false,"stopped_by_split":false},
+ "peers":{"connected":1,"outgoing":1,"incoming":0},
+ "mining":{"port_open":true,"work_height":395859}}
+```
+
+| Field | Meaning |
+|---|---|
+| `level` | The worst of the checks: `good`, `notice` (worth a look, or it passes) or `urgent` (somebody has to act) |
+| `as_of` | When the node put this together. This and every other time is in unix seconds |
+| `stage` | `opening_store`, `waiting_for_bitcoin_node`, `starting_services` or `running`, since `stage_since` |
+| `checks` | What the dashboard shows, in its order: `name` is fixed, `value` and `detail` are for people and may change. `clock` is there only when the clock is wrong. `message` says what to do, and `progress` runs from 0 to 1 |
+| `bitcoin_node` | What `[bitcoinrpc]` answered last, asked every 10 seconds; a field the node does not give is `null` |
+| `share_chain`, `peers`, `mining` | Left out until the node runs. `grew_at` is when the share chain last grew, by a share or, until the headers reach the present, by a header: a sync that adds nothing for 10 minutes is `Stuck` |
+
+A program watches `level`, or the `name` and `level` of a check. What the
+Bitcoin Cash node said about an error, and its own warnings, are in `message`
+only for the operator: whoever sent the API login, or anyone on a node that
+is not public.
 
 ### GET /metrics
 
@@ -307,21 +385,26 @@ An address with nothing in the window gets zero counts and an empty
 | `anchor`          | `string` | Share the window is anchored on (the share this node mines on)    |
 | `anchor_height`   | `number` | Height of the anchor                                              |
 | `window`          | `object` | `newest_height`, `oldest_height`, `share_count` and `weight` of the whole window, and `weight_scale`, the unit of every weight in the response |
-| `share_count`     | `number` | Window shares this address mined                                  |
+| `share_count`     | `number` | Window shares that pay this address. On Bitcoin Cash one that is a block which lost its race, or was mined more than a block off the chain, pays nobody and is only in `window.share_count` |
 | `uncle_count`     | `number` | Uncles this address mined that window shares include              |
 | `weak_share_count` | `number` | Weak shares this address mined that window shares carry (Bitcoin Cash) |
 | `weight`          | `string` | This address's summed weight, after each share's own donation and fee on Bitcoin Cash |
 | `share_fraction`  | `number` | `share_count` / `window.share_count`: its share of the window     |
 | `payout_fraction` | `number` | `weight` / `window.weight`: its fraction of the next block's PPLNS payout |
+| `coinbase_value`  | `number` | Coinbase value of the current template in satoshis, or `null` without a template |
 | `payout_level`, `payout_level_satoshis` | `number` | Bitcoin Cash: the level its slice of a block is drawn at, and the smallest payment at that level. A share chain address has the level of the payout address its newest entry pays. `null` on Bitcoin, with nothing in the window, and when that payout address receives a donation or fee, which is never drawn |
-| `expected_income_a_month` | `number` | Estimated satoshis a month from its own weight, at the pool's recent block rate. `null` without a template or a pool hashrate |
-| `expected_payments_a_month` | `number` | Estimated payments a month at `payout_level`, at most one a block. The coinbase draws the whole slice of a payout address, so a share chain address has the payments of the payout address that gives its level, also when others mine to it. `null` without a level, a template or a pool hashrate |
-| `monthly_swing`   | `number` | Estimated distance of a month's income from its mean, as a fraction of it; the same slice decides whether the draw adds to it |
+| `paid_by_draw`    | `bool`   | Bitcoin Cash: whether a draw decides about its payment in the next block. That is so when its slice is below the level and others have slices below it at that level too; alone there, every block pays it the slice. `false` without a template |
+| `expected_income_a_month` | `number` | Estimated satoshis a month from its own weight, if it keeps the hashrate it had in the window and the chain its difficulty. `null` without a template or a pool hashrate |
+| `expected_payments_a_month` | `number` | Estimated payments a month at `payout_level`, at most one a block. A slice below the level wins as often as its part of what one win pays: the pot of all such slices at that level, shared out in payments of at least the level, or whole when it holds less. The coinbase draws the whole slice of a payout address, so a share chain address has the payments of the payout address that gives its level, also when others mine to it. `null` without a level, a template or a pool hashrate |
+| `monthly_swing`   | `number` | Estimated distance of a month's income from its mean, as a fraction of it, from its credits and its payments a month |
+| `hashrate`, `recent_window` | `number`, `array` | Its hashrate on this node in hashes a second, and the submissions behind it: how many, over how many seconds. `null` when it does not mine here |
 | `shares`          | `array`  | Shares and uncles it earns weight from, newest first, at most `limit` |
 
 Each `shares` entry has `blockhash`, `height` (an uncle is credited at the
 height of the share that includes it), `nephew` (that share's blockhash, or
-`null` for a window share), `difficulty`, `weight` and `payout_address`.
+`null` for a window share), `difficulty`, `weight`, `payout_fraction` (what it
+adds to the one above), `payout_address`, `weak_count` (weak shares it carries)
+and `weak_shares` (weak shares the entry stands for, 0 for a share or an uncle).
 
 Weights are in the payout's scaled units: a share earns 10 times its base
 weight plus 1 times the base weight of each uncle it includes, an uncle 9
@@ -359,47 +442,61 @@ curl -u user:password 'http://127.0.0.1:46884/miner?address=qze95tc2dqrnltvxfa5y
 {
   "address": "bchtest:qze95tc2dqrnltvxfa5yhunwx5952f34fv28vandn2",
   "address_type": "payout",
-  "anchor": "0000000e5c...a41f",
-  "anchor_height": 1250,
+  "anchor": "0d745ddc7a...daf4",
+  "anchor_height": 113512,
   "window": {
-    "newest_height": 1250,
-    "oldest_height": 0,
-    "share_count": 1251,
-    "weight": "62750000",
+    "newest_height": 113413,
+    "oldest_height": 112719,
+    "share_count": 695,
+    "weight": "98191732741895254",
     "weight_scale": 1
   },
-  "share_count": 312,
-  "uncle_count": 4,
-  "weak_share_count": 0,
-  "weight": "15780000",
-  "share_fraction": 0.24940047961630696,
-  "payout_fraction": 0.25147410358565736,
+  "share_count": 8,
+  "uncle_count": 2,
+  "weak_share_count": 40,
+  "weight": "1010136042252263",
+  "share_fraction": 0.011510791366906475,
+  "payout_fraction": 0.010287383815778928,
+  "coinbase_value": 250041305,
+  "payout_level": 5,
+  "payout_level_satoshis": 17472,
+  "paid_by_draw": false,
+  "expected_payments_a_month": 441.1745852183273,
+  "expected_income_a_month": 1134820536.0531526,
+  "hashrate": null,
+  "recent_window": null,
+  "monthly_swing": 0.048178812337561314,
   "shares": [
     {
-      "blockhash": "0000003b71...9c20",
-      "height": 1249,
-      "nephew": null,
-      "difficulty": "5000",
-      "weight": "50000",
-      "payout_address": "bchtest:qze95tc2dqrnltvxfa5yhunwx5952f34fv28vandn2"
+      "blockhash": "9910d8b6f5...f35b",
+      "height": 113327,
+      "nephew": "bc4dbffba9...92cf",
+      "difficulty": "8182823716061",
+      "weight": "73645413444549",
+      "payout_fraction": 0.0007500164360897043,
+      "payout_address": "bchtest:qze95tc2dqrnltvxfa5yhunwx5952f34fv28vandn2",
+      "weak_count": 0,
+      "weak_shares": 0
     },
     {
-      "blockhash": "00000019d4...07be",
-      "height": 1247,
-      "nephew": "000000a2f8...5d13",
-      "difficulty": "5000",
-      "weight": "45000",
-      "payout_address": "bchtest:qze95tc2dqrnltvxfa5yhunwx5952f34fv28vandn2"
+      "blockhash": "d8369dad66...2a0b",
+      "height": 113326,
+      "nephew": null,
+      "difficulty": "8182823716061",
+      "weight": "81828237160610",
+      "payout_fraction": 0.0008333515956552269,
+      "payout_address": "bchtest:qze95tc2dqrnltvxfa5yhunwx5952f34fv28vandn2",
+      "weak_count": 0,
+      "weak_shares": 0
     }
   ]
 }
 ```
 
-The second entry is an uncle the miner found, included by the share at
-height 1247. The chain here is younger than the maturity depth
-(`COINBASE_MATURITY`, 6,048 shares), so nothing is skipped and the window
-starts at the anchor; on an older chain `window.newest_height` sits that
-many shares below `anchor_height`.
+The first entry is an uncle the miner found, included by the share at height
+113327. The window starts 99 shares below the anchor, because a share is paid
+from 100 shares deep on (`BCH_COINBASE_MATURITY`; 6,048 on Bitcoin). In a chain
+younger than that it starts at the anchor.
 
 Querying a share chain address, for example
 `?address=tp2pool:qq3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyga4duy5w2`, returns the
@@ -437,10 +534,10 @@ past the end returns the last one.
 Each `payees` entry has `address`, `weight` and `payout_fraction` (as in
 `/miner`), `payout_level` and `payout_level_satoshis` (as there),
 `expected_payout_satoshis` (`payout_fraction` of `coinbase_value`) and
-`expected_income_a_month` (from the pool's recent block rate). The expected
-amounts are `null` without a template, the monthly one also without a pool
-hashrate. They are averages: a payee whose slice is below its payout level
-is paid by a draw.
+`expected_income_a_month` (if the payee keeps the hashrate it had in the window
+and the chain its difficulty). The expected amounts are `null` without
+a template, the monthly one also without a pool hashrate. They are averages: a
+payee whose slice is below its payout level is paid by a draw.
 
 **Errors:** `404` when the node does not pay from the share chain window or
 has no share chain yet, `503` as for `/miner`.
@@ -603,7 +700,7 @@ where unknown at that time.
   before the first share since the node started. The difference from
   `pool_hashrate` is the other nodes' work plus shares older than the
   ten-minute window.
-- `network_hashrate`: template difficulty × 2^32 / 600.
+- `network_hashrate`: template difficulty × 2^32 / `block_interval_secs`.
 - `block_interval_secs`: seconds between Bitcoin Cash blocks now, 600 or 60
   after a network's switch to one-minute blocks.
 
@@ -668,10 +765,10 @@ newest 100 of them as `found_block_time_seconds`.
 
 | Parameter | Default | Range | Meaning |
 |---|---|---|---|
-| `num` | every block | 1..=100 | Number of most recent found blocks |
+| `num` | 100 | 1..=100 | Number of most recent found blocks |
 
-With `num`, the node reads only those blocks from its store. The response
-is the same array either way.
+[/found_blocks/summary](#get-found_blockssummary) counts them all and pages
+through the older ones.
 
 ```json
 [{"bitcoin_height":289001,"bitcoin_blockhash":"0000...","share_blockhash":"47fb...",
@@ -681,11 +778,10 @@ is the same array either way.
 
 `coinbase_tag` is the coinbase tag of the share that carried the block,
 read from the share body in the node's store; it is `null` when that
-body has been pruned. The WASM dashboard reads it from
+body has been pruned. Another program can put any bytes into a tag: each one
+that is no printable ASCII reads as `?`. The WASM dashboard reads it from
 `/found_blocks/summary` and `/found_block`, so opening a block page or
 the Blocks chart's donut never fires a `/share?hash=` lookup per block.
-The full list stays for the TUI and other callers; the dashboard no
-longer polls it.
 
 Only blocks in the node's best chain are listed. A block a Bitcoin Cash
 reorganisation took out of it moves to `/orphaned_blocks`.
@@ -706,7 +802,9 @@ Invalid values answer `400`. `total` is the number of accepted found blocks
 in all, not just the page. `effort_averages` holds `newest_10`,
 `newest_50`, `newest_100` and `all`: the mean of each find's work over its
 network difficulty, skipping finds without a positive difficulty, or `null`
-when no find in that slice qualifies.
+when no find in that slice qualifies. The node works them out again when the
+finds change. While one request does that, the others get the averages from
+before, or `null` when there are none yet.
 
 `window` is present only when the request named one. Its `seconds` echoes
 the query, `chart_blocks` lists `{bitcoin_height, bitcoin_time}` for accepted
@@ -771,7 +869,7 @@ broadcasting).
 
 One tree in full, by `coinbase_txid`: the summary fields above,
 `execution_fee_rate` (1 sat/byte, the rate every node executes at),
-`payees` (`address`, or the script in hex for a P2SH32 payee; `script_hex`;
+`payees` (`address`, or the script in hex when it has none; `script_hex`;
 `amount` before the payee's share of the fee) and `variants`: for each fee
 rate the root accepts (1, 2 and 3 sat/byte), the `total_fee` and the node
 `transactions` (`txid` and raw `hex`, root first, each before its children).
@@ -888,8 +986,8 @@ open to anyone on a public node. 503 on a node without the service.
 Returns the list of currently connected peers.
 
 **Response:** JSON array of objects with `peer_id`, `ip`, `address` (the
-connection's multiaddr), `direction`, `connected_secs`, `version` and
-`latency_ms`.
+connection's multiaddr), `direction`, `connected_secs`, `version` (what the
+peer calls itself, one word of at most 64 characters) and `latency_ms`.
 
 **Authentication:** When auth is configured, this needs the API login
 unless `public_dashboard` is set. On a public node, a request without the
@@ -1004,7 +1102,7 @@ HTTP status codes used:
   [Authentication](#authentication)
 - `403` -- One of the node's own routes, on a public node with no login
   configured ([Authentication](#authentication))
-- `500` -- Internal server error
+- `500` -- Internal server error; the node's log has the reason
 - `503` -- Not ready yet (for example the PPLNS window is still loading), or
   busy: the node answers at most four requests that read its store at a
   time, and this one waited two seconds for its turn. `Retry-After` gives

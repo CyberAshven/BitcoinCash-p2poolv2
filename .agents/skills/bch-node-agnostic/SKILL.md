@@ -49,6 +49,10 @@ from read-only questions to a synced chipnet node.
 | `getblocktemplate` | Answers the same whatever the capabilities | Acts on the capabilities: asking for `coinbasetxn` gives no `coinbasevalue`, so the pool asks for `coinbasevalue` (BIP 22) | Yes, since 1.6.0, with `coinbasevalue`. `-32603` while its chain catches up with its headers |
 | `getmininginfo` `miningblocksizelimit` | Yes | No | No |
 | `getblockchaininfo` `initialblockdownload` | Yes | No: a template request answers -10 while downloading, -9 without peers | Yes. A synced node can say `true` for a moment |
+| Peers' clocks against the node's | `getnetworkinfo` `timeoffset` | `getinfo` `timeoffset`; that of `getnetworkinfo` is the age of its newest block while it syncs, then 0 | No `timeoffset`, no `getinfo` |
+| `getnettotals` `timemillis`, the node's clock | Yes | Yes | No (method not found) |
+| `warnings` of `getblockchaininfo` and `getnetworkinfo` | The same text in both | Only `getnetworkinfo` | Both |
+| A refused login | HTTP 401 without a body | HTTP 401 with a line of text | HTTP 401 with a JSON-RPC error, code -1 |
 | Network names in `chain` | `main`, `chip`, `regtest` | `mainnet`, `chipnet`, `regtest` | `chip` on chipnet, the others not checked |
 | New-block notice | ZMQ `hashblock` | No ZMQ: the node P2P listener (`node_p2p_address`) | No ZMQ: the node P2P listener |
 | `sendrawtransaction` of a mempool duplicate | Accepted again | Accepted again | |

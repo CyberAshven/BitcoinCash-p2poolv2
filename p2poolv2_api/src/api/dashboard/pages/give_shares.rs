@@ -6,12 +6,13 @@
 //! one step after the other: whose shares, which of them and for whom, the
 //! line to sign, and what became of it.
 
-use super::out_of_band::{count_of, sentence, verdict};
+use super::out_of_band::{sentence, verdict};
 use super::{
-    Crumb, Site, Tab, dashboard_crumb, fmt_difficulty, fmt_duration, layout, payout_prefix,
-    share_href, share_link, share_prefix, url_component,
+    Crumb, Site, Tab, count_of, dashboard_crumb, fmt_difficulty, fmt_duration, layout,
+    payout_prefix, share_href, share_link, share_prefix, url_component,
 };
 use crate::api::dashboard::give_shares::{PAGE, SHARES_A_PAGE};
+use crate::api::dashboard::reload::{Loading, Reload};
 use crate::api::endpoints::share_utxos::ShareOutput;
 use maud::{Html, html};
 use p2poolv2_lib::sim_overrides::ideal_block_time;
@@ -24,9 +25,6 @@ const TRADE_GUIDE: &str = "https://github.com/CyberAshven/BitcoinCash-p2poolv2/b
 
 /// Shares on top of the one with the gift before anyone should count on it.
 const SHARES_TO_COUNT_ON: u32 = 100;
-
-/// Seconds until the page looks again whether a share carries the gift.
-const LOOK_AGAIN_SECONDS: u32 = 10;
 
 /// When a share can move, for the middle of a sentence.
 const DEEP_ENOUGH: &str = "once 100 shares are on top of it, after about 17 minutes";
@@ -95,8 +93,8 @@ pub(crate) struct Signing {
 
 /// What became of a signed line.
 pub(crate) enum Sent {
-    /// This node has it, and no share carries it yet.
-    Waits,
+    /// This node has it, and no share carries it yet: the page looks again.
+    Waits(Reload),
     /// This node knows no such transaction.
     Unknown,
     /// A confirmed share carries it.
@@ -111,7 +109,10 @@ pub(crate) enum Sent {
 }
 
 pub(crate) fn give_shares(view: &GiveView) -> Html {
-    let refresh = matches!(view.step, Step::Sent(Sent::Waits)).then_some(LOOK_AGAIN_SECONDS);
+    let reload = match &view.step {
+        Step::Sent(Sent::Waits(look_again)) => Some(look_again.clone()),
+        _ => None,
+    };
     let body = html! {
         div.panel.transaction {
             h2 { (TITLE) }
@@ -132,10 +133,10 @@ pub(crate) fn give_shares(view: &GiveView) -> Html {
         TITLE,
         Tab::None,
         &[dashboard_crumb(), Crumb::here(TITLE)],
-        refresh,
-        None,
-        None,
-        "",
+        &Loading {
+            reload,
+            ..Loading::default()
+        },
         body,
     )
 }
@@ -323,7 +324,7 @@ fn sign(view: &GiveView, signing: &Signing) -> Html {
 
 fn sent_answer(sent: &Sent) -> Html {
     match sent {
-        Sent::Waits => verdict(
+        Sent::Waits(_) => verdict(
             "wait",
             "Signed and sent.",
             html! {

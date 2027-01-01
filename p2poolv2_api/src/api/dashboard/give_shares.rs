@@ -16,6 +16,7 @@
 
 use super::out_of_band::refuse_other_site;
 use super::pages::give_shares::{Choice, GiveView, Sent, Signing, Step, give_shares};
+use super::reload::Reload;
 use super::{DashboardState, error_page, html, read_store, site};
 use crate::api::endpoints::MAX_NUM_SHARES_IN_RESPONSE;
 use crate::api::endpoints::share_address::owner_key;
@@ -25,7 +26,7 @@ use crate::api::server::AppState;
 use axum::Router;
 use axum::extract::rejection::FormRejection;
 use axum::extract::{DefaultBodyLimit, Form, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bitcoin::{Amount, OutPoint, Transaction, Txid};
@@ -49,6 +50,9 @@ pub(crate) const PAGE: &str = "/dashboard/give";
 
 /// Shares one page lists, and the most that one line gives away.
 pub(crate) const SHARES_A_PAGE: usize = MAX_NUM_SHARES_IN_RESPONSE as usize;
+
+/// Seconds until the page looks again whether a share carries the gift.
+const LOOK_AGAIN_SECONDS: u32 = 10;
 
 /// Largest form: an output for each share of a page, two addresses and a
 /// signature.
@@ -116,10 +120,13 @@ impl Order {
 /// The page before a button is pressed.
 async fn page(
     State(dashboard): State<Arc<DashboardState>>,
+    uri: Uri,
+    headers: HeaderMap,
     Query(fields): Query<Fields>,
 ) -> Response {
     let state = &dashboard.app;
-    open(state, &fields)
+    let look_again = Reload::in_place(LOOK_AGAIN_SECONDS, &uri, &headers);
+    open(state, &fields, look_again)
         .await
         .unwrap_or_else(|error| error_page(state, error))
 }
@@ -138,8 +145,13 @@ async fn give(
 }
 
 /// What the page's address asks for. It names no single share to give, nor who
-/// gets them: whoever made a link could have chosen both.
-async fn open(state: &Arc<AppState>, fields: &Fields) -> Result<Response, ApiError> {
+/// gets them: whoever made a link could have chosen both. It says `look_again`
+/// while a gift waits for its share.
+async fn open(
+    state: &Arc<AppState>,
+    fields: &Fields,
+    look_again: Reload,
+) -> Result<Response, ApiError> {
     let order = Order {
         ticked: Vec::new(),
         to: String::new(),
@@ -147,14 +159,22 @@ async fn open(state: &Arc<AppState>, fields: &Fields) -> Result<Response, ApiErr
     };
     let chain = line_chain(state)?;
     if !order.sent.is_empty() {
-        return follow(state, chain, &order).await;
+        return follow(state, chain, &order, look_again).await;
     }
     if order.from.is_empty() {
         return Ok(reply(state, &order, Step::Ask, None));
     }
     match owner_key(&order.from, chain.network.share_network()) {
         Ok(owner) => choose(state, &order, owner, None).await,
-        Err(reason) => Ok(reply(state, &order, Step::Ask, Some(reason))),
+        //* The reason repeats the address, and a link can bring any words as one.
+        Err(_) => {
+            let trouble = format!(
+                "That is not an address that can own shares on {}: check it for a mistyped \
+                 character, or ask the wallet for a regular receiving address (q...).",
+                site(state).network
+            );
+            Ok(reply(state, &order, Step::Ask, Some(trouble)))
+        }
     }
 }
 
@@ -406,17 +426,24 @@ async fn follow(
     state: &Arc<AppState>,
     chain: LineChain,
     order: &Order,
+    look_again: Reload,
 ) -> Result<Response, ApiError> {
     let txid: Txid = order
         .sent
         .parse()
         .map_err(|error| ApiError::BadRequest(format!("Invalid transaction id: {error}")))?;
-    let sent = read_store(state, move |state| look_up(state, chain, &txid)).await??;
+    let sent = read_store(state, move |state| look_up(state, chain, &txid, look_again)).await??;
     Ok(reply(state, order, Step::Sent(sent), None))
 }
 
-/// Where the share transaction `txid` is, as far as this node knows.
-fn look_up(state: &AppState, chain: LineChain, txid: &Txid) -> Result<Sent, ApiError> {
+/// Where the share transaction `txid` is, as far as this node knows. The page
+/// has to `look_again` as long as it waits.
+fn look_up(
+    state: &AppState,
+    chain: LineChain,
+    txid: &Txid,
+    look_again: Reload,
+) -> Result<Sent, ApiError> {
     let store = &state.chain_store_handle;
     //* The pool first: a transaction goes from there into a share, so one that
     //* does so in between is not missed in both.
@@ -426,7 +453,7 @@ fn look_up(state: &AppState, chain: LineChain, txid: &Txid) -> Result<Sent, ApiE
         .map_err(read_error)?;
     let Some((share, height)) = carrier else {
         return Ok(match waits {
-            true => Sent::Waits,
+            true => Sent::Waits(look_again),
             false => Sent::Unknown,
         });
     };

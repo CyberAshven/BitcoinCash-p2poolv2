@@ -6,8 +6,8 @@
 //! HTTP.
 
 use super::out_of_band::{
-    LOGIN, TRANSACTION, build_counted_state, build_state_with_offer, credentials, post_to, routes,
-    share_key, silence,
+    LOGIN, TRANSACTION, build_counted_state, build_state_with_offer, credentials, follow, open_own,
+    post_to, routes, share_key, silence,
 };
 use super::*;
 use crate::api::dashboard::out_of_band::connector::JobStatus;
@@ -137,7 +137,7 @@ async fn a_visitor_gets_a_form_of_their_own() {
     let (status, page, headers) = get_with(&node.state, PAGE, public()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-    assert!(page.contains(r#"action="/dashboard/transaction""#));
+    assert!(page.contains(r##"action="/dashboard/transaction#answer""##));
     assert!(page.contains("You mine in this pool: free"));
     assert!(!page.contains("Waiting for a block"));
     assert!(!page.contains("<script"));
@@ -275,8 +275,7 @@ async fn a_visitor_does_not_meet_the_operators_wallet() {
     let connect = async |field: &str| {
         let (status, page, headers) = visit(&state, form(field)).await;
         assert_eq!(status, StatusCode::SEE_OTHER, "{page}");
-        let connection = headers[header::LOCATION].to_str().unwrap();
-        get_with(&state, connection, public()).await.1
+        follow(&state, &headers).await.1
     };
     let page = connect("&wizard=1").await;
     assert!(page.contains("wiz://"), "{page}");
@@ -289,14 +288,9 @@ async fn a_visitor_does_not_meet_the_operators_wallet() {
 #[tokio::test]
 async fn an_unknown_wallet_connection_says_so() {
     let node = PublicNode::new(Vec::new()).await;
-    let (status, page, _) = get_with(
-        &node.state,
-        "/dashboard/transaction/wizard/deadbeef",
-        public(),
-    )
-    .await;
+    let (status, page, _) = open_own(&node.state, "/dashboard/transaction/wizard/deadbeef").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(page.contains("This wallet connection expired or does not exist."));
+    assert!(page.contains("This wallet connection expired or does not exist in this browser."));
     assert!(!page.contains("<script"));
 }
 
@@ -316,12 +310,8 @@ async fn a_walletconnect_connection_shows_its_state_without_script() {
             PAGE,
         )
         .await;
-    let (status, page, headers) = get_with(
-        &node.state,
-        "/dashboard/transaction/walletconnect/wcdead",
-        public(),
-    )
-    .await;
+    let (status, page, headers) =
+        open_own(&node.state, "/dashboard/transaction/walletconnect/wcdead").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert!(page.contains("no shares"));
@@ -345,16 +335,15 @@ async fn a_cashconnect_connection_shows_its_state_without_script() {
             PAGE,
         )
         .await;
-    let (status, page, headers) = get_with(
-        &node.state,
-        "/dashboard/transaction/cashconnect/ccdead",
-        public(),
-    )
-    .await;
+    let (status, page, headers) =
+        open_own(&node.state, "/dashboard/transaction/cashconnect/ccdead").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert!(page.contains("CashConnect wallet"));
     assert!(page.contains("sandboxed key"));
+    assert!(page.contains(
+        "http-equiv=\"refresh\" content=\"2; url=/dashboard/transaction/cashconnect/ccdead\""
+    ));
     assert!(!page.contains("<script"));
 }
 
@@ -367,7 +356,7 @@ async fn a_wallet_that_has_only_asked_is_not_connected() {
     let token = "ccdead".to_string();
     connector.insert_for_test(token, status, PAGE).await;
     let uri = "/dashboard/transaction/cashconnect/ccdead";
-    let (_, page, _) = get_with(&node.state, uri, public()).await;
+    let (_, page, _) = open_own(&node.state, uri).await;
     assert!(page.contains("a link is good for one try"));
     assert!(!page.contains("Connected to"));
 }
@@ -388,12 +377,8 @@ async fn a_wallet_connection_shows_its_state_without_script() {
             PAGE,
         )
         .await;
-    let (status, page, headers) = get_with(
-        &node.state,
-        "/dashboard/transaction/wizard/deadbeef",
-        public(),
-    )
-    .await;
+    let (status, page, headers) =
+        open_own(&node.state, "/dashboard/transaction/wizard/deadbeef").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert!(page.contains("no shares"));
@@ -413,12 +398,8 @@ async fn a_transaction_signed_in_a_wallet_waits_for_its_verdict() {
     sessions
         .insert_for_test("deadbeef".to_string(), waits, PAGE)
         .await;
-    let (status, page, headers) = get_with(
-        &node.state,
-        "/dashboard/transaction/wizard/deadbeef",
-        public(),
-    )
-    .await;
+    let (status, page, headers) =
+        open_own(&node.state, "/dashboard/transaction/wizard/deadbeef").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert!(page.contains("It waits for its turn."), "{page}");

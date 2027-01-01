@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-mod cashaddr;
+pub mod cashaddr;
 /// The coinbase tag rules, shared with the clients that mine on a P2Pool
 /// node.
 pub use p2poolv2_coinbase_tag as coinbase_tag;
@@ -17,7 +17,7 @@ pub use p2poolv2_wallet::payout_address::PayoutAddress;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::marker::PhantomData;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
 /// Default version mask for BIP 323 version rolling.
@@ -657,7 +657,7 @@ pub struct StratumConfig<State = Raw> {
     /// or neither.
     pub fee: Option<u16>,
     /// Share chain address owning every share this pool mines (string in Raw
-    /// state). When set, miners need not send `p2p=` in the stratum password,
+    /// state). When set, miners need not send `p2p=` in the user identity,
     /// and one that disagrees with this address is rejected at authorize.
     /// P2Poolv2 mode only; Hydrapool builds no share commitment.
     pub miner_address: Option<String>,
@@ -2340,6 +2340,17 @@ pub struct ApiConfig {
 }
 
 impl ApiConfig {
+    /// Where this computer reaches the API, such as `http://127.0.0.1:46884`:
+    /// one that listens on every address is on loopback too.
+    pub fn local_url(&self) -> String {
+        let host = match self.hostname.parse::<IpAddr>() {
+            Ok(address) if address.is_unspecified() => "127.0.0.1".to_string(),
+            Ok(IpAddr::V6(address)) => format!("[{address}]"),
+            _ => self.hostname.clone(),
+        };
+        format!("http://{host}:{}", self.port)
+    }
+
     /// Validate that API server authentication is either completely absent or
     /// carries both a non-empty `auth_user` and a well-formed `auth_token`
     /// (`salt$hmac`). A half-configured login leaves the server open because

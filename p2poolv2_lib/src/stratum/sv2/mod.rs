@@ -35,7 +35,7 @@ mod noise;
 mod old_jobs;
 pub mod payout_outputs;
 pub mod preparation;
-mod printable;
+pub(crate) mod printable;
 mod server;
 mod session;
 pub(crate) mod socks5;

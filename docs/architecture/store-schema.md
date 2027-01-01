@@ -374,7 +374,7 @@ Same encoding as `FoundBlocks`. Written through StoreWriter only after a
 positive `submitblock` verdict or the node's chain hash matching the
 candidate at its height (`FoundBlockVerifier`); idempotent. Only this
 column family feeds the found-block API and metrics, each entry joined to
-its `AcceptedBlockEffort` snapshot (14b). No share validity or payout rule
+its effort (14b). No share validity or payout rule
 depends on it. Never pruned.
 
 A read-write open creates it in an older store. A read-only open cannot,
@@ -384,15 +384,19 @@ this build uses, until a read-write open has created it
 
 ### 14b. `AcceptedBlockEffort` - Per-Block Effort Snapshots
 
-One snapshot per accepted block, captured at the effort reset so a restart
-never recomputes it against a moved difficulty: the pool work since the
+The effort of a found block is not stored: it is read from the share chain
+with the block (`Store::found_block_effort`: the block's share's chain work
+less that of the pool block before it, accepted or orphaned). This column
+family has one snapshot per block this node's own miners found, read only
+while the share chain cannot tell the effort, as for a block whose share is not
+in it because its hash was too weak for one: the pool work since the
 previous find (`work_since_last_block` before the reset) and the network
 difficulty from the found block header's own nBits (the units of the
-`network_difficulty` gauge), `None` when that header cannot be read.
+`network_difficulty` gauge).
 Written through StoreWriter right after `AcceptedFoundBlocks`; if the write
-fails the block still stands, with no effort. Blocks accepted before this
-column family existed have none, and `/found_blocks` reports
-`"effort": null` (no backfill). Never pruned.
+fails the block still stands, with no effort, and `/found_blocks` reports
+`"effort": null`. Older builds kept a snapshot of other nodes' blocks too.
+Never pruned.
 
 | Key                            | Value                                                                                                       |
 |--------------------------------|-------------------------------------------------------------------------------------------------------------|
@@ -408,25 +412,25 @@ pub struct EffortSnapshot {
 
 The height is written in the same batch as the snapshot. A find without a
 share (its hash met a minimum-difficulty target and was too weak for one)
-says with it where its round ended, so a restart counts the effort from
-there (`get_effort_reset_height`, `work_since_last_block_from_chain`). A
-share confirmed between the reset and the reading is left out of that
-count. The height is a key of its own and no field of the snapshot: a node
-that returns to a version without it still decodes the snapshots and never
-reads the key. Blocks accepted before the height was kept have none, and
-neither does a block whose height could not be read; its snapshot is written
-all the same.
+says with it where its round ended, so the live effort and that of the next
+find count from there (`Store::get_effort_reset_height`). A share confirmed
+between the reset and the reading is left out of that count. The height is a
+key of its own and no field of the snapshot: a node that returns to a version
+without it still decodes the snapshots and never reads the key. Blocks
+accepted before the height was kept have none, and neither does a block whose
+height could not be read; its snapshot is written all the same.
 
-`get_found_blocks` and `get_latest_found_blocks` join the snapshot onto
-each accepted block, so the API, metrics and dashboards read effort with no
+`get_found_blocks` and `get_latest_found_blocks` join the effort onto
+each accepted block, so the API, metrics and dashboards read it with no
 second query. The store format does not change: a read-write open creates
 the family. Read-only tools (`verify_chain`, `db_query`) open it like every
 other column family and report effort; they refuse an older store without
 it until the node has opened that store once.
 
-The stored `network_difficulty` is the found block's own nBits, which can
+The `network_difficulty` of an effort is the found block's own nBits, which can
 be the proof-of-work limit on a network that allows minimum-difficulty
-blocks. `/found_blocks` re-derives the effort denominator at read time
+blocks. `/found_blocks` and the node's pages re-derive the effort denominator
+at read time
 (`ChainStoreHandle::effort_inputs`: the required nBits of the block's
 bitcoin prev) instead. Nothing in the store format changes for that; the
 annotation is per read.

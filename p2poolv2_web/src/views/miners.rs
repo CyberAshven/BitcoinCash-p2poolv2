@@ -9,7 +9,7 @@
 use crate::api::{Miner, Miners, OnOldJobs, Worker};
 use crate::app::{ctx, fetched};
 use crate::format::{
-    fmt_ago, fmt_difficulty, fmt_hashrate, optional, percent, short, url_component,
+    fmt_ago, fmt_difficulty, fmt_hashrate, fmt_sats, optional, percent, short, url_component,
 };
 use crate::layout::{
     Crumb, ErrorPage, dashboard_crumb, last_seen, loading, lookup_form, pager, share_link, stat,
@@ -37,7 +37,7 @@ fn worker_rows(workers: Vec<Worker>, hashrate: bool) -> impl IntoView {
                     })}
                     <span>{fmt_difficulty(worker.accepted_work as f64)}</span>
                     <span></span>
-                    <span>"best " {fmt_difficulty(worker.best_share as f64)}</span>
+                    <span>{fmt_difficulty(worker.best_share as f64)}</span>
                     {last_seen(worker.last_share_at)}
                     <span></span>
                 </div>
@@ -102,7 +102,7 @@ fn miners_grid(miners: Miners) -> impl IntoView {
                         <span>{optional(miner.payout_fraction, percent)}</span>
                         <span>{fmt_difficulty(miner.best_share as f64)}</span>
                         {last_seen(miner.last_share_at)}
-                        <span class="toggle" aria-label="Workers"></span>
+                        <span class="toggle" aria-hidden="true"></span>
                     </summary>
                     <div class="worker-list">{workers}</div>
                 </details>
@@ -228,7 +228,7 @@ fn window_shares(report: &Miner, page: usize) -> impl IntoView + use<> {
                         <th>"Height"</th>
                         <th>"Share"</th>
                         <th>"Kind"</th>
-                        <th>"Difficulty"</th>
+                        <th>"Base weight"</th>
                         <th>"Weight"</th>
                     </tr>
                 </thead>
@@ -348,7 +348,7 @@ pub fn MinerPage(address: String, page: usize) -> impl IntoView {
                                 stat(
                                     "Payout level",
                                     view! {
-                                        {format!("{level} ({satoshis} satoshis)")}
+                                        {format!("{level} ({})", fmt_sats(satoshis))}
                                         <br />
                                         <small>"smaller slices are paid by a draw"</small>
                                     }
@@ -359,9 +359,9 @@ pub fn MinerPage(address: String, page: usize) -> impl IntoView {
                             stat(
                                 "Expected income a month",
                                 view! {
-                                    {format!("{income:.0} satoshis")}
+                                    {fmt_sats(income.round() as u64)}
                                     <br />
-                                    <small>"from the pool's recent block rate"</small>
+                                    <small>"at its own hashrate in the window"</small>
                                 }
                                 .into_any(),
                             )
@@ -401,7 +401,7 @@ pub fn MinerPage(address: String, page: usize) -> impl IntoView {
                                 .into_any(),
                         )}
                         {stat(
-                            "Mining on",
+                            "This node mines on",
                             view! {
                                 <a href=share_href(&report.anchor)>
                                     {format!("share {}", report.anchor_height)}

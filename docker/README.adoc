@@ -130,6 +130,8 @@ BCHN prunes to 2 GB on chipnet and 10 GB on mainnet (`bchn/bitcoin-*.conf`);
 P2Poolv2 needs templates, not an archive. See
 link:../docs/requirements.md[requirements] for ports and disk.
 
+The dashboard is at http://127.0.0.1:46884/dashboard.
+
 The API and dashboard listen on `127.0.0.1` only. Before you serve them
 beyond the host (`[api] hostname = "0.0.0.0"`, or a reverse proxy), set
 `auth_user` and `auth_token` in `[api]` (`p2poolv2_cli gen-auth <user>`

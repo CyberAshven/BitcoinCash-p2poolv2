@@ -180,7 +180,7 @@ impl FoundBlockAcceptance {
     /// block. Only the first acceptance of a block reaches here: duplicate
     /// verdicts find the accepted record already present.
     async fn record_effort_snapshot(&self, metrics: &MetricsHandle) {
-        let work = match metrics.reset_block_effort().await {
+        let work = match metrics.reset_block_effort(0.0).await {
             Ok(work) => work,
             Err(error) => {
                 warn!(

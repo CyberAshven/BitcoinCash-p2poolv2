@@ -428,9 +428,9 @@ impl JobTracker {
 
     /// Drop `job_id`, whose holder takes no more work on it.
     ///
-    /// The latest job this node built stays, since its coinbase metrics,
-    /// `/miner` and `/jd_prepare` read it, until the next time a latest job
-    /// is released: one released job is kept at most.
+    /// The latest job this node built stays, since its coinbase metrics and
+    /// `/jd_prepare` read it, until the next time a latest job is released:
+    /// one released job is kept at most.
     fn release_job(&self, job_id: JobId) {
         let released = if job_id == self.get_latest_job_id() {
             self.released_latest

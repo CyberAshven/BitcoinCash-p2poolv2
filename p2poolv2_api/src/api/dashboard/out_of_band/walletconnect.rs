@@ -20,15 +20,16 @@ use super::connector::{
     Connector, ICON_URL, Job, JobStatus, Sessions as StatusSessions, UNREAD_MESSAGES, WalletRelay,
     chain_id, random_bytes, send, status_page_for, token, unix_now, wanted_network_class,
 };
-use super::login::{self, HELP};
+use super::login;
 use super::wizard::{self, Errand, Stop};
 use super::{FORM, PAGE};
 use crate::api::dashboard::DashboardState;
+use crate::api::dashboard::pages::HELP;
 use crate::api::endpoints::out_of_band::OutOfBand;
 use crate::api::server::WebOptions;
 use axum::Extension;
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Uri};
 use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -1306,6 +1307,7 @@ pub(crate) async fn status_page(
     State(dashboard): State<Arc<DashboardState>>,
     Extension(web): Extension<WebOptions>,
     Path(token): Path<String>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Response {
     let sessions = dashboard
@@ -1313,7 +1315,7 @@ pub(crate) async fn status_page(
         .out_of_band
         .as_ref()
         .map(|out| out.walletconnect.jobs());
-    status_page_for(&dashboard, &web, &headers, sessions, &token).await
+    status_page_for(&dashboard, &web, &uri, &headers, sessions, &token).await
 }
 
 #[cfg(test)]

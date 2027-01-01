@@ -2,13 +2,14 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A miner's login read from a connected wallet, over HTTP: the buttons on the
-//! help page, and what the wallet's addresses become there.
+//! A miner's login read from a connected wallet, over HTTP: the buttons of the
+//! help page's settings builder, and what the wallet's addresses become there.
 
-use super::out_of_band::{build_counted_state, build_state_with_offer, post_to, routes};
+use super::out_of_band::{
+    build_counted_state, build_state_with_offer, follow, open_own, post_to, routes,
+};
 use super::*;
-use crate::api::dashboard::out_of_band::connector::JobStatus;
-use crate::api::dashboard::out_of_band::login::HELP;
+use crate::api::dashboard::out_of_band::connector::{self, JobStatus};
 use p2poolv2_lib::out_of_band::offer::Offer;
 
 /// Press the form's button for `wallet` on the public node with this `state`,
@@ -37,7 +38,7 @@ async fn the_form_offers_to_ask_a_wallet() {
 async fn a_node_without_the_service_asks_no_wallet() {
     let (state, _store, _metrics) = build_state(None, Some(BchShareNetwork::Chipnet)).await;
     let (_, page, _) = get(&state, HELP).await;
-    assert!(page.contains("name=\"owner\""));
+    assert!(page.contains("name=\"share_owner\""));
     assert!(!page.contains("formaction"));
     let (status, page, _) = press(&state, "wizard", &[]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -58,7 +59,7 @@ async fn the_buttons_connect_a_wallet() {
     assert_eq!(status, StatusCode::SEE_OTHER);
     let connection = headers[header::LOCATION].to_str().unwrap();
     assert!(connection.starts_with("/dashboard/transaction/wizard/"));
-    let (_, page, _) = get_with(&state, connection, public()).await;
+    let (_, page, _) = follow(&state, &headers).await;
     assert!(page.contains("wiz://"));
     assert!(page.contains(r#"<a href="/dashboard/help">Back to Help</a>"#));
 
@@ -66,7 +67,7 @@ async fn the_buttons_connect_a_wallet() {
     assert_eq!(status, StatusCode::SEE_OTHER);
     let connection = headers[header::LOCATION].to_str().unwrap();
     assert!(connection.starts_with("/dashboard/transaction/walletconnect/"));
-    let (_, page, _) = get_with(&state, connection, public()).await;
+    let (_, page, _) = follow(&state, &headers).await;
     assert!(page.contains("wc:"));
     assert!(page.contains(r#"<a href="/dashboard/help">Back to Help</a>"#));
 }
@@ -109,7 +110,28 @@ async fn another_site_connects_no_wallet() {
     assert!(page.contains("not sent from this node's own page"));
 }
 
-/// As if they had been typed, so the miner can still change them.
+/// The operator of this node owns the shares of every miner, so there is no
+/// owner to ask a wallet for.
+#[tokio::test]
+async fn a_node_that_owns_the_shares_asks_no_wallet() {
+    let (state, _requests, _news, _folders) =
+        build_state_with_offer(None, Offer::default(), None).await;
+    let owning = pages::Site {
+        miner_terms: MinerTerms {
+            share_owner: Some("tp2pool:qr7fzmep8g7h7ymfxy74lgc0v950j3r295mz06fluu".to_string()),
+            ..MinerTerms::default()
+        },
+        ..site(&state)
+    };
+    assert!(owning.connects_wallets);
+    let page = pages::help(&owning, "", None).into_string();
+    assert!(page.contains("name=\"payout\""));
+    assert!(!page.contains("formaction"));
+}
+
+/// As if they had been typed, so the miner can still change them. Nobody else
+/// gets to see them: whoever connects a wallet of their own could pass the link
+/// on, and another miner would find the form filled in with their addresses.
 #[tokio::test]
 async fn the_wallets_addresses_go_into_the_form() {
     let (state, _requests, _news, _folders) =
@@ -127,13 +149,22 @@ async fn the_wallets_addresses_go_into_the_form() {
         .await;
 
     let connection = "/dashboard/transaction/wizard/deadbeef";
-    let (status, _, headers) = get_with(&state, connection, public()).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    let form = headers[header::LOCATION].to_str().unwrap();
-    let (status, page, _) = get_with(&state, form, public()).await;
+    let (status, page, headers) = open_own(&state, connection).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(page.contains(&format!("value=\"{owner}\"")));
-    assert!(page.contains(&format!("value=\"{payout}\"")));
-    assert!(page.contains(&format!("User: <code>{payout}</code>")));
-    assert!(page.contains(&format!("Password: <code>p2p={share_address}</code>")));
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(page.contains(&format!("name=\"share_owner\" value=\"{owner}\"")));
+    assert!(page.contains(&format!("name=\"payout\" value=\"{payout}\"")));
+    assert!(page.contains(&format!("{payout}.rig1,p2p={share_address}")));
+    assert!(!page.contains("http-equiv=\"refresh\""));
+
+    let of_another_connection = connector::cookie("feedbeef");
+    let elsewhere = [vec![], vec![("cookie", of_another_connection.as_str())]];
+    for cookies in elsewhere {
+        let (status, page, headers) =
+            get_with_headers(&state, connection, public(), &cookies).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert!(page.contains("expired or does not exist in this browser"));
+        assert!(!page.contains(&owner) && !page.contains(&payout), "{page}");
+    }
 }

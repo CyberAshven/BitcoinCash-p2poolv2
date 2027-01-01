@@ -151,8 +151,8 @@ pub fn Header() -> impl IntoView {
                             <input
                                 type="search"
                                 name="q"
-                                placeholder="Miner address or share hash"
-                                aria-label="Miner address or share hash"
+                                placeholder="Address or hash"
+                                aria-label="Address or hash"
                                 required
                                 bind:value=query
                             />
@@ -161,7 +161,7 @@ pub fn Header() -> impl IntoView {
                             </button>
                         </form>
                     </li>
-                    <li title=live_title>
+                    <li class="wide-only" title=live_title>
                         <span
                             class="status-dot"
                             class:ok=move || live.get() == Feed::Live
@@ -385,7 +385,6 @@ pub fn lookup_form(value: &str) -> impl IntoView + use<> {
                     id="miner-address"
                     type="text"
                     name="address"
-                    placeholder="bchtest:\u{2026} or tp2pool:\u{2026}"
                     required
                     bind:value=address
                 />

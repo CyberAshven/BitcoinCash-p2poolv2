@@ -20,14 +20,15 @@ use super::connector::{
 };
 #[cfg(test)]
 use super::connector::{job_page, relay_at};
-use super::login::{self, HELP};
+use super::login;
 use super::{FORM, PAGE, Way, told};
 use crate::api::dashboard::DashboardState;
+use crate::api::dashboard::pages::HELP;
 use crate::api::endpoints::out_of_band::OutOfBand;
 use crate::api::server::WebOptions;
 use axum::Extension;
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Uri};
 use axum::response::Response;
 use base64::Engine;
 use bitcoin::Txid;
@@ -1356,6 +1357,7 @@ pub(crate) async fn status_page(
     State(dashboard): State<Arc<DashboardState>>,
     Extension(web): Extension<WebOptions>,
     Path(token): Path<String>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Response {
     let sessions = dashboard
@@ -1363,7 +1365,7 @@ pub(crate) async fn status_page(
         .out_of_band
         .as_ref()
         .map(|out| out.wizard.jobs());
-    status_page_for(&dashboard, &web, &headers, sessions, &token).await
+    status_page_for(&dashboard, &web, &uri, &headers, sessions, &token).await
 }
 
 #[cfg(test)]
@@ -1371,6 +1373,7 @@ mod tests {
     use super::super::Outcome;
     use super::super::login::assert_login;
     use super::*;
+    use crate::api::dashboard::reload::Reload;
     use base64::prelude::BASE64_STANDARD;
     use bitcoin::bip32::{ChildNumber, Xpriv, Xpub};
     use bitcoin::hashes::Hash;
@@ -2670,10 +2673,15 @@ mod tests {
         let site = crate::api::dashboard::pages::Site {
             network: "Bitcoin Cash chipnet".to_string(),
             badge: "chipnet".to_string(),
-            auth: false,
-            sv2_port: None,
-            sv2_pubkey: None,
+            ..Default::default()
         };
+        //* The page names its address, or Chromium would not load it again
+        //* after "Skip to the content", which adds `#content`.
+        let look_again = Reload::in_place(
+            2,
+            &Uri::from_static("/dashboard/transaction/wizard/deadbeef"),
+            &HeaderMap::new(),
+        );
         let uri = "wiz://?p=q&s=q".to_string();
         let job = Job::new(
             JobStatus::Pairing {
@@ -2682,10 +2690,13 @@ mod tests {
             },
             PAGE,
         );
-        let page = job_page(&site, &job).into_string();
-        assert!(page.contains("wiz://?p=q&amp;s=q"));
+        let page = job_page(&site, &job, &look_again).into_string();
+        assert!(page.contains("<a href=\"wiz://?p=q&amp;s=q\" target=\"wallet\">"));
+        assert!(page.contains("<iframe name=\"wallet\" hidden>"));
         assert!(page.contains("<svg"));
-        assert!(page.contains("http-equiv=\"refresh\""));
+        assert!(page.contains(
+            "http-equiv=\"refresh\" content=\"2; url=/dashboard/transaction/wizard/deadbeef\""
+        ));
         assert!(!page.contains("<script"));
         let done = Job::new(
             JobStatus::Failed {
@@ -2693,7 +2704,7 @@ mod tests {
             },
             PAGE,
         );
-        let page = job_page(&site, &done).into_string();
+        let page = job_page(&site, &done, &look_again).into_string();
         assert!(!page.contains("http-equiv=\"refresh\""));
         assert!(page.contains("no shares"));
         let connecting = Job::new(
@@ -2702,7 +2713,7 @@ mod tests {
             },
             PAGE,
         );
-        let page = job_page(&site, &connecting).into_string();
+        let page = job_page(&site, &connecting, &look_again).into_string();
         assert!(page.contains("Test wallet"));
         assert!(page.contains("Waiting for the wallet"));
         assert!(!page.contains("<script"));
@@ -2713,7 +2724,7 @@ mod tests {
             },
             PAGE,
         );
-        let page = job_page(&site, &signing).into_string();
+        let page = job_page(&site, &signing, &look_again).into_string();
         assert!(page.contains("bchtest:qtest"));
         assert!(page.contains("Approve the signature request"));
         assert!(!page.contains("<script"));

@@ -95,7 +95,7 @@ impl Error for StoreError {}
 
 impl From<rocksdb::Error> for StoreError {
     fn from(e: rocksdb::Error) -> Self {
-        StoreError::Database(format!("{e:?}"))
+        StoreError::Database(e.to_string())
     }
 }
 

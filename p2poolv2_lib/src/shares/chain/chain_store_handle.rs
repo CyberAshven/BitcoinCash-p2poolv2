@@ -26,8 +26,7 @@ use crate::store::HeaderSyncRefusal;
 use crate::store::block_tx_metadata::{BlockMetadata, Status};
 use crate::store::dag_store::{BlockValidSearch, MAX_UNCLES_DEPTH, ShareDag, UncleInfo};
 use crate::store::found_block::{
-    EffortInputs, EffortSnapshot, FoundBlock, FoundBlockStatus, FoundBlockSummary,
-    LatestFoundBlocks,
+    EffortInputs, EffortSnapshot, FoundBlock, FoundBlockStatus, LatestFoundBlocks,
 };
 use crate::store::mined_payload::{MinedPayload, PoolIncome};
 use crate::store::payout_tree::StoredPayoutTree;
@@ -552,6 +551,20 @@ impl ChainStoreHandle {
         is_tip_current(tip_header.time, now_secs)
     }
 
+    /// Whether the best share header known is recent, as [`Self::is_current`]
+    /// tells it of the confirmed chain: the headers have reached the present,
+    /// and what a sync still lacks are the shares themselves.
+    pub fn are_headers_current(&self) -> Result<bool, StoreError> {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        Ok(is_tip_current(
+            self.get_candidate_tip_header()?.time,
+            now_secs,
+        ))
+    }
+
     /// Return true when a deep share-chain split has stopped this node from
     /// choosing a chain or handing out mining work.
     pub fn is_deep_split_stopped(&self) -> bool {
@@ -618,6 +631,13 @@ impl ChainStoreHandle {
         self.store_handle.get_total_work()
     }
 
+    /// The confirmed sharechain work since the last pool block, in units of
+    /// difficulty: the numerator of the live block effort
+    /// (`PoolMetrics::work_since_last_block`).
+    pub fn work_since_last_block(&self) -> Result<f64, StoreError> {
+        self.store_handle.work_since_last_block()
+    }
+
     /// Get BCHN-accepted pool blocks, ordered by Bitcoin Cash height.
     pub fn get_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError> {
         self.store_handle.get_found_blocks()
@@ -642,17 +662,6 @@ impl ChainStoreHandle {
             .get_accepted_found_block_by_blockhash(bitcoin_blockhash)
     }
 
-    /// Get the found-block summary data, newest first, with optional
-    /// window aggregates.
-    pub fn get_found_block_summary(
-        &self,
-        window_seconds: Option<u64>,
-        now: u64,
-    ) -> Result<FoundBlockSummary, StoreError> {
-        self.store_handle
-            .get_found_block_summary(window_seconds, now)
-    }
-
     /// Get the input share hashes whose bitcoin blocks were accepted.
     pub fn get_accepted_found_block_share_hashes(
         &self,
@@ -660,6 +669,22 @@ impl ChainStoreHandle {
     ) -> Result<Vec<BlockHash>, StoreError> {
         self.store_handle
             .get_accepted_found_block_share_hashes(share_hashes)
+    }
+
+    /// Get the `limit` found blocks below the `skip` highest, highest
+    /// bitcoin height first: one page of the list.
+    pub fn get_found_blocks_page(
+        &self,
+        skip: usize,
+        limit: usize,
+    ) -> Result<Vec<FoundBlock>, StoreError> {
+        self.store_handle.get_found_blocks_page(skip, limit)
+    }
+
+    /// Get the found blocks whose header time is `oldest_time` or later,
+    /// highest bitcoin height first, without effort snapshots.
+    pub fn get_found_blocks_since(&self, oldest_time: u32) -> Result<Vec<FoundBlock>, StoreError> {
+        self.store_handle.get_found_blocks_since(oldest_time)
     }
 
     /// Get claimed block candidates still awaiting BCHN verification.
@@ -705,14 +730,14 @@ impl ChainStoreHandle {
     /// A found block's effort inputs, derived from this store at read
     /// time rather than carried in the block record.
     ///
-    /// `work` comes from the block's effort snapshot. `chain_difficulty`
+    /// `work` comes from the block's effort. `chain_difficulty`
     /// is the difficulty the chain required of a block at that height:
     /// the bitcoin prev's nBits under [`BchHeaderRules::sizing_bits`],
     /// which leaves out the test networks' minimum-difficulty allowance,
     /// so a minimum-difficulty find on chipnet does not read as a
     /// difficulty of 1 for the effort denominator.
     ///
-    /// Each field degrades to `None` on its own: no snapshot, no header
+    /// Each field degrades to `None` on its own: no effort, no header
     /// naming the bitcoin prev, no known prev header, a node that does
     /// not check nBits (scalenet), or a Bitcoin node, which has no
     /// Bitcoin Cash rules. The read never fails.
@@ -1780,11 +1805,13 @@ mockall::mock! {
         pub fn get_weak_summaries(&self, share_hashes: &[BlockHash]) -> Result<HashMap<BlockHash, WeakSummary>, StoreError>;
         pub fn get_share_headers(&self, share_hashes: &[BlockHash]) -> Result<Vec<(BlockHash, ShareHeader)>, StoreError>;
         pub fn get_share_header(&self, share_hash: &BlockHash) -> Result<ShareHeader, StoreError>;
+        pub fn work_since_last_block(&self) -> Result<f64, StoreError>;
         pub fn get_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_latest_found_blocks(&self, limit: usize, scan_limit: usize) -> Result<LatestFoundBlocks, StoreError>;
         pub fn get_accepted_found_block_by_blockhash(&self, bitcoin_blockhash: &BlockHash) -> Result<Option<FoundBlock>, StoreError>;
-        pub fn get_found_block_summary(&self, window_seconds: Option<u64>, now: u64) -> Result<FoundBlockSummary, StoreError>;
         pub fn get_accepted_found_block_share_hashes(&self, share_hashes: &[BlockHash]) -> Result<Vec<BlockHash>, StoreError>;
+        pub fn get_found_blocks_page(&self, skip: usize, limit: usize) -> Result<Vec<FoundBlock>, StoreError>;
+        pub fn get_found_blocks_since(&self, oldest_time: u32) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_candidate_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_orphaned_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_latest_accepted_and_orphaned_found_blocks(&self, limit: usize) -> Result<Vec<(FoundBlock, FoundBlockStatus)>, StoreError>;
@@ -1815,6 +1842,7 @@ mockall::mock! {
         pub fn get_chain_tip_header(&self) -> Result<ShareHeader, StoreError>;
         pub fn get_candidate_tip_header(&self) -> Result<ShareHeader, StoreError>;
         pub fn is_current(&self) -> bool;
+        pub fn are_headers_current(&self) -> Result<bool, StoreError>;
         pub fn is_deep_split_stopped(&self) -> bool;
         pub fn header_sync_refusal(&self, blockhashes: &[BlockHash], candidate_changed: bool) -> HeaderSyncRefusal;
         pub fn get_mining_base(&self) -> Result<MiningBase, StoreError>;

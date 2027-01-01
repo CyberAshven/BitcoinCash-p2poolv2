@@ -25,8 +25,8 @@ Running a P2Pool node of your own beside your own node is not one of these:
 see [Running P2Poolv2 on Bitcoin Cash](bch-quickstart.md). Its devices then
 connect to your P2Pool node as to a public instance that builds the template.
 
-The Help page of the instance's interactive dashboard (`p2poolv2_web`) has a
-settings builder for every cell of the table:
+The Help page of the instance's dashboard (`/dashboard/help`) has a settings
+builder for every cell of the table:
 
 - a Stratum V2 device straight to the instance, with no node of the miner's
   own;
@@ -36,10 +36,17 @@ settings builder for every cell of the table:
   with the miner's own node: Knuth, BCHN or BCHD.
 
 It asks for the miner's addresses too, and prints the settings with the
-instance's host, port and authority key filled in, each block with a Copy
-button. It runs in the browser: nothing typed there is sent to the instance.
-A Stratum V2 device through Pickaxe straight to the instance is set up by
-hand, as [Pickaxe](#pickaxe) describes.
+instance's host, port and authority key filled in. One click selects a command,
+a config file or a single value to copy; on a phone, a long touch. The instance
+puts the settings together and keeps nothing of what is typed; the miner sends
+it the same addresses when it connects. A field left empty leaves a placeholder
+in the settings. If the instance sets `miner_address`, the page asks for no
+share owner and leaves `p2p=` out.
+
+The WASM dashboard (`p2poolv2_web`) has the same builder, which runs in the
+browser and sends nothing, but does not know whether the instance sets
+`miner_address`. A Stratum V2 device through Pickaxe straight to the instance
+is set up by hand, as [Pickaxe](#pickaxe) describes.
 
 ## The two addresses
 
@@ -56,26 +63,27 @@ or Pickaxe sends the identity to the instance.
   receiving address of a wallet whose keys they hold, not the payout address
   and never an exchange deposit address. `p2poolv2_cli bch-share-address`
   converts such an address ([Running P2Poolv2 on Bitcoin Cash](bch-quickstart.md#2-get-your-share-address)),
-  and so do the settings builder and the form on `/dashboard/help`, which runs
-  no script and sends the addresses to the instance. None of them fills it in
-  from the payout address
-  ([Share chain address format](architecture/address-format.md)).
+  and so does the settings builder on `/dashboard/help`, which runs no script
+  and sends the addresses to the instance. Neither fills it in from the payout
+  address ([Share chain address format](architecture/address-format.md)).
 
-The form's buttons "Fill in with WizardConnect" and "Fill in with
+The builder's buttons "Fill in with WizardConnect" and "Fill in with
 WalletConnect" read both addresses from the miner's wallet instead. The
 instance asks the wallet for its addresses and for no signature, and then ends
-the connection. An address with shares in the pool in the last week stays
-their owner; otherwise the wallet's first receiving address is paid and its
-second owns the shares. A share counts for this about 17 minutes after it was
-found, so a miner whose first shares are newer types the two addresses in.
-After a start the instance connects no wallet here until it has counted the
-week. That takes a few minutes, and longer in a pool that finds few shares;
-the two addresses can be typed in at any time. A wallet that names one address
-gets it for both; Cashonize names the one its user picks while pairing over
-WalletConnect. With WizardConnect the instance learns every receiving and
-change address of the wallet, later ones too, so on an instance that should
-not know them the two addresses are better typed in. The buttons are there
-while the instance's out-of-band service is on.
+the connection. The page that shows them opens only in the browser whose button
+was pressed, which the instance knows by a cookie. An address with shares in
+the pool in the last week stays their owner; otherwise the wallet's first
+receiving address is paid and its second owns the shares. A share counts for
+this about 17 minutes after it was found, so a miner whose first shares are
+newer types the two addresses in. After a start the instance connects no wallet
+here until it has counted the week. That takes a few minutes, and longer in a
+pool that finds few shares; the two addresses can be typed in at any time. A
+wallet that names one address gets it for both; Cashonize names the one its
+user picks while pairing over WalletConnect. With WizardConnect the instance
+learns every receiving and change address of the wallet, later ones too, so on
+an instance that should not know them the two addresses are better typed in.
+The buttons are there while the instance's out-of-band service is on, and not
+at an instance that sets `miner_address`.
 
 Firmware that cuts a password short can send `p2p=self`, which stands for the
 payout address's own key ([Miner options](miner-options.md#options)).
@@ -96,7 +104,8 @@ User: <payout address>.<worker>,p2p=<share address>
 
 Firmware that asks for host, port and key separately takes the same three
 values. The authority key is the one the instance's Help page shows. Pinning it
-stops anyone between the device and the instance from taking the work.
+stops anyone between the device and the instance from taking the work. A Bitaxe
+always encrypts, so it cannot mine at an instance without a key.
 
 ### Stratum V1 device
 
@@ -111,7 +120,10 @@ pickaxe stratum-v2 serve --sv1-listen <Pickaxe computer>:3333 \
 ```
 
 The device connects to `stratum+tcp://<Pickaxe computer>:3333` with user
-`<payout address>.<worker>`; Pickaxe mines under `--upstream-user`.
+`<payout address>.<worker>`; Pickaxe mines under `--upstream-user`. Pickaxe
+listens at an IP address, not at a name: `0.0.0.0` is every address of its
+computer. At a chipnet instance the command needs `--chipnet` as well: Pickaxe
+is on mainnet unless told otherwise.
 
 ## Your node builds the template
 
@@ -125,8 +137,9 @@ block it finds. Declarations come in two modes:
   sees only the coinbase. A share that found a block is paid only once that
   block is on the chain, so a withheld or invalid block earns nothing
   ([A share that found a block](sharechain/current-chain.md#a-share-that-found-a-block)),
-  and an instance takes Coinbase-Only from every miner. It is the builder's
-  default.
+  and an instance takes Coinbase-Only from every miner unless its operator set
+  `sv2_coinbase_only = false`. It is the builder's default; the Help page of an
+  instance that refuses it does not offer it.
 - **Full-Template** sends the transactions too, so the instance checks the
   whole block.
 
@@ -139,7 +152,8 @@ Knuth builds the template, declares it to the instance, and serves the
 devices. One instance port serves both of Knuth's Job Declaration
 connections, so both addresses and both keys are the instance's. The settings
 are those of Knuth's `docs/sv2.md` (its Mining Protocol server and Job
-Declaration client, k-nuth/kth#817, #832 and #834):
+Declaration client, k-nuth/kth#817, #832 and #834). Knuth v1.11.0 has neither
+yet: it knows only the first three settings and ignores the others.
 
 ```ini
 sv2.enabled                        = true
@@ -157,9 +171,10 @@ sv2.jd.user_identity               = <payout address>.<worker>,p2p=<share addres
 sv2.jd.mode                        = coinbase-only
 ```
 
-`sv2.mining.address` is where blocks pay while the instance can't be reached.
-`coinbase-only` is Knuth's default mode, and `full-template` sends the
-transactions too. Knuth prints its own authority key when it starts.
+`sv2.bind` is an IP address too. `sv2.mining.address` is where blocks pay while
+the instance can't be reached. `coinbase-only` is Knuth's default mode, and
+`full-template` sends the transactions too. Knuth prints its own authority key
+when it starts.
 
 A Stratum V2 device connects to `stratum2+tcp://<Knuth computer>:8442/<Knuth key>`
 with its worker name as the user.
