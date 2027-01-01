@@ -86,6 +86,14 @@ impl TemplateRetry {
         self.next_delay = delay.saturating_mul(2);
         Some(delay)
     }
+
+    /// What is left at `now` of the regular poll interval, counted from the
+    /// start of the burst, so that a burst does not put the poll off.
+    fn rest_of_poll(&self, now: Instant, poll_interval: Duration) -> Duration {
+        self.burst_start.map_or(poll_interval, |start| {
+            poll_interval.saturating_sub(now.duration_since(start))
+        })
+    }
 }
 
 /// When the node last gave a template, and whether mining work is withdrawn
@@ -124,6 +132,72 @@ impl TemplateContact {
     }
 }
 
+/// Whether the node's templates have reached the block that woke the template
+/// task. A node announces a block on its P2P port before it has connected it
+/// (Knuth), and until then answers `getblocktemplate` with a template on the
+/// old parent.
+#[derive(Debug, Default)]
+struct AnnouncedBlock {
+    /// Parent and bits of the latest template. New bits on the same parent
+    /// are news too: a test network's minimum-difficulty rule brings them.
+    latest: Option<(String, String)>,
+    waiting: bool,
+    /// The old template was sent once since the announcement.
+    repeated: bool,
+}
+
+/// What came of one question for a template.
+#[derive(Debug, PartialEq, Eq)]
+enum Fetched {
+    /// A current template was sent.
+    Current,
+    /// The template is behind the announced block.
+    Behind,
+    /// The node gave no usable template.
+    Nothing,
+}
+
+/// What to do with a template, by [`AnnouncedBlock::received`].
+#[derive(Debug, PartialEq, Eq)]
+enum Arrival {
+    /// Send it; the next one is due at the regular poll.
+    Current,
+    /// Send it, and ask again soon: it is still on the old parent.
+    Behind,
+    /// Ask again soon and send nothing: the miners have this work.
+    StillBehind,
+}
+
+impl AnnouncedBlock {
+    /// A block was announced, or something else asked for a new template.
+    fn announced(&mut self) {
+        self.waiting = true;
+        self.repeated = false;
+    }
+
+    /// Stop waiting: the fast retries are used up and the poll goes on. A
+    /// wake-up without a new block, such as a second announcement of the
+    /// same one, ends here.
+    fn give_up(&mut self) {
+        self.waiting = false;
+    }
+
+    fn received(&mut self, template: &BlockTemplate) -> Arrival {
+        let on = (template.previousblockhash.clone(), template.bits.clone());
+        if self.latest.as_ref() != Some(&on) {
+            self.latest = Some(on);
+            self.waiting = false;
+        }
+        if !self.waiting {
+            Arrival::Current
+        } else if std::mem::replace(&mut self.repeated, true) {
+            Arrival::StillBehind
+        } else {
+            Arrival::Behind
+        }
+    }
+}
+
 /// Withdraw mining work if `contact` says the node has given no template for
 /// too long.
 async fn withdraw_if_lost(contact: &mut TemplateContact, result_tx: &NotifySender) {
@@ -151,8 +225,7 @@ enum LightFallback {
     NoLightTemplateRpc,
     /// `getblocktemplatelight` failed.
     LightTemplateFailed,
-    /// The light template has no `job_id` or no `merkle`, as Knuth's has no
-    /// `merkle` today, or it is malformed.
+    /// The light template has no `job_id` or no `merkle`, or it is malformed.
     LightTemplateUnusable,
     /// `getmininginfo` failed or reports no `miningblocksizelimit`, without
     /// which a block on a light template has no size bound (BCHD, Knuth).
@@ -295,11 +368,12 @@ fn finish_bch_full_template(
 /// Fetch a light template for `template_source = "rpc_light"`, or the
 /// node's full template when it gives no usable light one: per template,
 /// so a node that gains or loses light templates is followed. BCHN gives
-/// light templates; BCHD and Knuth give none usable today.
+/// light templates. BCHD has none, and Knuth's cannot be used while its
+/// `getmininginfo` has no `miningblocksizelimit`.
 ///
 /// Each fallback reason is warned about the first time only. `Ok(None)`
-/// when the node has no `getblocktemplate` either, as Knuth, which is
-/// logged once until the node gives a template again.
+/// when the node has no `getblocktemplate` either, which is logged once
+/// until the node gives a template again.
 #[cfg_attr(not(test), allow(dead_code))]
 async fn get_bch_light_or_full_template(
     bitcoind: &BitcoindRpcClient,
@@ -540,9 +614,8 @@ async fn fetch_template(
 
 /// Fetch a block template for `chain` and forward it to the notifier.
 ///
-/// Returns `Ok(true)` when a template was sent, `Ok(false)` when no usable
-/// template arrived (withdrawing work if the outage passes
-/// `LOST_CONTACT_AFTER`), or `Err` on a fatal rule refusal.
+/// Withdraws work if no usable template arrived for `LOST_CONTACT_AFTER`.
+/// Returns `Err` on a fatal rule refusal.
 async fn fetch_and_send_template(
     bitcoind: &BitcoindRpcClient,
     network: bitcoin::Network,
@@ -550,22 +623,28 @@ async fn fetch_and_send_template(
     light_log: Option<&mut LightTemplateLog>,
     result_tx: &NotifySender,
     contact: &mut TemplateContact,
-) -> Result<bool, WorkError> {
+    announced: &mut AnnouncedBlock,
+) -> Result<Fetched, WorkError> {
     match fetch_template(bitcoind, network, chain, light_log).await? {
         TemplateOutcome::Ready(template) => {
             note_template(contact);
-            if result_tx
-                .send(NotifyCmd::SendToAll { template })
-                .await
-                .is_err()
+            let arrival = announced.received(&template);
+            if arrival != Arrival::StillBehind
+                && result_tx
+                    .send(NotifyCmd::SendToAll { template })
+                    .await
+                    .is_err()
             {
                 error!("Failed to send block template to channel");
             }
-            Ok(true)
+            Ok(match arrival {
+                Arrival::Current => Fetched::Current,
+                Arrival::Behind | Arrival::StillBehind => Fetched::Behind,
+            })
         }
         TemplateOutcome::Unavailable => {
             withdraw_if_lost(contact, result_tx).await;
-            Ok(false)
+            Ok(Fetched::Nothing)
         }
     }
 }
@@ -596,7 +675,10 @@ async fn get_block_template(
 /// When a fetch fails transiently, retry with doubling waits starting at
 /// [`FAST_RETRY_INITIAL_DELAY`] within [`FAST_RETRY_WINDOW`] before returning
 /// to `poll_interval`, so a node catching up on a new block delivers a
-/// template promptly without flooding a node that stays busy or down.
+/// template promptly without flooding a node that stays busy or down. A
+/// template that is still on the old parent after a block was announced is
+/// asked for again the same way, in a burst of its own: every announcement
+/// starts that one anew, but none restarts the burst of an outage.
 /// With `light_templates` (`template_source = "rpc_light"`, Bitcoin Cash)
 /// each fetch asks for a light template first, falling back to full templates
 /// when a node offers no usable light one.
@@ -664,54 +746,56 @@ async fn start_gbt_with_retry(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut light_log = light_templates.then(LightTemplateLog::default);
     let mut contact = TemplateContact::new(Instant::now());
-    let mut retry = TemplateRetry::new(retry_policy);
+    let mut outage = TemplateRetry::new(retry_policy);
+    let mut behind = TemplateRetry::new(retry_policy);
+    let mut announced = AnnouncedBlock::default();
 
     loop {
-        tokio::select! {
-            _ = interval.tick() => {
-                if fetch_and_send_template(
-                    &bitcoind,
-                    network,
-                    chain,
-                    light_log.as_mut(),
-                    &result_tx,
-                    &mut contact,
-                )
-                .await?
-                {
-                    if retry.received() {
-                        interval.reset();
-                    }
-                } else if let Some(delay) = retry.failed(Instant::now(), poll_duration) {
-                    interval.reset_after(delay);
+        let woken = tokio::select! {
+            _ = interval.tick() => false,
+            result = zmq_trigger_rx.recv() => {
+                if result.is_none() {
+                    debug!("ZMQ channel closed, stopping GBT task");
+                    return Ok(());
+                }
+                debug!("Received ZMQ block notification");
+                announced.announced();
+                behind = TemplateRetry::new(retry_policy);
+                true
+            }
+        };
+        let fetched = fetch_and_send_template(
+            &bitcoind,
+            network,
+            chain,
+            light_log.as_mut(),
+            &result_tx,
+            &mut contact,
+            &mut announced,
+        )
+        .await?;
+        let now = Instant::now();
+        match fetched {
+            Fetched::Current => {
+                let outage_ended = outage.received();
+                let wait_ended = behind.received();
+                if woken || outage_ended || wait_ended {
+                    interval.reset();
                 }
             }
-            result = zmq_trigger_rx.recv() => {
-                match result {
-                    Some(_) => {
-                        debug!("Received ZMQ block notification");
-                        if fetch_and_send_template(
-                            &bitcoind,
-                            network,
-                            chain,
-                            light_log.as_mut(),
-                            &result_tx,
-                            &mut contact,
-                        )
-                        .await?
-                        {
-                            retry.received();
-                            interval.reset();
-                        } else if let Some(delay) = retry.failed(Instant::now(), poll_duration) {
-                            interval.reset_after(delay);
-                        } else {
-                            interval.reset();
-                        }
-                    }
-                    None => {
-                        debug!("ZMQ channel closed, stopping GBT task");
-                        return Ok(());
-                    }
+            Fetched::Behind => {
+                outage.received();
+                let delay = behind.failed(now, poll_duration).unwrap_or_else(|| {
+                    announced.give_up();
+                    behind.rest_of_poll(now, poll_duration)
+                });
+                interval.reset_after(delay);
+            }
+            Fetched::Nothing => {
+                if let Some(delay) = outage.failed(now, poll_duration) {
+                    interval.reset_after(delay);
+                } else if woken {
+                    interval.reset();
                 }
             }
         }
@@ -753,13 +837,15 @@ mod gbt_load_tests {
         "height": 122
     }"#;
 
-    /// A light template with only the fields Knuth's `getblocktemplatelight`
-    /// sends today (no `merkle`, `coinbaseaux`, `longpollid` or
+    /// A light template with the fields that Knuth 1.11.0's
+    /// `getblocktemplatelight` sends (no `coinbaseaux`, `longpollid` or
     /// `sigoplimit`; `sigchecklimit` instead), with regtest values.
     const KNUTH_SHAPED_LIGHT_TEMPLATE: &str = r#"{
         "version": 536870912,
         "previousblockhash": "21806fe2b8639db291436084f7663fccb43eb9bfcfb4adb3fa3c74495b17a2b3",
         "height": 122,
+        "ticks": 73200,
+        "target_time": 600,
         "coinbasevalue": 5000000000,
         "target": "7fffff0000000000000000000000000000000000000000000000000000000000",
         "bits": "207fffff",
@@ -769,8 +855,20 @@ mod gbt_load_tests {
         "sigchecklimit": 226950,
         "noncerange": "00000000ffffffff",
         "mutable": ["time", "transactions", "prevblock"],
-        "job_id": "ec631dfd0a785808f1341c9c6596d8bd25c3e13a"
+        "job_id": "136546dc0ebd4818c47a09b3a92e8495c97b97d987a64db6e9940577e9a36416",
+        "merkle": [
+            "05c5afd435dd1721f47af7256f88de898f20fdc0c2291c354cb1fef66a6e0be4",
+            "3a08f3692fe21e4e24a4cdbea262370850ae531ac130c8373ca43f7b79e453a5"
+        ]
     }"#;
+
+    /// The same without `merkle`, as Knuth sent it before its 1.6.0.
+    fn light_template_without_merkle() -> String {
+        let mut json: serde_json::Value =
+            serde_json::from_str(KNUTH_SHAPED_LIGHT_TEMPLATE).unwrap();
+        json.as_object_mut().unwrap().remove("merkle").unwrap();
+        json.to_string()
+    }
 
     /// The node's `merkle` reads as the branch the full path computes from
     /// the same transactions' IDs, in the same order and byte order.
@@ -832,12 +930,9 @@ mod gbt_load_tests {
 
     #[test]
     fn a_light_template_without_coinbaseaux_longpollid_or_sigoplimit_parses() {
-        let mut json: serde_json::Value =
-            serde_json::from_str(KNUTH_SHAPED_LIGHT_TEMPLATE).unwrap();
-        json["merkle"] = serde_json::json!([]);
         let (template, _, merkle_branch) =
-            parse_bch_light_block_template(&json.to_string()).unwrap();
-        assert!(merkle_branch.is_empty());
+            parse_bch_light_block_template(KNUTH_SHAPED_LIGHT_TEMPLATE).unwrap();
+        assert_eq!(merkle_branch.len(), 2);
         assert_eq!(template.sigoplimit, 226_950);
         assert!(template.coinbaseaux.is_empty());
         template.validate_bch().unwrap();
@@ -850,7 +945,7 @@ mod gbt_load_tests {
             &server,
             "getblocktemplatelight",
             serde_json::json!([{"capabilities": ["coinbasevalue", "coinbase/append", "workid"]}]),
-            KNUTH_SHAPED_LIGHT_TEMPLATE.to_string(),
+            light_template_without_merkle(),
         )
         .await;
         mock_method(
@@ -904,6 +999,7 @@ mod gbt_load_tests {
         assert_eq!(log.warned, vec![LightFallback::NoLightTemplateRpc]);
     }
 
+    /// Knuth 1.11.0: a whole light template, but no `miningblocksizelimit`.
     #[tokio::test]
     async fn a_node_without_a_mining_size_limit_gives_the_full_template() {
         let (server, config) = setup_mock_bitcoin_rpc().await;
@@ -911,14 +1007,18 @@ mod gbt_load_tests {
             &server,
             "getblocktemplatelight",
             serde_json::json!([{"capabilities": ["coinbasevalue", "coinbase/append", "workid"]}]),
-            BCHN_LIGHT_TEMPLATE.to_string(),
+            KNUTH_SHAPED_LIGHT_TEMPLATE.to_string(),
         )
         .await;
         mock_method(
             &server,
             "getmininginfo",
             serde_json::json!([]),
-            r#"{"blocks": 121, "chain": "regtest"}"#.into(),
+            r#"{"blocks": 121, "difficulty": 0, "ticks": 72600, "target_time": 600,
+                "next_target_time": 600, "pooledtx": 2, "chain": "regtest",
+                "transitioninprogress": false, "caughtup": true, "fresh": true,
+                "warnings": ""}"#
+                .into(),
         )
         .await;
         mock_method(
@@ -939,7 +1039,7 @@ mod gbt_load_tests {
         assert_eq!(log.warned, vec![LightFallback::NoMiningSizeLimit]);
     }
 
-    /// Knuth today: a light template without `merkle` and no
+    /// Knuth before its 1.6.0: a light template without `merkle` and no
     /// `getblocktemplate`. No template, reported once, not an error each poll.
     #[tokio::test]
     async fn a_node_with_neither_usable_template_gives_none() {
@@ -948,7 +1048,7 @@ mod gbt_load_tests {
             &server,
             "getblocktemplatelight",
             serde_json::json!([{"capabilities": ["coinbasevalue", "coinbase/append", "workid"]}]),
-            KNUTH_SHAPED_LIGHT_TEMPLATE.to_string(),
+            light_template_without_merkle(),
         )
         .await;
         Mock::given(method("POST"))
@@ -1019,9 +1119,9 @@ mod gbt_load_tests {
         );
     }
 
-    /// A full template with the fields Knuth's `getblocktemplate` sends
-    /// (k-nuth/kth 5b230a17, `render_block_template`): no `longpollid`,
-    /// since Knuth serves no long polling, with regtest values.
+    /// A full template with the fields that Knuth's `getblocktemplate` sent
+    /// before its 1.8.0 (k-nuth/kth 5b230a17, `render_block_template`): no
+    /// `longpollid`, since it served no long polling then, with regtest values.
     const KNUTH_SHAPED_FULL_TEMPLATE: &str = r#"{
         "capabilities": [],
         "version": 536870912,
@@ -1041,7 +1141,7 @@ mod gbt_load_tests {
     }"#;
 
     /// A node without long polling sends no `longpollid`. Requiring it made
-    /// every Knuth template fail to parse, so the node gave miners no work.
+    /// every template of that Knuth fail to parse, so miners got no work.
     #[tokio::test]
     async fn a_full_template_without_longpollid_flows_through_rpc_and_validation() {
         let (server, config) = setup_mock_bitcoin_rpc().await;
@@ -1804,6 +1904,218 @@ mod gbt_server_tests {
                 .expect("start_gbt closes cleanly with ZMQ channel")
                 .unwrap()
                 .is_ok()
+        );
+    }
+
+    /// A node can announce a block before its templates build on it. Its
+    /// answer then still names the old parent, and `start_gbt` must ask again
+    /// quickly instead of keeping every miner on that parent until the
+    /// 10-second poll. The repeated old template is not sent again.
+    #[tokio::test]
+    async fn start_gbt_asks_again_when_a_template_is_behind_the_announced_block() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        let old_template =
+            include_str!("../../../../bitcoindrpc/test_data/bchn-regtest-template.json");
+        let mut next_json: serde_json::Value = serde_json::from_str(old_template).unwrap();
+        next_json["height"] = serde_json::json!(103);
+        next_json["previousblockhash"] = serde_json::json!("11".repeat(32));
+        let params = serde_json::json!([{
+            "capabilities": ["coinbasevalue", "coinbase/append", "workid"],
+        }]);
+        // The first poll, the answer to the announcement and one retry.
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .and(body_partial_json(
+                serde_json::json!({"method": "getblocktemplate"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": serde_json::from_str::<serde_json::Value>(old_template).unwrap(),
+                "error": null,
+                "id": 0
+            })))
+            .up_to_n_times(3)
+            .with_priority(1)
+            .mount(&mock_server)
+            .await;
+        mock_method(
+            &mock_server,
+            "getblocktemplate",
+            params,
+            next_json.to_string(),
+        )
+        .await;
+        mock_method(
+            &mock_server,
+            "getdifficulty",
+            serde_json::json!([]),
+            "1".into(),
+        )
+        .await;
+
+        let (zmq_trigger_tx, zmq_trigger_rx) = mpsc::channel(4);
+        let (template_tx, mut template_rx) = mpsc::channel(10);
+        let _handle = tokio::spawn(start_gbt(
+            bitcoinrpc_config,
+            template_tx,
+            10,
+            bitcoin::Network::Regtest,
+            Chain::BitcoinCash,
+            false,
+            zmq_trigger_rx,
+        ));
+        let mut heights = Vec::new();
+        for _ in 0..3 {
+            let received = tokio::time::timeout(Duration::from_secs(3), template_rx.recv())
+                .await
+                .expect("a template within three seconds")
+                .expect("channel open");
+            let NotifyCmd::SendToAll { template } = received else {
+                panic!("expected SendToAll");
+            };
+            heights.push(template.height);
+            if heights.len() == 1 {
+                zmq_trigger_tx.send(()).await.unwrap();
+            }
+        }
+        assert_eq!(heights, [102, 102, 103]);
+    }
+
+    /// When the node stays on the old parent, as after a second announcement
+    /// of the same block, the fast retries end and the next regular poll sends
+    /// its template again. It comes when it is due, one interval after the
+    /// announcement, and not one interval after the last retry.
+    #[tokio::test]
+    async fn start_gbt_polls_on_time_after_the_fast_retries() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        mock_method(
+            &mock_server,
+            "getblocktemplate",
+            serde_json::json!([{
+                "capabilities": ["coinbasevalue", "coinbase/append", "workid"],
+            }]),
+            include_str!("../../../../bitcoindrpc/test_data/bchn-regtest-template.json").into(),
+        )
+        .await;
+        mock_method(
+            &mock_server,
+            "getdifficulty",
+            serde_json::json!([]),
+            "1".into(),
+        )
+        .await;
+        let (zmq_trigger_tx, zmq_trigger_rx) = mpsc::channel(4);
+        let (template_tx, mut template_rx) = mpsc::channel(10);
+        let _handle = tokio::spawn(start_gbt_with_retry(
+            bitcoinrpc_config,
+            template_tx,
+            3,
+            bitcoin::Network::Regtest,
+            Chain::BitcoinCash,
+            false,
+            zmq_trigger_rx,
+            FastRetryPolicy {
+                initial_delay: Duration::from_millis(600),
+                window: Duration::from_millis(2_500),
+            },
+        ));
+        let mut next = async |limit| {
+            tokio::time::timeout(limit, template_rx.recv())
+                .await
+                .expect("a template in time")
+                .expect("channel open")
+        };
+        next(Duration::from_secs(2)).await;
+        zmq_trigger_tx.send(()).await.unwrap();
+        next(Duration::from_secs(2)).await;
+        // Retries after 0.6 and 1.8 s send nothing. The poll is due after 3 s;
+        // counted from the last retry it would come after 4.8 s.
+        let answered = Instant::now();
+        next(Duration::from_secs(4)).await;
+        assert!(answered.elapsed() > Duration::from_millis(2_500));
+    }
+
+    #[test]
+    fn the_rest_of_the_poll_is_counted_from_the_start_of_the_burst() {
+        let start = Instant::now();
+        let poll_interval = Duration::from_secs(10);
+        let mut retry = TemplateRetry::new(FastRetryPolicy::DEFAULT);
+        assert_eq!(retry.rest_of_poll(start, poll_interval), poll_interval);
+        retry.failed(start, poll_interval);
+
+        for (elapsed, rest) in [(7_500, 2_500), (9_999, 1), (10_000, 0), (10_001, 0)] {
+            assert_eq!(
+                retry.rest_of_poll(start + Duration::from_millis(elapsed), poll_interval),
+                Duration::from_millis(rest),
+                "after {elapsed} ms"
+            );
+        }
+    }
+
+    fn template_on(parent: &str, bits: &str) -> BlockTemplate {
+        let mut template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+        ))
+        .unwrap();
+        template.previousblockhash = parent.into();
+        template.bits = bits.into();
+        template
+    }
+
+    #[test]
+    fn a_poll_without_an_announcement_is_always_current() {
+        let mut announced = AnnouncedBlock::default();
+        for _ in 0..3 {
+            assert_eq!(
+                announced.received(&template_on("a", "1d00ffff")),
+                Arrival::Current
+            );
+        }
+    }
+
+    #[test]
+    fn the_old_parent_after_an_announcement_is_sent_once_and_asked_again() {
+        let mut announced = AnnouncedBlock::default();
+        announced.received(&template_on("a", "1d00ffff"));
+        announced.announced();
+        assert_eq!(
+            announced.received(&template_on("a", "1d00ffff")),
+            Arrival::Behind
+        );
+        assert_eq!(
+            announced.received(&template_on("a", "1d00ffff")),
+            Arrival::StillBehind
+        );
+        assert_eq!(
+            announced.received(&template_on("b", "1d00ffff")),
+            Arrival::Current
+        );
+        assert_eq!(
+            announced.received(&template_on("b", "1d00ffff")),
+            Arrival::Current
+        );
+    }
+
+    #[test]
+    fn new_bits_on_the_same_parent_answer_an_announcement() {
+        let mut announced = AnnouncedBlock::default();
+        announced.received(&template_on("a", "1a152686"));
+        announced.announced();
+        assert_eq!(
+            announced.received(&template_on("a", "1d00ffff")),
+            Arrival::Current
+        );
+    }
+
+    #[test]
+    fn after_the_fast_retries_the_poll_sends_the_same_parent_again() {
+        let mut announced = AnnouncedBlock::default();
+        announced.received(&template_on("a", "1d00ffff"));
+        announced.announced();
+        announced.received(&template_on("a", "1d00ffff"));
+        announced.give_up();
+        assert_eq!(
+            announced.received(&template_on("a", "1d00ffff")),
+            Arrival::Current
         );
     }
 

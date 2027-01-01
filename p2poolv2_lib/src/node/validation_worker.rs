@@ -106,8 +106,9 @@ enum CheckOutcome {
     /// gives the same.
     Settled,
     /// Undecided for now (`Recoverable`, a store failure, the block not
-    /// readable): a later check may decide it. Names the shares the check
-    /// could not read because this node has not stored them.
+    /// readable, nobody left to take a valid share): a later check may decide
+    /// it. Names the shares the check could not read because this node has not
+    /// stored them.
     Unsettled { missing_shares: Vec<BlockHash> },
 }
 
@@ -415,10 +416,10 @@ impl ValidationWorker {
 /// Locally mined blocks are new by construction and skip this check.
 ///
 /// Returns whether the check settled the share: `Unsettled` when the block
-/// could not be read, the zone not decided, or the check failed
-/// `Recoverable` or on a store read, so a delivery of the share during the
-/// check queues it again ([`CheckQueue::finish`]) and the shares the check
-/// lacked are asked for.
+/// could not be read, the zone not decided, the check failed `Recoverable`
+/// or on a store read, or the organise worker was gone for a valid share, so
+/// a delivery of the share during the check queues it again
+/// ([`CheckQueue::finish`]) and the shares the check lacked are asked for.
 async fn validate_and_emit(
     block_hash: BlockHash,
     prefetched_block: Option<ShareBlock>,
@@ -472,14 +473,12 @@ async fn validate_and_emit(
                 // HeaderValid status on the candidate chain and blocks
                 // confirmation at that height.
                 error!("Share block {block_hash} validation failed: {validation_error}");
-                if let Err(send_error) = organise_tx
-                    .send(OrganiseEvent::InvalidBlock(block_hash))
-                    .await
-                {
-                    error!(
-                        "Failed to report invalid block {block_hash} to organise worker: {send_error}"
-                    );
-                }
+                hand_to_organise_worker(
+                    &organise_tx,
+                    block_hash,
+                    OrganiseEvent::InvalidBlock(block_hash),
+                )
+                .await;
             }
             FailureKind::Recoverable => {
                 // A dependency (a deeper ancestor's header, an uncle's height)
@@ -509,16 +508,16 @@ async fn validate_and_emit(
 
     debug!("Share block {block_hash} validated successfully");
 
-    if let Err(send_error) = organise_tx
-        .send(OrganiseEvent::Block {
-            share_block: share_block.clone(),
-            // Which tier ran here, so the organise worker does not re-derive it
-            // from a candidate tip that may have shortened in between.
-            content_validated: in_pplns_zone,
-        })
-        .await
-    {
-        error!("Failed to send validated block to organise worker: {send_error}");
+    let validated = OrganiseEvent::Block {
+        share_block: share_block.clone(),
+        // Which tier ran here, so the organise worker does not re-derive it
+        // from a candidate tip that may have shortened in between.
+        content_validated: in_pplns_zone,
+    };
+    if !hand_to_organise_worker(&organise_tx, block_hash, validated).await {
+        return CheckOutcome::Unsettled {
+            missing_shares: Vec::new(),
+        };
     }
 
     // Always broadcast locally mined blocks. For blocks received from
@@ -535,6 +534,26 @@ async fn validate_and_emit(
         );
     }
     CheckOutcome::Settled
+}
+
+/// Hand the organise worker what the check of `block_hash` found, and return
+/// whether it took it.
+///
+/// It is gone only when the node stops, which ends it before the checks
+/// (`NodeActor::stop_first`), and in the middle of a sync there is one for
+/// each CPU. That is no fault: the share keeps no verdict, and the next start
+/// checks the shares of the candidate chain that have none
+/// (`OrganiseWorker::seed_revalidation`).
+async fn hand_to_organise_worker(
+    organise_tx: &OrganiseSender,
+    block_hash: BlockHash,
+    event: OrganiseEvent,
+) -> bool {
+    let taken = organise_tx.send(event).await.is_ok();
+    if !taken {
+        debug!("The node is stopping, share block {block_hash} keeps no verdict");
+    }
+    taken
 }
 
 /// Whether the organise worker has already decided this block: its stored
@@ -559,7 +578,7 @@ mod tests {
     use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
     use crate::shares::validation::{MockDefaultShareValidator, ValidationError};
     use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
-    use crate::test_utils::TestShareBlockBuilder;
+    use crate::test_utils::{TestLog, TestShareBlockBuilder};
     use bitcoin::hashes::Hash;
 
     use bitcoin::Work;
@@ -993,6 +1012,58 @@ mod tests {
             "No OrganiseEvent expected while a dependency is still missing"
         );
         assert!(swarm_rx.recv().await.is_none(), "No SwarmSend expected");
+    }
+
+    /// A check that is under way when the node stops finds the organise worker
+    /// gone. That is no fault: the log says nothing for a valid share, and for
+    /// an invalid one only the rule it broke. A share this node mined is not
+    /// handed out for relay either, since nobody relays any more.
+    #[tokio::test]
+    async fn test_a_check_that_the_stop_overtakes_logs_no_error() {
+        for (rule_broken, lines) in [(None, 0), (Some("share has duplicate uncles"), 1)] {
+            let share_block = TestShareBlockBuilder::new().build();
+            let block_hash = share_block.block_hash();
+            let mut mock_chain_handle = MockChainStoreHandle::new();
+            mock_chain_handle
+                .expect_carried_bch_headers()
+                .returning(|_, _, _| Vec::new());
+            mock_chain_handle
+                .expect_get_block_metadata()
+                .returning(|_| Ok(pplns_zone_metadata()));
+            mock_chain_handle
+                .expect_get_candidate_tip_height()
+                .returning(|| Ok(Some(1)));
+
+            let (organise_tx, organise_rx) = organise_worker::create_organise_channel();
+            let (swarm_tx, mut swarm_rx) = mpsc::channel(32);
+            let mut organise_worker = Some(organise_rx);
+            let mut mock_validator = MockDefaultShareValidator::new();
+            mock_validator
+                .expect_validate_share_block()
+                .times(1)
+                .returning(move |_, _| {
+                    drop(organise_worker.take());
+                    rule_broken.map_or(Ok(()), |rule| Err(ValidationError::consensus(rule)))
+                });
+
+            let (log, _capture) = TestLog::capture();
+            let outcome = validate_and_emit(
+                block_hash,
+                Some(share_block),
+                Arc::new(mock_validator),
+                mock_chain_handle,
+                organise_tx,
+                swarm_tx,
+                ChainDepths::BITCOIN,
+            )
+            .await;
+
+            let text = log.text();
+            assert_eq!(text.lines().count(), lines, "{text}");
+            let unsettled = matches!(outcome, CheckOutcome::Unsettled { .. });
+            assert_eq!(unsettled, rule_broken.is_none());
+            assert!(swarm_rx.recv().await.is_none(), "nobody relays any more");
+        }
     }
 
     /// Build BlockMetadata for a block inside the PPLNS zone that already

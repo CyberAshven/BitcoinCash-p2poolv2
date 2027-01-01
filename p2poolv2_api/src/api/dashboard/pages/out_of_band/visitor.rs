@@ -9,7 +9,7 @@
 
 use super::{
     ANSWER_ID, Filled, GUIDE, TransactionView, answer, commit_script, fmt_count, fmt_sats, ids,
-    paste_box, question, sentence, stat, verdict, wallet_buttons, warning,
+    lines_that_move_shares, paste_box, question, sentence, stat, verdict, wallet_buttons, warning,
 };
 use crate::api::dashboard::out_of_band::visit::Terms;
 use crate::api::dashboard::out_of_band::{FORM, Outcome, PAGE, Unpaid, commit_at};
@@ -141,7 +141,7 @@ fn mining(terms: &Terms, unpaid: Option<&Payload>) -> Html {
 /// The line that vouches for `payload`, and the field for its signature.
 fn signing(terms: &Terms, payload: &Payload) -> Html {
     let until = commit_at(payload, terms.next_height).expiry;
-    let line = voucher::text(terms.network, &payload.id(), until);
+    let line = voucher::text(terms.network, terms.genesis, &payload.id(), until);
     html! {
         p {
             "1. Sign this line in your wallet with the address your shares belong to: the one after "
@@ -161,7 +161,8 @@ fn signing(terms: &Terms, payload: &Payload) -> Html {
         p.form-note {
             "The signature moves no coins and is good for this transaction only. If the transaction fails its "
             "check, that is one of the misses your shares allow at this node in a week. Without " code { "p2p=" }
-            " in your miner, the shares belong to the node it mines on, and only its operator sends for free."
+            " in your miner, the shares belong to the node it mines on, and only its operator sends for free. "
+            (lines_that_move_shares())
         }
     }
 }

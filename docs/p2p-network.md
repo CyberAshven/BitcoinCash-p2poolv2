@@ -56,7 +56,7 @@ on only with a coinbase whose txid matches the header's coinbase proof. A
 share it cannot rebuild yet (parent or window missing) is fetched whole,
 never refused. Sync and block requests send shares whole.
 
-Nodes on message version 2 also pass on out-of-band payloads: Bitcoin Cash
+Nodes on message version 3 also pass on out-of-band payloads: Bitcoin Cash
 transactions that consensus allows and default relay refuses, each announced
 by a note signed with a share key or by an envelope's commit in the newest
 block ([out-of-band](out-of-band/README.md),
@@ -324,6 +324,14 @@ peer at once, so one with an onion or I2P address is found without an exit. In
   `external_address` lists no IP address, reaches its Nostr relays through
   Tor: the relay sees a Tor exit beside the onion address. Without a Tor proxy
   it announces nothing on Nostr.
+- The dashboard meets a miner's wallet on a relay too ("Sign with
+  WizardConnect", "Sign with WalletConnect", "Sign with CashConnect"). A node
+  that opens no clearnet connection of its own, or announces no clearnet
+  address (`onion_only`, or an `onlynet` without `"ipv4"` and `"ipv6"`),
+  reaches it only through Tor, its name unresolved: through `tor_proxy`, or
+  `127.0.0.1:9050` without one. The relay would otherwise see the node's IP
+  beside the key that the page shows to a visitor. Any other node connects
+  directly.
 - Onion peers become reachable once the control port has made the service,
   through `127.0.0.1:9050`, only if `onlynet` allows onion, and a node whose
   `onlynet` leaves onion out makes no onion service. Here the node differs

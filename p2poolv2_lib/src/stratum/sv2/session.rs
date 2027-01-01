@@ -35,7 +35,8 @@ use crate::stratum::merge_disclosure::{
     extensions_required_error_payload,
 };
 use crate::stratum::parse_password::{
-    log_unknown_options, parse_miner_donation, parse_miner_payout_level, split_user_identity,
+    log_unknown_options, parse_miner_coinbase_limit, parse_miner_donation,
+    parse_miner_payout_level, split_user_identity,
 };
 use crate::stratum::work::coinbase::{EXTRANONCE_SEPARATOR, declared_reservation_outputs};
 use crate::stratum::work::coinbase_tag::ShareChainId;
@@ -1331,10 +1332,14 @@ impl Sv2Connection {
     /// declared job's level is not lowered by the node's level policy: the
     /// node knows the declarator's hashrate only once it mines.
     ///
+    /// From share version 3 on they also carry the coinbase limit
+    /// `user_identifier` asks for with `max-coinbase=`, which the declared
+    /// coinbase must keep (`PreparedNotifyParams::for_declaration`).
+    ///
     /// The Job Declaration Protocol has no error reply to this message, so a
-    /// bad `donation=`, `min-payout=` or `fee-tolerance=` value, or one on a
-    /// node without a Bitcoin Cash share chain, closes the connection with
-    /// the reason in the node's log.
+    /// bad `donation=`, `min-payout=`, `fee-tolerance=` or `max-coinbase=`
+    /// value, or one on a node without a Bitcoin Cash share chain, closes the
+    /// connection with the reason in the node's log.
     ///
     /// A connection that already holds [`MAX_SESSION_JOB_TOKENS`] loses one
     /// for the new token (`JobRegistry::drop_oldest_token`) and stays up.
@@ -1363,6 +1368,7 @@ impl Sv2Connection {
         }
         let donation = parse_miner_donation(options)?;
         let payout_level = parse_miner_payout_level(options)?;
+        let coinbase_limit = parse_miner_coinbase_limit(options)?;
         let mut registry = self.registry.lock().expect("job registry lock");
         registry.expire_tokens();
         if registry.session_tokens(self.session_id) >= MAX_SESSION_JOB_TOKENS
@@ -1393,6 +1399,11 @@ impl Sv2Connection {
                     .into(),
             );
         }
+        if coinbase_limit.is_some() && registry.merge_mining.is_none() {
+            return Err(
+                "max-coinbase= is a Bitcoin Cash P2Pool option this node cannot keep".into(),
+            );
+        }
         let mut prepared = registry
             .cache
             .prepared
@@ -1401,7 +1412,11 @@ impl Sv2Connection {
             .clone();
         if let Some(template) = &prepared
             && let Some(miner_prepared) = template
-                .for_miner(donation, identity.as_ref().map(|identity| &identity.payout))
+                .for_declaration(
+                    donation,
+                    identity.as_ref().map(|identity| &identity.payout),
+                    coinbase_limit.unwrap_or_default(),
+                )
                 .map_err(|error| error.to_string())?
         {
             prepared = Some(miner_prepared);

@@ -2061,7 +2061,21 @@ tr.uncle-row {
   word-break: break-word;
 }
 
-/* The settings builder of the Help page (pages/miner_settings.rs). */
+/* The settings builder of the Help page (pages/miner_settings.rs). Above its
+   form a wallet can fill the two addresses in. */
+.from-wallet {
+  font-size: 0.86rem;
+  line-height: 1.55;
+  margin: 0 0 0.9rem;
+}
+.from-wallet p {
+  margin: 0.45rem 0;
+}
+.from-wallet button {
+  width: auto;
+  font-size: 0.8rem;
+  padding: 0.45rem 1rem;
+}
 .settings-form legend {
   font-size: 0.78rem;
   color: var(--pico-muted-color);

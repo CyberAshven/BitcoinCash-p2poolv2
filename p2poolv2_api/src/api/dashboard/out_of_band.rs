@@ -50,6 +50,7 @@ use tracing::warn;
 
 pub(crate) mod cashconnect;
 pub(crate) mod connector;
+pub(crate) mod login;
 pub(crate) mod visit;
 pub(crate) mod walletconnect;
 pub(crate) mod wizard;
@@ -124,6 +125,7 @@ struct Pasted {
 }
 
 /// What came of the last button pressed.
+#[derive(Debug, Clone)]
 pub(crate) enum Outcome {
     /// They were checked and not sent.
     Checked(Checked),
@@ -149,6 +151,7 @@ pub(crate) enum Outcome {
 }
 
 /// What a sender chooses a way in by.
+#[derive(Debug, Clone)]
 pub(crate) struct Checked {
     pub(crate) quote: Quote,
     /// What an envelope's commit says; none before the first template.
@@ -158,6 +161,7 @@ pub(crate) struct Checked {
 }
 
 /// What a visitor sent with nothing behind it.
+#[derive(Debug, Clone)]
 pub(crate) struct Unpaid {
     pub(crate) payload: Payload,
     /// Whether a signature came with it.
@@ -435,7 +439,7 @@ async fn signed_out(
             reason: "the signature is missing".to_string(),
         });
     }
-    let note = match SignedClaim::wallet(claim, purpose, signature, network) {
+    let note = match SignedClaim::wallet(claim, purpose, signature, network, notes.genesis()) {
         Ok(note) => note,
         Err(reason) => return Ok(Outcome::BadSignature { checked, reason }),
     };
@@ -497,12 +501,16 @@ async fn answer(
             is_public: web.public,
         }
     } else {
-        Reader::Visitor(visit::terms(state).await)
+        Reader::Visitor(visit::terms(state).await.map(Box::new))
     };
     let network = state
         .app_config
         .cash_network
         .map(BitcoinCashNetwork::from_share_network);
+    let genesis = state
+        .out_of_band
+        .as_ref()
+        .map(|out_of_band| out_of_band.notes.genesis());
     let page = html(pages::out_of_band::transaction(&TransactionView {
         site: site(state),
         pool_block_every: pool_block_every(dashboard).await,
@@ -512,6 +520,7 @@ async fn answer(
             .as_ref()
             .map_or(DEFAULT_MAX_INPUTS, |out_of_band| out_of_band.max_inputs),
         network,
+        genesis,
         reader,
         filled,
         outcome,

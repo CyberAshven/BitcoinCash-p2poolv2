@@ -14,8 +14,10 @@
 //! is read from the share chain together with the block, so every node tells
 //! the same. The node that submitted the block also snapshots its block
 //! effort metric into the AcceptedBlockEffort column family, keyed by the
-//! accepted blockhash: the effort of a block whose share, or that of the find
-//! before it, never enters the share chain.
+//! accepted blockhash: the effort of a block that the share chain cannot tell,
+//! as of one whose share never enters it. Beside it goes the height of the
+//! confirmed share chain, where the work of the next round begins after such
+//! a block.
 //!
 //! An accepted block that later leaves BCHN's best chain, orphaned by a
 //! Bitcoin Cash reorganisation, moves to the OrphanedFoundBlocks column
@@ -33,9 +35,14 @@ use bitcoin::consensus::encode::{self, Decodable, Encodable};
 use bitcoin::{BlockHash, Work};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
+use tracing::warn;
 
 /// Size of the big endian bitcoin height prefix in a block record key.
 const HEIGHT_KEY_PREFIX_LENGTH: usize = 8;
+
+/// Follows the blockhash in the AcceptedBlockEffort key of the share chain's
+/// height at the effort reset.
+const RESET_HEIGHT_KEY_SUFFIX: u8 = b'h';
 
 /// How far a block's header time may run behind that of a block below it, as
 /// [`Store::get_found_blocks_since`] allows for it: records are ordered by
@@ -43,6 +50,11 @@ const HEIGHT_KEY_PREFIX_LENGTH: usize = 8;
 /// header rules (at most two hours ahead of the clock, past the median of
 /// the last eleven blocks) keep it to hours, so a day leaves nothing out.
 const HEADER_TIME_DISORDER_SECS: u32 = 24 * 3600;
+
+/// How many heights below an earlier find a later one can lie: as deep as
+/// BCHN reorganises its chain, in one-minute blocks
+/// (`BCHN_FINALIZATION_TICKS`).
+const DEEPEST_REORG_BLOCKS: u64 = 100;
 
 /// A Bitcoin Cash block candidate, accepted only after BCHN verification.
 ///
@@ -181,6 +193,15 @@ pub(super) fn found_block_key(bitcoin_height: u64, bitcoin_blockhash: &BlockHash
 /// makes.
 fn effort_key(bitcoin_blockhash: &BlockHash) -> Vec<u8> {
     encode::serialize(bitcoin_blockhash)
+}
+
+/// The AcceptedBlockEffort key of the share chain's height at the reset. It is
+/// an entry of its own and no field of the snapshot, so a node that returns to
+/// a version without it still reads the snapshots.
+fn effort_reset_height_key(bitcoin_blockhash: &BlockHash) -> Vec<u8> {
+    let mut key = effort_key(bitcoin_blockhash);
+    key.push(RESET_HEIGHT_KEY_SUFFIX);
+    key
 }
 
 impl Encodable for EffortSnapshot {
@@ -415,11 +436,16 @@ impl Store {
     }
 
     /// Keep the effort snapshot taken when this node's own find reset the
-    /// block effort metric, written right after
-    /// [`Self::record_accepted_found_block`] inserts the accepted block. It
-    /// is read only while the share chain cannot tell the effort, and is an
-    /// annotation: if it cannot be written the accepted block still stands,
-    /// without effort.
+    /// block effort metric, and the height of the confirmed share chain,
+    /// written right after [`Self::record_accepted_found_block`] inserts the
+    /// accepted block. Both are read only while the share chain cannot tell
+    /// the effort, and are annotations: if they cannot be written the accepted
+    /// block still stands, without effort, and a height that cannot be read
+    /// is logged and left out.
+    ///
+    /// The height is read here, just after the reset. An effort counted from
+    /// it leaves out a share confirmed between the two, so it can be too low
+    /// by that share and never too high.
     pub(crate) fn set_accepted_found_block_effort(
         &self,
         bitcoin_blockhash: &BlockHash,
@@ -435,25 +461,50 @@ impl Store {
             effort_key(bitcoin_blockhash),
             encode::serialize(&snapshot),
         );
+        match self.get_top_confirmed_height() {
+            Ok(height) => batch.put_cf(
+                &column_family,
+                effort_reset_height_key(bitcoin_blockhash),
+                encode::serialize(&height),
+            ),
+            //* No share chain yet, so there is no height to keep.
+            Err(StoreError::NotFound(_)) => {}
+            Err(error) => warn!(
+                "Cannot keep the share chain height for found block {bitcoin_blockhash}: {error}"
+            ),
+        }
         self.commit_batch(batch)?;
         Ok(())
     }
 
     /// The effort snapshot kept for an accepted block, `None` when another
-    /// node submitted the block or its snapshot failed to write. Read-write
-    /// and read-only opens both open the effort column family; a store
-    /// without one reads as having no snapshots.
+    /// node submitted the block or its snapshot failed to write.
     pub fn get_accepted_found_block_effort(
         &self,
         bitcoin_blockhash: &BlockHash,
     ) -> Result<Option<EffortSnapshot>, StoreError> {
+        self.get_effort_entry(effort_key(bitcoin_blockhash))
+    }
+
+    /// The height the confirmed share chain had just after an accepted block
+    /// reset the block effort metric, `None` for a block without a snapshot,
+    /// one accepted before this height was kept or one whose height could not
+    /// be read then.
+    pub fn get_effort_reset_height(
+        &self,
+        bitcoin_blockhash: &BlockHash,
+    ) -> Result<Option<u32>, StoreError> {
+        self.get_effort_entry(effort_reset_height_key(bitcoin_blockhash))
+    }
+
+    /// Decode the AcceptedBlockEffort entry at `key`. Read-write and read-only
+    /// opens both open the column family; a store without one reads as having
+    /// no entries.
+    fn get_effort_entry<T: Decodable>(&self, key: Vec<u8>) -> Result<Option<T>, StoreError> {
         let Some(column_family) = self.db.cf_handle(&ColumnFamily::AcceptedBlockEffort) else {
             return Ok(None);
         };
-        match self
-            .db
-            .get_pinned_cf(&column_family, effort_key(bitcoin_blockhash))?
-        {
+        match self.db.get_pinned_cf(&column_family, key)? {
             Some(value) => Ok(Some(encode::deserialize(&value)?)),
             None => Ok(None),
         }
@@ -465,9 +516,9 @@ impl Store {
     /// Read from the share chain, so a node that was off or syncing when the
     /// block was found tells the same as the others. Only after an orphaned
     /// block can they differ: a node that never saw that one accepted counts
-    /// from the block before. When its share, or that of the pool block before
-    /// it, is not in the share chain, the snapshot kept at its acceptance
-    /// stands, if any.
+    /// from the block before. When its share is not in the share chain, or the
+    /// pool block before it does not say where its round ended, the snapshot
+    /// kept at its acceptance stands, if any.
     fn found_block_effort(
         &self,
         found_block: &FoundBlock,
@@ -475,7 +526,7 @@ impl Store {
         if let Some(header) = self.get_share_header(&found_block.share_blockhash)?
             && let Some(chain_work) = self.share_chain_work(&found_block.share_blockhash)?
             && let Some(work_before) =
-                self.chain_work_at_find(found_block.bitcoin_height, |work| work < chain_work)?
+                self.chain_work_at_find(found_block.bitcoin_height, 0, |work| work < chain_work)?
         {
             Ok(Some(EffortSnapshot {
                 work: difficulty_gained(work_before, chain_work),
@@ -491,14 +542,14 @@ impl Store {
     /// effort. On Bitcoin the chain's work has its uncles' in it
     /// (`ChainWorkRule`).
     ///
-    /// An error when the share of the last pool block is not in the share
-    /// chain: the caller decides whether to start at zero or to go on with
-    /// what it has counted.
+    /// An error when the last pool block does not say where its round ended:
+    /// the caller decides whether to start at zero or to go on with what it
+    /// has counted.
     pub fn work_since_last_block(&self) -> Result<f64, StoreError> {
         let work_before = self
-            .chain_work_at_find(u64::MAX, |_| true)?
+            .chain_work_at_find(u64::MAX, DEEPEST_REORG_BLOCKS, |_| true)?
             .ok_or_else(|| {
-                StoreError::NotFound("share of the last pool block or genesis share".to_string())
+                StoreError::NotFound("end of the last pool block's round or genesis share".into())
             })?;
         Ok(difficulty_gained(work_before, self.get_total_work()?))
     }
@@ -507,14 +558,20 @@ impl Store {
     /// whose work `counts`, or at the genesis share when there is none.
     ///
     /// An orphaned block counts too: the pool found it, and its work for the
-    /// next one began there. A block has no share in the share chain when its
-    /// hash met a minimum-difficulty target and was too weak for one. When
-    /// such a block may be the newest, `None`: counting from the one before
-    /// it would overstate the work since. Two blocks at one height do not say
-    /// which came first.
+    /// next one began there. When the newest block does not say where its
+    /// round ended ([`Self::work_at_round_end`]), `None`: counting from the one
+    /// before it would overstate the work since. Two blocks at one height do
+    /// not say which came first. One below a block that says it is passed
+    /// over, as it was normally found earlier.
+    ///
+    /// After a reorganisation of the Bitcoin Cash chain a later find can lie
+    /// below an earlier one, so the greatest work among the blocks down to
+    /// `reorg_blocks` heights below the first that counts is the newest. Each
+    /// block on the way is a read, which a list of blocks spares with 0.
     fn chain_work_at_find(
         &self,
         bitcoin_height: u64,
+        reorg_blocks: u64,
         counts: impl Fn(Work) -> bool,
     ) -> Result<Option<Work>, StoreError> {
         let families = [
@@ -528,20 +585,28 @@ impl Store {
             iterator.seek_for_prev(bitcoin_height.saturating_add(1).to_be_bytes());
             iterators.push(iterator);
         }
-        //* From the newest block down, to the end of the first height that has one that counts.
+        //* The height of the first block that counts, and the greatest work so far.
         let mut newest: Option<(u64, Work)> = None;
         while let Some(iterator) = iterators
             .iter_mut()
             .max_by(|left, right| left.key().cmp(&right.key()))
             && let (Some(key), Some(value)) = (iterator.key(), iterator.value())
-            && newest.is_none_or(|(height, _)| key.starts_with(&height.to_be_bytes()))
+            && newest.is_none_or(|(height, _)| {
+                key >= height.saturating_sub(reorg_blocks).to_be_bytes().as_slice()
+            })
         {
             let found_block = decode_found_block(key, value)?;
-            let Some(work) = self.share_chain_work(&found_block.share_blockhash)? else {
-                return Ok(None);
-            };
-            if counts(work) {
-                newest = newest.max(Some((found_block.bitcoin_height, work)));
+            match self.work_at_round_end(&found_block)? {
+                Some(work) if counts(work) => {
+                    newest = Some(
+                        newest.map_or((found_block.bitcoin_height, work), |(height, greatest)| {
+                            (height, greatest.max(work))
+                        }),
+                    );
+                }
+                Some(_) => {}
+                None if newest.is_some_and(|(height, _)| found_block.bitcoin_height < height) => {}
+                None => return Ok(None),
             }
             iterator.prev();
         }
@@ -551,6 +616,27 @@ impl Store {
         match (newest, self.get_genesis_blockhash()) {
             (None, Some(genesis)) => self.share_chain_work(&genesis),
             (newest, _) => Ok(newest.map(|(_, work)| work)),
+        }
+    }
+
+    /// The share chain's work where `found_block` ended a round: at its share,
+    /// or for a block without one at the height of the confirmed chain kept
+    /// when it reset the running counter. `None` when this node has neither,
+    /// or has gone over to a confirmed chain that does not reach that height.
+    ///
+    /// A block has no share in the share chain when its hash met a
+    /// minimum-difficulty target and was too weak for one.
+    fn work_at_round_end(&self, found_block: &FoundBlock) -> Result<Option<Work>, StoreError> {
+        if let Some(work) = self.share_chain_work(&found_block.share_blockhash)? {
+            return Ok(Some(work));
+        }
+        let Some(height) = self.get_effort_reset_height(&found_block.bitcoin_blockhash)? else {
+            return Ok(None);
+        };
+        match self.get_confirmed_at_height(height) {
+            Ok(share_blockhash) => self.share_chain_work(&share_blockhash),
+            Err(StoreError::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
         }
     }
 

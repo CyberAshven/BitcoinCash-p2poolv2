@@ -45,7 +45,7 @@ const GENESIS_TAG_LEN: usize = 8;
 /// A share chain is reset by re-anchoring its genesis, which changes this tag
 /// without anyone having to remember to bump a version. Two nodes built for
 /// different chains therefore cannot derive the same protocol string.
-fn genesis_tag(genesis_hash: BlockHash) -> String {
+pub fn genesis_tag(genesis_hash: BlockHash) -> String {
     let mut tag = genesis_hash.to_string();
     tag.truncate(GENESIS_TAG_LEN);
     tag
@@ -66,7 +66,7 @@ fn genesis_tag(genesis_hash: BlockHash) -> String {
 /// the alpha each has instead shipped as a flag day, with a new segment and
 /// a fresh store. `docs/sharechain/rule-history.md` lists the segments and
 /// when each changed.
-fn share_chain_rule_tag(chain: Chain) -> Option<String> {
+pub fn share_chain_rule_tag(chain: Chain) -> Option<String> {
     match chain {
         Chain::Bitcoin => None,
         Chain::BitcoinCash => Some(format!(
@@ -603,6 +603,14 @@ mod tests {
         ),
         (
             2,
+            "pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address",
+        ),
+        (
+            3,
+            "pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address",
+        ),
+        (
+            4,
             "pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address",
         ),
     ];

@@ -24,11 +24,15 @@
 //! purpose, are also what a payer sends unsigned ([`Claim`]'s encoding).
 //!
 //! The signer signs [`crate::out_of_band::voucher::ticket_text`], which names
-//! the network, the purpose and every field of the claim, so a signature is
-//! good for one claim and one network only, and cannot be passed off as a
-//! request when it was a note, or the other way. The signed message digest
-//! uses Bitcoin's prefix, not the share chain's, so no message signature can
-//! be replayed as a spend of shares or the reverse.
+//! the base chain, network, genesis tag, purpose and every field of the claim,
+//! so a signature is good for one claim and one share chain fork only, and
+//! cannot be passed off as a request when it was a note, or the other way. The
+//! signed message digest uses Bitcoin's prefix, not the share chain's, so no
+//! message signature is ever that of a share transaction signed with a key.
+//! From share version 4 on, a line that moves shares has the same prefix
+//! ([`crate::shares::bch_message_spend`]), and the words keep the two apart:
+//! after the genesis tag a ticket says "my shares", and such a line "give",
+//! "lock", "claim" or "take back".
 
 use crate::config::BitcoinCashNetwork;
 use crate::out_of_band::voucher::{key_hash_of, signature_from_base64, ticket_text};
@@ -36,11 +40,11 @@ use crate::shares::bch_htlc::pubkey_hash;
 use crate::shares::bch_schnorr::SCHNORR_SIGNATURE_LENGTH;
 use crate::shares::bch_script::verify_schnorr;
 use crate::shares::bch_trade::{TradeError, TradeKey};
-use bitcoin::Txid;
 use bitcoin::consensus::encode::{self, Decodable, Encodable};
 use bitcoin::hashes::{Hash, HashEngine, sha256};
 use bitcoin::io::{Read, Write};
 use bitcoin::sign_message::MessageSignature;
+use bitcoin::{BlockHash, Txid};
 use std::fmt;
 
 /// The version of the signed bytes.
@@ -193,14 +197,16 @@ impl Claim {
         bytes
     }
 
-    /// This claim signed with `key` for `purpose` on `network`.
+    /// This claim signed with `key` for `purpose` on `network` and share chain
+    /// `genesis`.
     pub fn sign(
         self,
         purpose: Purpose,
         key: &TradeKey,
         network: BitcoinCashNetwork,
+        genesis: BlockHash,
     ) -> Result<SignedClaim, TradeError> {
-        let text = ticket_text(network, purpose, &self);
+        let text = ticket_text(network, genesis, purpose, &self);
         let signature = key.sign_message(&text)?;
         Ok(SignedClaim {
             purpose,
@@ -247,18 +253,19 @@ pub struct SignedClaim {
 }
 
 impl SignedClaim {
-    /// `claim` signed in a wallet or with a node key on `network` with
-    /// `signature`, base64 as a wallet prints it. The key hash the signature
-    /// recovers is kept with it, so later checks need no key, only the line
-    /// that was signed.
+    /// `claim` signed in a wallet or with a node key on `network` and share
+    /// chain `genesis` with `signature`, base64 as a wallet prints it. The key
+    /// hash the signature recovers is kept with it, so later checks need no
+    /// key, only the line that was signed.
     pub fn wallet(
         claim: Claim,
         purpose: Purpose,
         signature: &str,
         network: BitcoinCashNetwork,
+        genesis: BlockHash,
     ) -> Result<Self, String> {
         let signature = signature_from_base64(signature)?;
-        let text = ticket_text(network, purpose, &claim);
+        let text = ticket_text(network, genesis, purpose, &claim);
         let key_hash = key_hash_of(&signature, &text)
             .ok_or_else(|| "no key made this signature".to_string())?;
         Ok(Self {
@@ -274,10 +281,10 @@ impl SignedClaim {
         self.key_hash
     }
 
-    /// Whether the signature is the signer's on `network`. Whether the key
-    /// has work is a separate question.
-    pub fn is_signed(&self, network: BitcoinCashNetwork) -> bool {
-        let text = ticket_text(network, self.purpose, &self.claim);
+    /// Whether the signature is the signer's on `network` and share chain
+    /// `genesis`. Whether the key has work is a separate question.
+    pub fn is_signed(&self, network: BitcoinCashNetwork, genesis: BlockHash) -> bool {
+        let text = ticket_text(network, genesis, self.purpose, &self.claim);
         key_hash_of(&self.signature, &text) == Some(self.key_hash)
     }
 

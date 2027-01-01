@@ -7,10 +7,9 @@ pull request. `CHANGELOG.md` lists the same changes from an operator's side.
 The Bitcoin share chain follows upstream P2Poolv2 and is not listed here.
 
 Every rule change up to 2026-12-17 was a flag day: every node upgraded
-together and started from a fresh share-chain store. Share version 2 is the
-first change to go by the share-version vote (`shares::share_version`)
-instead: it keeps the protocol string and the store
-([Share versions](#share-versions)). On a flag day operators delete only the store directory: `payout_trees/` beside it keeps a
+together and started from a fresh share-chain store. Share versions 2 to 4
+go by the share-version vote (`shares::share_version`) instead: they keep the
+protocol string and the store ([Share versions](#share-versions)). On a flag day operators delete only the store directory: `payout_trees/` beside it keeps a
 copy of every payout tree still waiting, which the node puts back into the
 fresh store (`node/payout_tree_folder.rs`). Before deleting the store, check
 that the folder holds a `<coinbase txid>.tree` file for every tree the old
@@ -98,7 +97,7 @@ The rule tag's segments today, in order:
 | `found-block-on-chain` | a share that found a block is paid only on a chain holding the block | `BCH_FOUND_BLOCK_RULE_TAG` |
 | `donation-any-address` | a donation may pay any payout address; peers check only its rate | `BCH_DONATION_ANY_ADDRESS_RULE_TAG` |
 
-The message tag today is `messages-by-handshake`, with message version 2.
+The message tag today is `messages-by-handshake`, with message version 3.
 
 ## Rule segments
 
@@ -157,6 +156,7 @@ Since then a message change raises the message version
 | Date | Message version | Change | PR |
 | --- | --- | --- | --- |
 | 2026-12-22 | 2 | `OutOfBand` (message type 18): notes and the bytes of [out-of-band](../out-of-band/README.md) payloads, and what nodes do for each other to announce them, sent only to peers on version 2. The share chain needs none of it: a node on version 1 keeps peering and misses no share. | #297 |
+| 2026-12-30 | 3 | The line a claim signs names the base chain and the genesis tag, so a note holds on one share chain only. Nodes on version 3 trade `OutOfBand` with each other and not with version 2, which reads the new signatures as bad. Shares and everything else pass as before. | #400 |
 
 ## Store format
 
@@ -205,6 +205,8 @@ The segments above are the rules of version 1.
 | --- | --- | --- | --- |
 | 1 | 2026-10-24 | The rule set every share chain starts at. | #33 |
 | 2 | 2026-12-23 | A window's main chain is paid only when it holds more than half of the window's work ([#325](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/325)). `bits` and `wanted_bits` are canonical compact targets ([#261](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/261)). A token share is checked by the known block it builds on, not by pinned switch heights ([#260](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/260)). | #349 |
+| 3 | 2026-12-31 | A share may limit the length of its own coinbase, for a miner whose device cannot read a longer one; the payees past the limit are paid through the payout tree ([#428](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/428)). The limit takes the five free bits of the payout level's byte, so a share without one encodes as in version 2. | [#432](https://github.com/CyberAshven/BitcoinCash-p2poolv2/pull/432) |
+| 4 | 2027-01-01 | A share may carry transactions that their owner signed as a line of text in a wallet: to give shares away, to lock them in the trade contract, to claim them or to take them back ([signed lines](signed-lines.md), [#175](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/175)). Each output of such a transaction keeps the root height of the input in its own place. What was valid before stays valid. | [#441](https://github.com/CyberAshven/BitcoinCash-p2poolv2/pull/441), [#452](https://github.com/CyberAshven/BitcoinCash-p2poolv2/pull/452) |
 
 A chain switches at the first share that 60% of the vote span's work allows,
 so each chain has its own switch height and none is written here.
@@ -252,3 +254,6 @@ version from the one before
 | `sharechain-spec-3` | 2026-12-17 | Adds `uncle-coinbase` and `main-chain-half`, replaces `genesis-last-resort` with `genesis-unpaid` (26 rule segments); store format 15; rest unchanged | Section 01 rule tags; section 05 C2 (`PaysNoEntry`) and C7b (`uncle-coinbase`); section 06 window error handling and the share transaction root the coinbase rebuild takes; section 07 step 4 main-chain fallback, step 6 `genesis-unpaid`, and `pplns.json` vectors `bch_main_chain_fallback` and `bch_paying_share_alone`. |
 | `sharechain-spec-4` | 2026-12-23 | Protocol string, store format 15, message version 1 and job token layout 5 unchanged; share version 2, activated by the vote | Implement version 2 beside version 1 and set `desired_version` to 2: canonical `bits` and `wanted_bits` ([04](../porting/spec/04-difficulty.md) sections 1.5 and 3.3, `canonical` in `difficulty.json`); the majority main chain ([07](../porting/spec/07-pplns-accounting.md) section 6 step 4, `bch_main_chain_by_share_version` in `pplns.json`); token shares by their known BCH prev ([05](../porting/spec/05-validation.md) A11, V9). From version 2 on, and not below it: check the vote before storing, relaying or serving a share (R10, H9) and check uncle headers (V11b). The genesis share keeps `desired_version` 1 ([03](../porting/spec/03-share-format.md) section 9). |
 | `sharechain-spec-5` | 2026-12-25 | Message version 2; the protocol string, store format, share versions and the rest unchanged | Nothing the share chain needs: a port may stay on message version 1. To take part in out-of-band payloads, give message version 2 and implement message type 18 ([02](../porting/spec/02-wire-messages.md) sections 6.9a and 6.16, [08](../porting/spec/08-sync-and-relay.md) section 12a). New vectors: the version 2 handshake, eleven `out_of_band_` frames and five payloads that must fail in `wire.json`, and signed claims and offers in `out_of_band.json`. |
+| `sharechain-spec-6` | 2026-12-31 | Message version 3; the protocol string, store format, share versions and the rest unchanged | Nothing the share chain needs: a port may stay on message version 1. To take part in out-of-band payloads, give message version 3, trade message type 18 only with peers on version 3 or newer, and make and read claims in their one form: 135 bytes, signed as a wallet signs a message, over a line that names the base chain, the network and the genesis tag ([02](../porting/spec/02-wire-messages.md) sections 6.9a and 6.16, [08](../porting/spec/08-sync-and-relay.md) section 12a). The claims with a share key's Schnorr signature are gone, since 2026-12-28 and without a message version of their own. New vectors: the version 3 handshake in `wire.json`, and every claim in `out_of_band.json`. |
+| `sharechain-spec-7` | 2026-12-31 | Protocol string, store format 15, message version 3 and job token layout 5 unchanged; share version 3, activated by the vote | Implement version 3 beside versions 1 and 2 and set `desired_version` to 3: from version 3 on the payout level's byte holds a coinbase limit in its five high bits, in the header, in the commitment and in the job token ([03](../porting/spec/03-share-format.md) section 2.3, [06](../porting/spec/06-coinbase-and-commitments.md) sections 4.2, 7 and 11), and the coinbase keeps the lower of that limit and its split's own ([05](../porting/spec/05-validation.md) C6). Below version 3 a byte above 7 is refused, as before. New vector: `bch_coinbase_limits` in `coinbase.json`. |
+| `sharechain-spec-8` | 2027-01-01 | Protocol string, store format 15, message version 3 and job token layout 5 unchanged; share version 4, activated by the vote | Implement version 4 beside versions 1 to 3 and set `desired_version` to 4: from version 4 on a share may carry transactions signed as a line of text. [Signed lines](signed-lines.md) has their forms, the line a node writes for each, the digest and the checks ([05](../porting/spec/05-validation.md) V16). Each output of one takes the root height of the input in its own place, in a share of any version ([05](../porting/spec/05-validation.md) section 7.4.1). Below version 4 such a transaction makes its share invalid, as before. New vectors: `message_spends.json`. |

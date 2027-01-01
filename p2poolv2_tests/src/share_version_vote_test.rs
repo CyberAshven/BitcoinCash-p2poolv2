@@ -13,7 +13,8 @@ use p2poolv2_lib::pool_difficulty::PoolDifficulty;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
 use p2poolv2_lib::shares::share_block::{MAX_POOL_TARGET, ShareHeader};
 use p2poolv2_lib::shares::share_version::{
-    SHARE_VERSION_VOTE_DEPTH, SHARE_VERSION_VOTE_SPAN, ShareVersion, next_share_version,
+    MAX_SUPPORTED_SHARE_VERSION, SHARE_VERSION_VOTE_DEPTH, SHARE_VERSION_VOTE_SPAN, ShareVersion,
+    next_share_version,
 };
 use p2poolv2_lib::shares::validation::{
     DefaultShareValidator, FailureKind, ShareValidator, ValidationError,
@@ -108,7 +109,13 @@ async fn a_node_makes_version_two_shares_from_ninety_five_percent_of_the_vote() 
         store.tally_share_version_votes(&tip.block_hash(), SHARE_VERSION_VOTE_DEPTH)
     })
     .unwrap();
-    assert_eq!(next, FOLLOWS_TWO);
+    assert_eq!(
+        next,
+        ShareVersion {
+            version: 2,
+            desired_version: MAX_SUPPORTED_SHARE_VERSION,
+        }
+    );
 }
 
 #[tokio::test]

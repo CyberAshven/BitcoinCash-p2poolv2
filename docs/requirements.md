@@ -124,6 +124,13 @@ miner of a large pool finds weak shares at once, as on a new share chain.
 | 8053 | Freedom Names DNS server (optional: `freedom_names_dns`) | the P2Poolv2 node | localhost only |
 | 9090, 3000 | Prometheus, Grafana (optional) | you | localhost or a reverse proxy |
 
+Linux gives outgoing connections the ports 32768 to 60999, so one of them can
+hold port 46884, or 50001 of the Electrum server, when the node starts. The
+node then waits up to 70 seconds for port 46884 and ends if it is still taken;
+the Electrum server goes on trying. The setting
+`net.ipv4.ip_local_reserved_ports=46884,50001` (`sysctl`, or `sysctls` of a
+container) keeps outgoing connections off both.
+
 Mainnet and chipnet each have a P2Poolv2 DNS seed, which a node uses by
 default. A node also finds peers in `[network] dial_peers`, through Nostr and
 at an address built into it ([P2P network](p2p-network.md#finding-peers)).
@@ -154,7 +161,7 @@ mainnet has not started.
 | **Unilateral exits.** Nobody holds payouts or must sign before miners own them. | Met. Payouts are coinbase outputs to miners' own CashAddr scripts, spendable once Bitcoin Cash's coinbase maturity has passed, about 17 hours. |
 | **Payout commitment at template time.** The work commits to the payouts. | Met. The job's coinbase is the payout; the share commits to it. |
 | **Deterministic, verifiable payouts.** Payouts follow from the share chain and every node checks them. | Met. Validators rebuild each share's coinbase: window, donation, fee and payout rights to traded shares. |
-| **Scalability.** Thousands of miners without hitting coinbase size limits. | Met with limits, not yet run at scale. A coinbase pays every miner directly up to the 1,000,000-byte transaction limit, about 29,400 P2PKH payees (3,072 bytes on a share that merge-mines tokens), and the rest through a covenant payout tree (plan decision 14). An SV2 extended channel takes about 1,900 P2PKH payouts; stock ASIC firmware limits are not yet measured on BCH hardware. See [Pool size limits](sharechain/pool-size.md). |
+| **Scalability.** Thousands of miners without hitting coinbase size limits. | Met with limits, not yet run at scale. A coinbase pays every miner directly up to the 1,000,000-byte transaction limit, about 29,400 P2PKH payees (3,072 bytes on a share that merge-mines tokens), and the rest through a covenant payout tree (plan decision 14). An SV2 extended channel takes about 1,900 P2PKH payouts; of stock ASIC firmware only an Avalon Nano 3 is measured on BCH hardware (143 outputs, 4,719 bytes). See [Pool size limits](sharechain/pool-size.md). |
 | **Small miner support.** Small miners can spend their earnings without third parties. | Met with limits. The share chain's easy target ceiling and the work-sized window keep payouts above dust ([small-miners.md](small-miners.md)); shares can be sold for BCH through a hash time locked contract ([atomic-swap/bch-share-trading.md](atomic-swap/bch-share-trading.md)). |
 
 ### Bitcoin Cash additions

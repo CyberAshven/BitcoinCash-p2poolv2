@@ -40,7 +40,9 @@ percentblockmaxsize=100
 
 ### Or run BCHD
 
-BCHD works too (checked with BCHD 0.22.4 on regtest and chipnet). It has no
+BCHD works too (checked with BCHD 0.22.4 on regtest). Version 0.22.4 does not
+know the one-minute blocks, which chipnet has since 2026-11-15 and mainnet gets
+on 2027-05-15: until a later release, use another node on chipnet. BCHD has no
 ZMQ, so set `node_p2p_address` to hear blocks on its P2P port. P2Poolv2's TLS
 refuses BCHD's self-made `rpc.cert`, a CA certificate used as the server's own
 (`CaUsedAsEndEntity`), so run BCHD on the same computer with TLS off, which
@@ -70,7 +72,8 @@ url = "http://127.0.0.1:8334"
 - BCHD needs no `miningaddr` (on regtest, its `generate` does), gives regtest
   templates without peers, and does not report `initialblockdownload`:
   P2Poolv2 waits until it gives a template.
-- `zmqpubhashblock` can stay in the config; it never fires.
+- `zmqpubhashblock` can stay in the config; it never fires, and the log warns
+  once that there is no such feed.
 
 ## 2. Get your share address
 
@@ -209,7 +212,8 @@ sv2_cert_validity_secs = 3600
 `template_source = "rpc_light"` asks the `[bitcoinrpc]` node for
 `getblocktemplatelight`: the node keeps the transactions and sends their
 merkle branch, and a found block goes back as header and coinbase with
-`submitblocklight`. BCHN gives light templates; BCHD and Knuth do not today.
+`submitblocklight`. BCHN gives light templates. BCHD has none, and Knuth
+reports no `miningblocksizelimit`, so its light ones are not used yet.
 
 - A template the node cannot give light (no `getblocktemplatelight`, no
   `merkle` in it, or no `miningblocksizelimit` in `getmininginfo`) comes from
@@ -283,7 +287,7 @@ what to do when it is not. To see it from another computer, run
 How miners connect, with or without a node of their own, is in
 [connecting-a-miner.md](connecting-a-miner.md), with your P2Pool node as the
 instance they mine at. The Stratum V2 identity and every option (`p2p=`,
-`donation=`, `min-payout=`, `fee-tolerance=`) are in
+`donation=`, `min-payout=`, `fee-tolerance=`, `max-coinbase=`) are in
 [miner-options.md](miner-options.md).
 
 Stratum V2: `<node>:<sv2_port>`, user identity `<payout CashAddr>.<worker>`

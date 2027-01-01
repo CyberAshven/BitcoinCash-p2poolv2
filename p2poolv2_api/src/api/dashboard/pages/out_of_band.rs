@@ -58,7 +58,7 @@ pub(crate) enum Reader {
     Operator { is_public: bool },
     /// Anyone else, on a public node, with what it asks of them; none while it
     /// cannot say.
-    Visitor(Option<Terms>),
+    Visitor(Option<Box<Terms>>),
 }
 
 /// What the form holds.
@@ -86,6 +86,8 @@ pub(crate) struct TransactionView {
     pub(crate) max_inputs: usize,
     /// The Bitcoin Cash network the wallet signs its line for.
     pub(crate) network: Option<BitcoinCashNetwork>,
+    /// The genesis share hash the wallet signs its line for.
+    pub(crate) genesis: Option<bitcoin::BlockHash>,
     pub(crate) reader: Reader,
     pub(crate) filled: Filled,
     /// What came of the last button pressed.
@@ -133,7 +135,7 @@ pub(crate) fn transaction(view: &TransactionView) -> Html {
             @match (&view.extra_fees, &view.reader) {
                 (None, _) => (service_off()),
                 (Some(_), Reader::Operator { .. }) => (form(view)),
-                (Some(_), Reader::Visitor(terms)) => (visitor::form(view, terms.as_ref())),
+                (Some(_), Reader::Visitor(terms)) => (visitor::form(view, terms.as_deref())),
             }
         }
         @if let Some(extra_fees) = &view.extra_fees { (tiles(view, extra_fees)) }
@@ -370,15 +372,21 @@ fn ways(notes: &NotesStatus, checked: &Checked, view: &TransactionView) -> Html 
     let swaps = notes.relayers.iter().any(|relayer| relayer.swaps);
     let claim = ticket_claim(checked);
     let network = view.network;
-    let can_sign = claim.is_some() && network.is_some();
+    let genesis = view.genesis;
+    let can_sign = claim.is_some() && network.is_some() && genesis.is_some();
     let fast_line = claim
         .as_ref()
-        .zip(network)
-        .map(|(claim, network)| voucher::ticket_text(network, Purpose::Note, claim));
-    let private_line = claim
-        .as_ref()
-        .zip(network)
-        .map(|(claim, network)| voucher::ticket_text(network, Purpose::Swap, claim));
+        .zip(network.zip(genesis))
+        .map(|(claim, (network, genesis))| {
+            voucher::ticket_text(network, genesis, Purpose::Note, claim)
+        });
+    let private_line =
+        claim
+            .as_ref()
+            .zip(network.zip(genesis))
+            .map(|(claim, (network, genesis))| {
+                voucher::ticket_text(network, genesis, Purpose::Swap, claim)
+            });
     html! {
         (way(Way::Private, "Send it privately", can_sign && swaps, html! {
             "Free. Sign this line in your wallet with the address that owns your shares; this node asks "
@@ -404,7 +412,7 @@ fn ways(notes: &NotesStatus, checked: &Checked, view: &TransactionView) -> Html 
         p.form-note {
             "Both need shares that count in the last week behind the address you sign with. The signature "
             "moves no coins and is good for this transaction only. Sent is sent: you cannot take it back here. "
-            "Only an ordinary payment that spends one of its coins stops it."
+            "Only an ordinary payment that spends one of its coins stops it. " (lines_that_move_shares())
         }
         details open[!swaps || !can_sign] {
             summary { "Other ways" }
@@ -414,6 +422,16 @@ fn ways(notes: &NotesStatus, checked: &Checked, view: &TransactionView) -> Html 
             }))
             (envelope(checked))
         }
+    }
+}
+
+/// What sets the line of a ticket apart from one that moves shares, which the
+/// same key signs in the same window (`docs/sharechain/signed-lines.md`).
+fn lines_that_move_shares() -> Html {
+    html! {
+        "After the colon the line says " code { "my shares" } ". A line that says " code { "give" } ", "
+        code { "lock" } ", " code { "claim" } " or " code { "take back" }
+        " there can move your shares: no page needs one to send a transaction."
     }
 }
 

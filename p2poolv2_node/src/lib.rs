@@ -58,7 +58,7 @@ use p2poolv2_lib::stratum::work::prepared_notify::PreparedNotifyParams;
 use p2poolv2_lib::stratum::work::template_trigger::merge_template_triggers;
 use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
 use p2poolv2_lib::stratum::zmq_listener::{ZmqListener, ZmqListenerTrait};
-use signal::{ShutdownReason, setup_signal_handler};
+use signal::{ShutdownReason, setup_signal_handler, unless_stopped};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -124,6 +124,7 @@ pub struct NodeRunner {
     stopping_rx: tokio::sync::oneshot::Receiver<()>,
     node_handle: NodeHandle,
     stratum_shutdown_tx: tokio::sync::oneshot::Sender<()>,
+    stratum_task: JoinHandle<()>,
     api_shutdown_tx: tokio::sync::oneshot::Sender<()>,
     electrum_shutdown: CancellationToken,
     electrum_task: Option<JoinHandle<()>>,
@@ -139,6 +140,7 @@ impl NodeRunner {
         let exit_sender = self.exit_sender;
         let node_handle = self.node_handle;
         let stratum_shutdown_tx = self.stratum_shutdown_tx;
+        let stratum_task = self.stratum_task;
         let api_shutdown_tx = self.api_shutdown_tx;
         let electrum_shutdown = self.electrum_shutdown;
         let electrum_task = self.electrum_task;
@@ -147,6 +149,13 @@ impl NodeRunner {
 
         let stop_all = async move |reason: ShutdownReason| -> ShutdownReason {
             info!("Node shutting down...");
+
+            //* The miners go first. The node would lose every share they found
+            //* after it has stopped.
+            let _ = stratum_shutdown_tx.send(());
+            if let Err(join_error) = stratum_task.await {
+                error!("Stratum server task failed: {join_error}");
+            }
 
             let metrics = metrics_handle.get_metrics().await;
             if let Err(e) = p2poolv2_lib::accounting::stats::pool_local_stats::save_pool_local_stats(
@@ -161,7 +170,6 @@ impl NodeRunner {
                 error!("Failed to shutdown node: {e}");
             }
 
-            let _ = stratum_shutdown_tx.send(());
             let _ = api_shutdown_tx.send(());
             electrum_shutdown.cancel();
             if let Some(electrum_task) = electrum_task {
@@ -210,17 +218,6 @@ async fn stop_electrum_server(electrum_task: JoinHandle<()>) {
     }
 }
 
-/// Log why the start ends at a check of the Bitcoin node, and return the exit
-/// code for it: a shutdown the operator asked for is no failure.
-fn end_start(error: &preflight::PreflightError) -> ExitCode {
-    if let preflight::PreflightError::ShutdownRequested = error {
-        info!("Shutdown requested while waiting for the Bitcoin node, exiting.");
-        return ExitCode::SUCCESS;
-    }
-    error!("Refusing to start: {error}");
-    ExitCode::FAILURE
-}
-
 /// Build the full node pipeline and return handles + a runner.
 ///
 /// The API server listens first and answers with the node's status while
@@ -233,7 +230,27 @@ fn end_start(error: &preflight::PreflightError) -> ExitCode {
 /// The caller can wire extra producers (e.g. a sim emitter) into
 /// `NodeHandles::emissions_tx` and `NodeHandles::template_rx` before
 /// calling `NodeRunner::run()`.
+///
+/// A node that is asked to stop before it has started ends at the next wait of
+/// its start, with the exit code for that stop. Such a wait can be long: hours
+/// until the Bitcoin node has synced, half a minute for a question which that
+/// node leaves open, minutes for the headers a new store learns from it. Work
+/// without a wait, such as opening the store, is done first.
 pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), ExitCode> {
+    let exit_sender = watch::Sender::new(ShutdownReason::None);
+    let exit_receiver = exit_sender.subscribe();
+    let sig_handle = setup_signal_handler(exit_sender.clone());
+    unless_stopped(exit_receiver, start_node(config, exit_sender, sig_handle)).await
+}
+
+/// The start of [`build_node`]. A stop drops it wherever it waits, so no step
+/// may need a later one to leave the store whole. The store writer still
+/// writes what it was sent.
+async fn start_node(
+    config: Config,
+    exit_sender: watch::Sender<ShutdownReason>,
+    sig_handle: JoinHandle<()>,
+) -> Result<(NodeHandles, NodeRunner), ExitCode> {
     // A bad [stratum] setting, such as a pool signature outside the coinbase
     // name rules, stops the start here with its reason, before the store
     // opens or the node is asked anything.
@@ -260,8 +277,6 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
             "[stratum] {RETIRED_SV2_BACKWARD_COMPATIBLE_KEY} is ignored: it is no longer a setting. A Bitcoin Cash node always requires the large templates extension (0x4C54) of its Job Declaration and work-selection Mining clients and of its Template Provider, and logs a warning naming each one it refuses. Remove {RETIRED_SV2_BACKWARD_COMPATIBLE_KEY} from the config."
         );
     }
-    let exit_sender = watch::Sender::new(ShutdownReason::None);
-    let sig_handle = setup_signal_handler(exit_sender.clone());
 
     let bitcoin_cash_network = match config.stratum.chain {
         Chain::BitcoinCash => config.stratum.bitcoin_cash_network,
@@ -394,11 +409,11 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         bitcoin_node,
         preflight::SYNC_POLL,
         &stage_tx,
-        exit_sender.subscribe(),
     )
     .await
     {
-        return Err(end_start(&error));
+        error!("Refusing to start: {error}");
+        return Err(ExitCode::FAILURE);
     }
     stage_tx.send_replace(NodeStage::now(StartStage::StartingServices));
 
@@ -740,7 +755,7 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         anchor_weights,
         takes_coinbase_only,
     });
-    tokio::spawn(async move {
+    let stratum_task = tokio::spawn(async move {
         let stratum_server_builder = StratumServerBuilder::default()
             .shutdown_rx(stratum_shutdown_rx)
             .emissions_tx(emissions_tx)
@@ -808,29 +823,20 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
 
     let monitoring_event_sender = create_monitoring_event_channel();
 
-    //* On the first start this reads weeks of block headers, for a minute or
-    //* more. It stores them as it goes, so it may end at any point.
-    let mut exit_receiver = exit_sender.subscribe();
-    let started = tokio::select! {
-        started = NodeHandle::new(
-            config.clone(),
-            chain_store_handle.clone(),
-            emissions_rx,
-            metrics_handle.clone(),
-            monitoring_event_sender.clone(),
-            notify_tx_for_node,
-            shared_pplns_window,
-            share_transactions,
-            weak_shares,
-            out_of_band_notes,
-        ) => started,
-        () = preflight::shutdown_requested(&mut exit_receiver) => {
-            info!("Shutdown requested while the node starts, exiting.");
-            let reason = *exit_receiver.borrow();
-            return Err(reason.exit_code());
-        }
-    };
-    let (node_handle, stopping_rx) = match started {
+    let (node_handle, stopping_rx) = match NodeHandle::new(
+        config.clone(),
+        chain_store_handle.clone(),
+        emissions_rx,
+        metrics_handle.clone(),
+        monitoring_event_sender.clone(),
+        notify_tx_for_node,
+        shared_pplns_window,
+        share_transactions,
+        weak_shares,
+        out_of_band_notes,
+    )
+    .await
+    {
         Ok(result) => result,
         Err(e) => {
             error!("Failed to start node: {e}");
@@ -896,6 +902,7 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         stopping_rx,
         node_handle,
         stratum_shutdown_tx,
+        stratum_task,
         api_shutdown_tx,
         electrum_shutdown,
         electrum_task,
@@ -911,15 +918,13 @@ fn bch_share_network(network: BitcoinCashNetwork) -> BchShareNetwork {
 }
 
 /// What the Help page has to tell a miner of the operator's `[stratum]`
-/// settings. The donation address is the one a miner's own `donation=` pays,
-/// which a node has even if it donates nothing itself.
+/// settings.
 fn miner_terms(stratum_config: &StratumConfig<Parsed>, takes_coinbase_only: bool) -> MinerTerms {
     let share_owner = match stratum_config.chain {
         Chain::BitcoinCash => (stratum_config.bch_miner_address()).map(BchShareAddress::encode),
         Chain::Bitcoin => (stratum_config.miner_address()).map(|address| address.to_string()),
     };
     MinerTerms {
-        donation_address: stratum_config.miner_donation_address().cloned(),
         share_owner,
         takes_coinbase_only,
     }
@@ -928,17 +933,23 @@ fn miner_terms(stratum_config: &StratumConfig<Parsed>, takes_coinbase_only: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use p2poolv2_lib::config::example_donation_cashaddr;
     use p2poolv2_lib::shares::bch_genesis::genesis_for_stratum;
-    use p2poolv2_lib::test_utils::{TestShareBlockBuilder, confirm_test_block};
+    use p2poolv2_lib::test_utils::{TestLog, TestShareBlockBuilder, confirm_test_block};
     use tempfile::tempdir;
+    #[cfg(unix)]
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
 
     #[tokio::test]
     async fn build_node_refuses_to_start_when_store_disagrees_with_trusted_share() {
         let store_dir = tempdir().unwrap();
         let store_path = store_dir.path().to_str().unwrap().to_string();
+        let regtest_address = example_donation_cashaddr(BitcoinCashNetwork::Regtest);
         let mut config = Config::load("../config.sample.toml").unwrap();
         config.stratum.chain = Chain::BitcoinCash;
         config.stratum.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+        config.stratum.bootstrap_address = regtest_address.to_string();
+        config.stratum.donation_address = Some(regtest_address.to_string());
         config.store.path = store_path.clone();
         //* No port that a running node may have, and no node that may answer.
         config.api.port = 0;
@@ -978,8 +989,82 @@ mod tests {
 
         let mut mismatch_config = config;
         mismatch_config.network.trusted_share = Some(format!("1:{other_hash}"));
+        let (log, _guard) = TestLog::capture();
         let result = build_node(mismatch_config).await;
         assert!(matches!(result, Err(ExitCode::FAILURE)));
+        let reason = format!(
+            "Refusing to start: Store confirmed share at height 1 is {}, expected trusted share {other_hash}",
+            share_1.block_hash()
+        );
+        assert!(log.text().contains(&reason), "{}", log.text());
+    }
+
+    /// The Bitcoin node takes the first question and does not answer. The
+    /// signal comes then, long before the client gives the question up.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_signal_ends_a_start_that_waits_for_the_bitcoin_node() {
+        let store_dir = tempdir().unwrap();
+        let bitcoin_node = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(|_: &Request| {
+                std::process::Command::new("kill")
+                    .arg(std::process::id().to_string())
+                    .status()
+                    .unwrap();
+                ResponseTemplate::new(200).set_delay(Duration::from_secs(60))
+            })
+            .mount(&bitcoin_node)
+            .await;
+        let mut config = Config::load("../config.sample.toml").unwrap();
+        config.store.path = store_dir.path().to_str().unwrap().to_string();
+        //* No port that a running node may have.
+        config.api.port = 0;
+        config.bitcoinrpc.url = bitcoin_node.uri();
+
+        let built = tokio::time::timeout(Duration::from_secs(20), build_node(config))
+            .await
+            .unwrap();
+
+        assert_eq!(built.err(), Some(ExitCode::SUCCESS));
+    }
+
+    /// The last connections of the miners still hand shares to the node, so it
+    /// takes them until the Stratum server has ended.
+    #[tokio::test]
+    async fn the_node_stops_after_the_miners_have_left() {
+        let stats_dir = tempdir().unwrap();
+        let stats_dir = stats_dir.path().to_str().unwrap().to_string();
+        let node_handle = NodeHandle::new_for_test();
+        let (stratum_shutdown_tx, stratum_shutdown_rx) = tokio::sync::oneshot::channel();
+        let (api_shutdown_tx, _api_shutdown_rx) = tokio::sync::oneshot::channel();
+        let (_stopping_tx, stopping_rx) = tokio::sync::oneshot::channel();
+        let (answered_tx, answered_rx) = tokio::sync::oneshot::channel();
+        let node = node_handle.clone();
+        let stratum_task = tokio::spawn(async move {
+            stratum_shutdown_rx.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            answered_tx.send(node.get_peers().await.is_ok()).unwrap();
+        });
+        let runner = NodeRunner {
+            exit_sender: watch::Sender::new(ShutdownReason::Signal),
+            sig_handle: tokio::spawn(async {}),
+            stopping_rx,
+            node_handle: node_handle.clone(),
+            stratum_shutdown_tx,
+            stratum_task,
+            api_shutdown_tx,
+            electrum_shutdown: CancellationToken::new(),
+            electrum_task: None,
+            metrics_handle: metrics::start_metrics(stats_dir.clone()).await.unwrap(),
+            stats_dir,
+        };
+
+        let exit_code = runner.run().await;
+
+        assert_eq!(exit_code, ExitCode::SUCCESS);
+        assert!(answered_rx.await.unwrap(), "the node stopped first");
+        assert!(node_handle.get_peers().await.is_err(), "it has stopped now");
     }
 
     /// A file is where the store's directory should be.
@@ -999,22 +1084,13 @@ mod tests {
         assert!(matches!(result, Err(ExitCode::FAILURE)));
     }
 
-    /// `donation = 0` stops the node's own donation, not a miner's.
     #[test]
-    fn a_miner_can_donate_at_a_node_that_does_not() {
-        let mut config = Config::load("../config.sample.toml").unwrap();
-        config.stratum.donation = Some(0);
+    fn a_miner_names_the_owner_when_the_operator_set_none() {
+        let config = Config::load("../config.sample.toml").unwrap();
         let stratum_config = config.stratum.parse().unwrap();
 
         let terms = miner_terms(&stratum_config, true);
 
-        assert!(stratum_config.donation_address().is_none());
-        assert_eq!(
-            terms
-                .donation_address
-                .and_then(|address| address.cashaddr(BchShareNetwork::Chipnet)),
-            Some("bchtest:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5e32l2lfu".to_string())
-        );
         assert_eq!(terms.share_owner, None);
         assert!(terms.takes_coinbase_only);
     }

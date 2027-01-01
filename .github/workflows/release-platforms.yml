@@ -1,0 +1,64 @@
+name: Release platforms
+
+# Builds the node on the machines that build a release, and asks it for its
+# version: Ubuntu 22.04 on x64 and ARM, macOS and Windows. The other checks
+# compile it only on a newer Ubuntu. It runs on the pull request that merges
+# alpha into main, so a failed build shows before the release tag moves: after
+# that, old and new files would stand side by side on the release page. It
+# publishes nothing.
+
+on:
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+# As in rust.yml: a newer push to a pull request cancels the older run, and
+# every other run has a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Those that `dist plan` names, and that of release-windows.yml.
+        os: [macos-15, ubuntu-22.04, ubuntu-22.04-arm, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The profile and the packages of `dist build` in release.yml.
+      - name: Build
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cargo build --profile dist --locked --workspace
+          ./target/dist/p2poolv2 --version
+
+      # The settings for LLVM are those of release-windows.yml.
+      - name: Build on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvm = 'C:\Program Files\LLVM'
+          $resource = (Get-ChildItem "$llvm\lib\clang" -Directory | Sort-Object { [int]($_.Name -replace '\D.*$', '') } -Descending | Select-Object -First 1).FullName
+          $env:LIBCLANG_PATH = "$llvm\bin"
+          $env:BINDGEN_EXTRA_CLANG_ARGS = "-resource-dir=`"$resource`""
+          $env:CFLAGS = '-DSECP256K1_STATIC -DENABLE_MODULE_ELLSWIFT'
+          $env:CXXFLAGS = '-DSECP256K1_STATIC'
+          cargo build --release --locked --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\target\release\p2poolv2.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

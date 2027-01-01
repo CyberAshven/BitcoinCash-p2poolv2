@@ -4,6 +4,7 @@
 
 use crate::accounting::stats::pool_local_stats::load_pool_local_stats;
 use crate::accounting::stats::user::User;
+use crate::accounting::stats::worker::{OnOldJobs, Worker};
 use crate::accounting::{payout::simple_pplns::SimplePplnsShare, stats::pool_local_stats};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -347,6 +348,18 @@ pub enum MetricsMessage {
         workername: String,
         response: oneshot::Sender<()>,
     },
+    WorkerFellBehind {
+        btcaddress: String,
+        workername: String,
+        on_old_jobs: OnOldJobs,
+        response: oneshot::Sender<()>,
+    },
+    WorkerCaughtUp {
+        btcaddress: String,
+        workername: String,
+        on_old_jobs: OnOldJobs,
+        response: oneshot::Sender<()>,
+    },
     Commit {
         response: oneshot::Sender<String>,
     },
@@ -566,6 +579,33 @@ impl MetricsActor {
                 self.mark_worker_inactive(btcaddress, workername);
                 let _ = response.send(());
             }
+            MetricsMessage::WorkerFellBehind {
+                btcaddress,
+                workername,
+                on_old_jobs,
+                response,
+            } => {
+                if let Some(worker) = self.worker_mut(&btcaddress, &workername) {
+                    worker.on_old_jobs.push(on_old_jobs);
+                }
+                let _ = response.send(());
+            }
+            MetricsMessage::WorkerCaughtUp {
+                btcaddress,
+                workername,
+                on_old_jobs,
+                response,
+            } => {
+                if let Some(worker) = self.worker_mut(&btcaddress, &workername)
+                    && let Some(entry) = worker
+                        .on_old_jobs
+                        .iter()
+                        .position(|entry| *entry == on_old_jobs)
+                {
+                    worker.on_old_jobs.swap_remove(entry);
+                }
+                let _ = response.send(());
+            }
             MetricsMessage::Commit { response } => {
                 let result = self.commit();
                 let _ = response.send(result);
@@ -743,12 +783,18 @@ impl MetricsActor {
             if !active {
                 self.worker_connections.remove(&identity);
             }
-            if let Some(user) = self.metrics.users.get_mut(&identity.0)
-                && let Some(worker) = user.workers.get_mut(&identity.1)
-            {
+            if let Some(worker) = self.worker_mut(&identity.0, &identity.1) {
                 worker.active = active;
             }
         }
+    }
+
+    fn worker_mut(&mut self, btcaddress: &str, workername: &str) -> Option<&mut Worker> {
+        self.metrics
+            .users
+            .get_mut(btcaddress)?
+            .workers
+            .get_mut(workername)
     }
 
     /// Commit metrics
@@ -911,6 +957,40 @@ impl MetricsHandle {
         self.ask(|response| MetricsMessage::IncrementWorkerCount {
             btcaddress,
             workername,
+            response,
+        })
+        .await
+    }
+
+    /// Say that a channel of a worker goes on with an old job, until
+    /// [`Self::worker_caught_up`] is told the same.
+    pub async fn worker_fell_behind(
+        &self,
+        btcaddress: String,
+        workername: String,
+        on_old_jobs: OnOldJobs,
+    ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
+        self.ask(|response| MetricsMessage::WorkerFellBehind {
+            btcaddress,
+            workername,
+            on_old_jobs,
+            response,
+        })
+        .await
+    }
+
+    /// Take back what [`Self::worker_fell_behind`] was told: the channel takes
+    /// up new jobs again, or it closed.
+    pub async fn worker_caught_up(
+        &self,
+        btcaddress: String,
+        workername: String,
+        on_old_jobs: OnOldJobs,
+    ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
+        self.ask(|response| MetricsMessage::WorkerCaughtUp {
+            btcaddress,
+            workername,
+            on_old_jobs,
             response,
         })
         .await
@@ -1115,7 +1195,7 @@ mod tests {
     use super::*;
     use crate::accounting::stats::pool_local_stats::save_pool_local_stats;
     use crate::config::BitcoinCashNetwork;
-    use crate::store::found_block::FoundBlock;
+    use crate::store::found_block::{EffortSnapshot, FoundBlock};
     use crate::store::writer::StoreError;
     use crate::test_utils::{
         TestShareBlockBuilder, build_confirmed_test_chain, coinbase_outpoint, confirm_test_block,
@@ -1905,6 +1985,178 @@ mod tests {
         assert!(store.record_accepted_found_block(&missing).unwrap());
         assert!(store.record_accepted_found_block(&newest).unwrap());
         assert!(store.record_orphaned_found_block(&newest).unwrap());
+
+        let expected: f64 = blocks
+            .iter()
+            .skip(3)
+            .map(|block| bitcoin::Target::from_compact(block.header.bits).difficulty_float())
+            .sum();
+        let work = chain_store_handle.work_since_last_block().unwrap();
+
+        assert!((work - expected).abs() < 1e-6);
+    }
+
+    /// A newest found block without a share says where its round ended: the
+    /// share confirmed last before it reset the counter no longer counts, and
+    /// the next one does.
+    #[tokio::test]
+    async fn test_effort_seed_starts_at_the_reset_of_a_newest_found_block_without_a_share() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 3).await;
+        let without_share = FoundBlock {
+            bitcoin_height: 900_000,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([1u8; 32]),
+            share_blockhash: bitcoin::BlockHash::from_byte_array([0xee; 32]),
+            bitcoin_time: 1_700_000_003,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let snapshot = EffortSnapshot {
+            work: 3.0,
+            network_difficulty: None,
+        };
+        let store = chain_store_handle.store_handle().store();
+        assert!(store.record_accepted_found_block(&without_share).unwrap());
+        store
+            .set_accepted_found_block_effort(&without_share.bitcoin_blockhash, snapshot)
+            .unwrap();
+        let mut next_share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(blocks[3].block_hash().to_string())
+            .time(1_700_000_004)
+            .add_transaction(test_funding_transaction(funding_outpoint(&blocks[3]), 4))
+            .build();
+        next_share.template_merkle_branches = vec![TxMerkleNode::from_byte_array([4u8; 32])];
+        confirm_test_block(&chain_store_handle, &next_share).await;
+
+        let work = chain_store_handle.work_since_last_block().unwrap();
+
+        let expected = bitcoin::Target::from_compact(next_share.header.bits).difficulty_float();
+        assert!((work - expected).abs() < 1e-6);
+    }
+
+    /// The first find after an update to a node that keeps the height of a
+    /// reset: the older find has neither its share nor a height, and is passed
+    /// over because the newest one, also without a share, has its height.
+    #[tokio::test]
+    async fn test_effort_seed_passes_over_an_older_found_block_without_a_kept_height() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 3).await;
+        let older = FoundBlock {
+            bitcoin_height: 900_000,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([1u8; 32]),
+            share_blockhash: bitcoin::BlockHash::from_byte_array([0xee; 32]),
+            bitcoin_time: 1_700_000_001,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let newest = FoundBlock {
+            bitcoin_height: 900_001,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([2u8; 32]),
+            share_blockhash: bitcoin::BlockHash::from_byte_array([0xef; 32]),
+            bitcoin_time: 1_700_000_003,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let snapshot = EffortSnapshot {
+            work: 2.0,
+            network_difficulty: None,
+        };
+        let store = chain_store_handle.store_handle().store();
+        assert!(store.record_accepted_found_block(&older).unwrap());
+        assert!(store.record_accepted_found_block(&newest).unwrap());
+        store
+            .set_accepted_found_block_effort(&newest.bitcoin_blockhash, snapshot)
+            .unwrap();
+        let mut next_share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(blocks[3].block_hash().to_string())
+            .time(1_700_000_004)
+            .add_transaction(test_funding_transaction(funding_outpoint(&blocks[3]), 4))
+            .build();
+        next_share.template_merkle_branches = vec![TxMerkleNode::from_byte_array([4u8; 32])];
+        confirm_test_block(&chain_store_handle, &next_share).await;
+
+        let work = chain_store_handle.work_since_last_block().unwrap();
+
+        let expected = bitcoin::Target::from_compact(next_share.header.bits).difficulty_float();
+        assert!((work - expected).abs() < 1e-6);
+    }
+
+    /// A Bitcoin Cash reorganisation can make a later found block the one at
+    /// the smaller height. Its reset still ends the last round.
+    #[tokio::test]
+    async fn test_effort_seed_starts_at_the_last_reset_below_the_greatest_bitcoin_height() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 3).await;
+        let with_share = FoundBlock {
+            bitcoin_height: 900_001,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([1u8; 32]),
+            share_blockhash: blocks[1].block_hash(),
+            bitcoin_time: 1_700_000_001,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let without_share = FoundBlock {
+            bitcoin_height: 900_000,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([2u8; 32]),
+            share_blockhash: bitcoin::BlockHash::from_byte_array([0xee; 32]),
+            bitcoin_time: 1_700_000_003,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let snapshot = EffortSnapshot {
+            work: 2.0,
+            network_difficulty: None,
+        };
+        let store = chain_store_handle.store_handle().store();
+        assert!(store.record_accepted_found_block(&with_share).unwrap());
+        assert!(store.record_accepted_found_block(&without_share).unwrap());
+        store
+            .set_accepted_found_block_effort(&without_share.bitcoin_blockhash, snapshot)
+            .unwrap();
+        let mut next_share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(blocks[3].block_hash().to_string())
+            .time(1_700_000_004)
+            .add_transaction(test_funding_transaction(funding_outpoint(&blocks[3]), 4))
+            .build();
+        next_share.template_merkle_branches = vec![TxMerkleNode::from_byte_array([4u8; 32])];
+        confirm_test_block(&chain_store_handle, &next_share).await;
+
+        let work = chain_store_handle.work_since_last_block().unwrap();
+
+        let expected = bitcoin::Target::from_compact(next_share.header.bits).difficulty_float();
+        assert!((work - expected).abs() < 1e-6);
+    }
+
+    /// The verifier can accept a block some shares after it was found. Those
+    /// shares are work of the new round, so the block's own share counts and
+    /// not the height of the reset.
+    #[tokio::test]
+    async fn test_effort_seed_starts_above_a_known_share_and_not_at_its_later_reset() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 4).await;
+        let accepted_late = FoundBlock {
+            bitcoin_height: 900_000,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([1u8; 32]),
+            share_blockhash: blocks[2].block_hash(),
+            bitcoin_time: 1_700_000_002,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let snapshot = EffortSnapshot {
+            work: 4.0,
+            network_difficulty: None,
+        };
+        let store = chain_store_handle.store_handle().store();
+        assert!(store.record_accepted_found_block(&accepted_late).unwrap());
+        store
+            .set_accepted_found_block_effort(&accepted_late.bitcoin_blockhash, snapshot)
+            .unwrap();
+        assert_eq!(
+            store
+                .get_effort_reset_height(&accepted_late.bitcoin_blockhash)
+                .unwrap(),
+            Some(4)
+        );
 
         let expected: f64 = blocks
             .iter()

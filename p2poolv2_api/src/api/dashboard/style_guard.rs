@@ -56,6 +56,7 @@ use bitcoin::hashes::Hash;
 use bitcoin::{BlockHash, Txid};
 use p2poolv2_chart::{NetworkBlocks, block_distribution};
 use p2poolv2_lib::accounting::payout::payout_levels::level_amount;
+use p2poolv2_lib::accounting::stats::worker::OnOldJobs;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
 use p2poolv2_lib::node::trusted_share::{
@@ -391,6 +392,7 @@ fn site() -> Site {
         badge: "chipnet".to_string(),
         auth: true,
         sv2_port: Some(3336),
+        connects_wallets: true,
         ..Site::default()
     }
 }
@@ -438,6 +440,10 @@ fn worker(active: bool) -> WorkerRow {
         best_share: 5,
         last_share_at: 900,
         hashrate: None,
+        on_old_jobs: (!active).then_some(OnOldJobs {
+            since: 700,
+            coinbase_size: Some(6_255),
+        }),
     }
 }
 
@@ -1519,7 +1525,7 @@ fn the_wasm_views_load_only_bundled_images() {
 
 #[test]
 fn the_node_links_the_same_stylesheets() {
-    let page = pages::help(&site(), "pool.example.org", None).into_string();
+    let page = pages::help(&site(), "", None).into_string();
     assert!(page.contains(&assets::href("pico.min.css")));
     assert!(page.contains(&assets::href("dashboard.css")));
 }
@@ -1563,7 +1569,6 @@ fn the_landing_page_links_only_what_the_site_publishes() {
     assert!(links.contains(&"../p2poolv2_api/src/api/dashboard/assets/logo-horizontal-wt.svg"));
     assert!(links.contains(&"#run") && links.contains(&LANDING_DOCS_HREF));
     assert!(links.contains(&"#donate") && links.contains(&"donate-bch.svg"));
-    assert!(links.contains(&pages::MAINNET_DONATION_ADDRESS));
     let unpublished: Vec<&str> = links
         .into_iter()
         .filter(|link| !is_publishable_landing_link(link, &ids))

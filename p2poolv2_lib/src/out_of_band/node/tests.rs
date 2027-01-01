@@ -93,6 +93,29 @@ fn a_node_with_one_minute_blocks_gives_the_block_ticks() {
     assert_eq!(block.median_time_past, None);
 }
 
+/// The service counts the ticks itself where the node gives none, so a
+/// block with impossible ones is still read.
+#[test]
+fn a_block_with_impossible_ticks_is_read_without_them() {
+    let mut answer = json!({
+        "previousblockhash": "01".repeat(32),
+        "height": 332_451,
+        "confirmations": 1,
+        "ticks": 199_470_600,
+    });
+    let block = chain_block_from_answer(hash(2), &answer, false).unwrap();
+    assert_eq!(block.ticks, Some(199_470_600));
+    answer["ticks"] = json!(199_470_601);
+    let block = chain_block_from_answer(hash(2), &answer, false).unwrap();
+    assert_eq!((block.height, block.ticks), (332_451, None));
+    answer["ticks"] = json!(332_451);
+    let block = chain_block_from_answer(hash(2), &answer, false).unwrap();
+    assert_eq!(block.ticks, Some(332_451));
+    answer["ticks"] = json!(332_450);
+    let block = chain_block_from_answer(hash(2), &answer, false).unwrap();
+    assert_eq!((block.height, block.ticks), (332_451, None));
+}
+
 #[test]
 fn a_header_has_no_txids_and_needs_none() {
     let answer = json!({

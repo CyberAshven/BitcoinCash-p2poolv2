@@ -148,6 +148,7 @@ pub(crate) fn router(
         )
         .merge(help_route())
         .merge(out_of_band::visit::page_route())
+        .merge(out_of_band::login::connect_route())
         .layer(map_response(add_page_headers))
         .with_state(Arc::new(DashboardState {
             app,
@@ -200,6 +201,7 @@ pub(crate) fn site(state: &AppState) -> Site {
         node_fee_bp: state.node_fee_bp,
         donation_bp: state.donation_bp,
         miner_terms: state.miner_terms.clone(),
+        connects_wallets: state.out_of_band.is_some(),
         ..starting_site(&state.app_config)
     }
 }
@@ -758,6 +760,7 @@ fn worker_rows(address: &str, user: &User, rates: &NodeRates) -> Vec<WorkerRow> 
                 .workers
                 .get(&(address.to_string(), name.clone()))
                 .map(|stat| stat.hashrate),
+            on_old_jobs: worker.longest_on_old_jobs(),
         })
         .collect();
     workers.sort_by(|left, right| left.name.cmp(&right.name));
@@ -1393,19 +1396,22 @@ async fn help_with_settings(
     choices: Result<Form<Choices>, FormRejection>,
 ) -> Response {
     let state = &dashboard.app;
-    let Form(choices) = match choices {
-        Ok(choices) => choices,
-        Err(rejection) => {
-            return error_page(state, ApiError::BadRequest(rejection.body_text()));
-        }
-    };
+    match choices {
+        Ok(Form(choices)) => settings_page(state, &headers, &choices).await,
+        Err(rejection) => error_page(state, ApiError::BadRequest(rejection.body_text())),
+    }
+}
+
+/// The Help page with the form of its settings builder filled in with
+/// `choices`, and the settings for them.
+async fn settings_page(state: &Arc<AppState>, headers: &HeaderMap, choices: &Choices) -> Response {
     let share_to_copy = share_to_copy(state).await;
     html(pages::help_with_settings(
         &site(state),
-        &Loading::at_a_place(None, &headers),
-        &request_host(&headers),
+        &Loading::at_a_place(None, headers),
+        &request_host(headers),
         share_to_copy.as_ref(),
-        &choices,
+        choices,
     ))
 }
 

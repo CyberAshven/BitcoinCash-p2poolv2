@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
+use crate::config::Chain;
 use crate::node::trusted_share::{self, DeepSplitStage, DeepSplitStatus};
 use crate::shares::chain::chain_store_handle::is_tip_current;
 use crate::shares::share_block::ShareBlock;
@@ -80,12 +81,12 @@ pub mod writer;
 /// or a deep share-chain split stop during `organise_header`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderSyncRefusal {
-    /// None of the batch's headers were refused by trusted shares, the reorg
-    /// floor, or a deep-split stop.
+    /// Nothing in the batch speaks against the peer that sent it.
     None,
     /// At least one header in the batch was refused for conflicting with a
     /// trusted share or forking below the reorg floor, and the batch did not
-    /// move past it onto an accepted tip.
+    /// move past it onto an accepted tip. A second share at a trusted height
+    /// does not count by itself, because honest peers serve it as an uncle.
     BranchRefused,
     /// The node is behind and stopped choosing after seeing a deep split.
     DeepSplitStopped,
@@ -194,6 +195,9 @@ pub struct Store {
     db: DB,
     // Thread-safe chain state for use by ChainStore
     genesis_blockhash: Arc<RwLock<Option<BlockHash>>>,
+    /// The chain the shares mine, which decides how an output gets its
+    /// coinbase root (`add_sharechain_txs`).
+    chain: Chain,
     /// The chain's share-chain depths, which size pruning and the reorg
     /// depth limit.
     depths: ChainDepths,
@@ -345,6 +349,7 @@ impl Store {
             db,
             // Initialise chain state fields
             genesis_blockhash: Arc::new(RwLock::new(None)),
+            chain: Chain::Bitcoin,
             depths: ChainDepths::BITCOIN,
             chain_work_rule: ChainWorkRule::WithUncles,
             refused_reorgs: Mutex::new(HashMap::new()),
@@ -634,10 +639,12 @@ impl Store {
     }
 
     /// Size the prune depth, prune target and reorg depth limit by `chain`'s
-    /// own depths ([`ChainDepths::for_chain`]), and count chain work by its
-    /// rule ([`ChainWorkRule::for_chain`]). A new store uses Bitcoin's; a
-    /// Bitcoin Cash node sets its own before anything reads them.
-    pub fn with_chain(mut self, chain: crate::config::Chain) -> Self {
+    /// own depths ([`ChainDepths::for_chain`]), count chain work by its rule
+    /// ([`ChainWorkRule::for_chain`]) and give outputs their coinbase root by
+    /// its transactions. A new store uses Bitcoin's; a Bitcoin Cash node sets
+    /// its own before anything reads or writes them.
+    pub fn with_chain(mut self, chain: Chain) -> Self {
+        self.chain = chain;
         self.depths = ChainDepths::for_chain(chain);
         self.chain_work_rule = ChainWorkRule::for_chain(chain);
         self
@@ -720,7 +727,7 @@ impl Store {
     /// a reorg-floor refusal, or a deep-split stop.
     ///
     /// Leaf locks are acquired separately so no two locks are ever held at the
-    /// same time.
+    /// same time, and none is held while the store is read.
     pub fn header_sync_refusal(
         &self,
         blockhashes: &[BlockHash],
@@ -730,15 +737,22 @@ impl Store {
             return HeaderSyncRefusal::DeepSplitStopped;
         }
         let last = blockhashes.last();
-        let (trusted_any, trusted_last) = {
+        let trusted_refused: Vec<&BlockHash> = {
             let refused = self
                 .refused_trusted_share_blocks
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let any = blockhashes.iter().any(|hash| refused.contains(hash));
-            let is_last = last.is_some_and(|hash| refused.contains(hash));
-            (any, is_last)
+            blockhashes
+                .iter()
+                .filter(|hash| refused.contains(*hash))
+                .collect()
         };
+        let on_refused_branch: Vec<&BlockHash> = trusted_refused
+            .into_iter()
+            .filter(|hash| !self.is_uncle_beside_trusted_share(hash))
+            .collect();
+        let trusted_any = !on_refused_branch.is_empty();
+        let trusted_last = last.is_some_and(|hash| on_refused_branch.contains(&hash));
         let (reorg_any, reorg_last) = {
             let refused = self
                 .refused_reorgs
@@ -755,6 +769,32 @@ impl Store {
         } else {
             HeaderSyncRefusal::None
         }
+    }
+
+    /// Whether `blockhash`, a block refused for a trusted share, is a second
+    /// share at a trusted height with a parent that is not refused.
+    ///
+    /// Honest peers serve such a share as an uncle of the trusted chain, so it
+    /// says nothing about the peer. A share on top of it has a refused parent
+    /// and counts. An honest peer holds one only if the chain lost two shares
+    /// in a row from exactly that height.
+    fn is_uncle_beside_trusted_share(&self, blockhash: &BlockHash) -> bool {
+        let is_at_trusted_height = self
+            .get_block_metadata(blockhash)
+            .ok()
+            .and_then(|metadata| metadata.expected_height)
+            .is_some_and(|height| self.conflicts_with_trusted_share_at_height(height, blockhash));
+        if !is_at_trusted_height {
+            return false;
+        }
+        let Ok(Some(header)) = self.get_share_header(blockhash) else {
+            return false;
+        };
+        !self
+            .refused_trusted_share_blocks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&header.prev_share_blockhash)
     }
 
     /// Publish `status` to the store's deep-split state and, when enabled, the
@@ -829,14 +869,12 @@ impl Store {
     /// share's owner: a Bitcoin Cash genesis pays a P2PKH share owner, a
     /// Bitcoin one a taproot program. `None` for a store without a genesis.
     /// For tools that open a store without a node config.
-    pub fn stored_chain(&self) -> Option<crate::config::Chain> {
+    pub fn stored_chain(&self) -> Option<Chain> {
         let genesis = self.get_confirmed_at_height(0).ok()?;
         let header = self.get_share_header(&genesis).ok()??;
         Some(match header.miner_address {
-            p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh(_) => {
-                crate::config::Chain::BitcoinCash
-            }
-            p2poolv2_wallet::share_owner::ShareOwner::Taproot(_) => crate::config::Chain::Bitcoin,
+            p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh(_) => Chain::BitcoinCash,
+            p2poolv2_wallet::share_owner::ShareOwner::Taproot(_) => Chain::Bitcoin,
         })
     }
 
@@ -1349,6 +1387,7 @@ mod tests {
     use crate::test_utils::multiplied_compact_target_as_work;
     use bitcoin::consensus;
     use bitcoin::hashes::Hash;
+    use rocksdb::DBCompressionType;
     use tempfile::tempdir;
 
     /// A store set up by this build reopens: `setup_genesis` writes the
@@ -1902,6 +1941,68 @@ mod tests {
         assert_eq!(hashes.len(), 2);
         assert!(hashes.contains(&hash1));
         assert!(hashes.contains(&hash2));
+    }
+
+    /// RocksDB before 11.5.0 wrote Snappy.
+    #[test]
+    fn test_store_reads_what_snappy_compressed() {
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path().to_str().unwrap();
+        let mut options = RocksDbOptions::default();
+        options.set_compression_type(DBCompressionType::Snappy);
+        let shares = ColumnFamilyDescriptor::new(ColumnFamily::Share, options);
+        let db = DB::open_cf_descriptors(&Store::db_options(), path, [shares]).unwrap();
+        let share_cf = db.cf_handle(&ColumnFamily::Share).unwrap();
+        db.put_cf(&share_cf, b"key", [7; 100_000]).unwrap();
+        db.flush_cf(&share_cf).unwrap();
+        assert!(db.live_files().unwrap()[0].size < 50_000);
+        drop(share_cf);
+        drop(db);
+
+        let store = Store::new(path.to_string(), false).unwrap();
+        let share_cf = store.db.cf_handle(&ColumnFamily::Share).unwrap();
+        let value = store.db.get_cf(&share_cf, b"key").unwrap().unwrap();
+        assert!(value == [7; 100_000]);
+    }
+
+    /// RocksDB writes LZ4 since 11.5.0.
+    #[test]
+    fn test_store_reads_what_lz4_compressed() {
+        let temp_dir = tempdir().unwrap();
+        let path = temp_dir.path().to_str().unwrap();
+        let mut options = RocksDbOptions::default();
+        options.set_compression_type(DBCompressionType::Lz4);
+        let shares = ColumnFamilyDescriptor::new(ColumnFamily::Share, options);
+        let db = DB::open_cf_descriptors(&Store::db_options(), path, [shares]).unwrap();
+        let share_cf = db.cf_handle(&ColumnFamily::Share).unwrap();
+        db.put_cf(&share_cf, b"key", [7; 100_000]).unwrap();
+        db.flush_cf(&share_cf).unwrap();
+        assert!(db.live_files().unwrap()[0].size < 50_000);
+        drop(share_cf);
+        drop(db);
+
+        let store = Store::new(path.to_string(), false).unwrap();
+        let share_cf = store.db.cf_handle(&ColumnFamily::Share).unwrap();
+        let value = store.db.get_cf(&share_cf, b"key").unwrap().unwrap();
+        assert!(value == [7; 100_000]);
+    }
+
+    #[test]
+    fn test_other_compressions_are_not_built_in() {
+        let temp_dir = tempdir().unwrap();
+        let mut options = Store::db_options();
+
+        options.set_compression_type(DBCompressionType::Zstd);
+        let refusal = DB::open(&options, temp_dir.path()).unwrap_err();
+        assert!(refusal.to_string().contains("not linked"), "{refusal}");
+
+        options.set_compression_type(DBCompressionType::Zlib);
+        let refusal = DB::open(&options, temp_dir.path()).unwrap_err();
+        assert!(refusal.to_string().contains("not linked"), "{refusal}");
+
+        options.set_compression_type(DBCompressionType::Bz2);
+        let refusal = DB::open(&options, temp_dir.path()).unwrap_err();
+        assert!(refusal.to_string().contains("not linked"), "{refusal}");
     }
 
     /// Open the store at `path` writable as a bare RocksDB database, every

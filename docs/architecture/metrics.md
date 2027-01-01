@@ -80,7 +80,7 @@ series count bounded:
 |---|---|---|---|
 | `shares_accepted_total` | counter | actor | Accepted share count |
 | `accepted_difficulty_total` | counter | actor | Sum of accepted share difficulty |
-| `shares_rejected_total` | counter | actor | Rejected share count |
+| `shares_rejected_total` | counter | actor | Submissions the node refused, for any reason: below the channel's target, stale, duplicate, or with a wrong job, time or version |
 | `stale_shares_dropped_total` | counter | actor (emission worker) | Found shares dropped before reaching the share chain (see below) |
 | `best_share` / `best_share_ever` | gauge | actor | Highest true difficulty (session / all-time) |
 | `pool_difficulty` | gauge | scrape-time fill from job tracker | Current pool share difficulty (the newest prepared notify's ASERT target); 0.0 until the first notify |
@@ -260,11 +260,14 @@ share chain, its chain work at the confirmed tip less that at the share of
 the last accepted find (or genesis). The node reads it at startup, so work
 already done survives a restart, and the verifier after each find it
 records. A find has no share when its hash met a minimum-difficulty target and
-was too weak for one, which is ordinary on chipnet. Such a find is passed over
-when a find at a greater Bitcoin Cash height has its share. When the newest
-find has none, the counter starts at zero with a warning, and in a running
-node it goes on as counted: counting back past that find would overstate the
-effort. Uncles are excluded so it tracks the
+was too weak for one, which is ordinary on chipnet. The work then counts from
+the height the share chain had just after that find reset the counter, kept
+beside its effort snapshot (store schema 14b).
+A find without a share from before this height was kept is passed over when a
+find at a greater Bitcoin Cash height has a share or a kept height. When it
+is the newest find, the counter starts at zero with a warning, and in a
+running node it goes on as counted: counting back past that find would
+overstate the effort. Uncles are excluded so it tracks the
 same confirmed-chain work basis as `sharechain_work_total`.
 `network_difficulty` is the
 mainnet-relative difficulty (`difficulty_float`) of the chain difficulty in

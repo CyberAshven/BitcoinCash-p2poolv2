@@ -10,6 +10,7 @@ use bitcoin::Address;
 use bitcoin::hashes::Hash;
 use bitcoin::{Network, PubkeyHash, ScriptHash, TxOut};
 use p2poolv2_wallet::payout_address::PayoutAddress;
+use p2poolv2_wallet::share_owner::ShareOwner;
 
 /// A coinbase subsidy of 3.125 BCH, in satoshis.
 const SUBSIDY: u64 = 312_500_000;
@@ -109,6 +110,94 @@ fn bitcoin_pays_every_payee_and_bitcoin_cash_uses_the_hybrid_split() {
     );
     assert_eq!(PayoutSplit::for_chain(Chain::BitcoinCash, false), NO_TOKEN);
     assert_eq!(PayoutSplit::for_chain(Chain::BitcoinCash, true), TOKEN);
+}
+
+// A share's own coinbase limit.
+
+/// The limit of `bytes`, which must be one a header can carry.
+fn own_limit(bytes: usize) -> CoinbaseLimit {
+    let limit = CoinbaseLimit::at_most(bytes).unwrap();
+    assert_eq!(limit.bytes(), Some(bytes));
+    limit
+}
+
+#[test]
+fn a_share_without_a_limit_keeps_the_chains() {
+    assert_eq!(NO_TOKEN.within(CoinbaseLimit::NONE), NO_TOKEN);
+}
+
+#[test]
+fn a_limit_lowers_a_no_token_share() {
+    assert_eq!(
+        NO_TOKEN.within(own_limit(6_000)).coinbase_limit(),
+        Some(6_000)
+    );
+}
+
+#[test]
+fn a_limit_below_the_token_shares_lowers_a_token_share() {
+    assert_eq!(TOKEN.within(own_limit(3_000)).coinbase_limit(), Some(3_000));
+}
+
+#[test]
+fn a_limit_above_the_token_shares_leaves_a_token_share() {
+    assert_eq!(TOKEN.within(own_limit(3_500)), TOKEN);
+}
+
+#[test]
+fn a_bitcoin_share_pays_every_payee_whatever_its_limit() {
+    assert_eq!(
+        PayoutSplit::EveryPayee.within(own_limit(500)),
+        PayoutSplit::EveryPayee
+    );
+}
+
+#[test]
+fn six_thousand_bytes_pay_166_payees_directly_using_the_tree_outputs_bytes() {
+    let (outputs, tree) = split(
+        &rising_weights(166),
+        SUBSIDY,
+        NO_TOKEN.within(own_limit(6_000)),
+    );
+    assert_eq!(outputs.len(), 166);
+    assert!(tree.is_none());
+}
+
+#[test]
+fn six_thousand_bytes_send_payees_past_165_to_the_tree() {
+    let (outputs, tree) = split(
+        &rising_weights(167),
+        SUBSIDY,
+        NO_TOKEN.within(own_limit(6_000)),
+    );
+    assert_eq!(outputs.len(), 165);
+    assert_eq!(tree.as_ref().unwrap().payees().len(), 2);
+    assert_eq!(total(&outputs, &tree), SUBSIDY);
+}
+
+#[test]
+fn the_smallest_limit_still_pays_three_payees_directly() {
+    let (outputs, tree) = split(
+        &rising_weights(1_000),
+        SUBSIDY,
+        NO_TOKEN.within(own_limit(500)),
+    );
+    assert_eq!(outputs.len(), 3);
+    assert_eq!(tree.as_ref().unwrap().payees().len(), 997);
+    assert_eq!(total(&outputs, &tree), SUBSIDY);
+}
+
+#[test]
+fn a_headers_limit_sets_its_split() {
+    let mut header = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .build()
+        .header;
+    header.coinbase_limit = own_limit(2_000);
+    assert_eq!(
+        split_for_share(Chain::BitcoinCash, &header).coinbase_limit(),
+        Some(2_000)
+    );
 }
 
 // Token shares, against T = 3,072 bytes.

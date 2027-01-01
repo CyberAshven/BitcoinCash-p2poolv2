@@ -40,6 +40,7 @@ use bitcoin::{Amount, BlockHash, Denomination, Target};
 use maud::{DOCTYPE, Html, html};
 use out_of_band::ExtraFees;
 use p2poolv2_chart::Distribution;
+use p2poolv2_lib::accounting::stats::worker::OnOldJobs;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
 use p2poolv2_lib::node::trusted_share::{self, DeepSplitStage, DeepSplitStatus, ShareToCopy};
@@ -409,6 +410,9 @@ pub(crate) struct Site {
     pub(crate) donation_bp: u16,
     #[serde(skip)]
     pub(crate) miner_terms: MinerTerms,
+    /// Whether the Help page can read a miner's addresses from a wallet.
+    #[serde(skip)]
+    pub(crate) connects_wallets: bool,
 }
 
 /// The menu bar's pages.
@@ -433,10 +437,6 @@ const TABS: [(Tab, &str, &str); 4] = [
 pub(crate) const HELP: &str = "/dashboard/help";
 /// The settings builder, for who has yet to connect a miner.
 const CONNECT: &str = "/dashboard/help#settings";
-
-/// Where the project takes donations on mainnet, as the landing page shows it.
-pub(crate) const MAINNET_DONATION_ADDRESS: &str =
-    "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq";
 
 /// One step of the trail at the top of a page. The last step is the page
 /// itself and has no link.
@@ -663,6 +663,8 @@ pub(crate) struct WorkerRow {
     /// trailing ten minutes, in hashes per second, or `None` before its
     /// first one (rendered as a dash).
     pub(crate) hashrate: Option<f64>,
+    /// Set while it goes on with an old job although the chain moved on.
+    pub(crate) on_old_jobs: Option<OnOldJobs>,
 }
 
 /// A miner on this node, for the miners page. `/miners` serves the same rows
@@ -2404,8 +2406,25 @@ fn worker_rows(now: u64, workers: &[WorkerRow], hashrate: bool) -> Html {
                 (last_seen(now, worker.last_share_at))
                 span {}
             }
+            @if let Some(on_old_jobs) = &worker.on_old_jobs {
+                p.worker-note { (on_old_jobs_note(now, on_old_jobs)) }
+            }
         }
     }
+}
+
+/// What the owner of a worker that goes on with an old job should know.
+fn on_old_jobs_note(now: u64, on_old_jobs: &OnOldJobs) -> String {
+    let mut note = format!(
+        "Works on an old job. The chain moved on {} and it did not follow: its shares no longer count, and soon none of its work will.",
+        fmt_ago(now, on_old_jobs.since)
+    );
+    if let Some(bytes) = on_old_jobs.coinbase_size {
+        note.push_str(&format!(
+            " The newest job has a coinbase of {bytes} bytes; a device that cannot read that many needs max-coinbase= in its login, which works from share version 3 on."
+        ));
+    }
+    note
 }
 
 pub(crate) fn miners(view: &MinersView) -> Html {
@@ -2435,7 +2454,12 @@ pub(crate) fn miners(view: &MinersView) -> Html {
                             summary.grid-row {
                                 span { (first_rank + index + 1) }
                                 a.addr href=(miner_href(&miner.address)) title=(miner.address) { (miner.address) }
-                                span data-label="Workers" { (miner.workers.iter().filter(|worker| worker.active).count()) " / " (miner.workers.len()) }
+                                span data-label="Workers" {
+                                    (miner.workers.iter().filter(|worker| worker.active).count()) " / " (miner.workers.len())
+                                    @if miner.workers.iter().any(|worker| worker.on_old_jobs.is_some()) {
+                                        " " span.badge-warn { "old job" }
+                                    }
+                                }
                                 span data-label="Hashrate" { (optional(miner.hashrate, fmt_hashrate)) }
                                 span data-label="Work" { (fmt_difficulty(miner.accepted_work as f64)) }
                                 span data-label="Window" { (miner.payout_fraction.map(percent).unwrap_or_else(|| "—".to_string())) }
@@ -2908,7 +2932,6 @@ fn help_page(
                 }
                 p { "Point your SV1 miner at " code { "sv1-listen IP:port" } }
             }
-            @if let Some(network) = badge_network(&site.badge) { (donation_and_fee(site, network)) }
             div.help-section {
                 h2 { "Pages" }
                 ul {
@@ -2950,6 +2973,8 @@ fn help_page(
                 ul {
                     li { code { "/chain_info" } ", " code { "/shares" } ", " code { "/share?hash=" } ", " code { "/share_headers" } }
                     li { code { "/miner?address=" } ": a miner's shares and its part of the next payout" }
+                    li { code { "/share_utxos?address=" } ": the share outputs that carry an address's payout rights" }
+                    li { code { "/share_address?owner=" } ": the share chain address of a wallet's address" }
                     li { code { "/pplns_shares" } ", " code { "/candidates" } ", " code { "/dag" } ", " code { "/transaction" } }
                     li { code { "/hashrate" } ", " code { "/found_blocks" } ", " code { "/miners" } ", " code { "/network" }
                         ", " code { "/peers" } ", " code { "/payouts" } }
@@ -3047,57 +3072,6 @@ fn node_owns_shares(owner: &str) -> Html {
 /// The section of [`node_owns_shares`], which the settings builder links to.
 const SHARE_OWNER_ID: &str = "share-owner";
 
-/// What a miner's payouts are cut by at this Bitcoin Cash node; a Bitcoin node
-/// takes no `donation=`.
-fn donation_and_fee(site: &Site, network: BchShareNetwork) -> Html {
-    let donation_address =
-        (site.miner_terms.donation_address.as_ref()).and_then(|address| address.cashaddr(network));
-    let pays_the_project = donation_address.as_deref() == Some(MAINNET_DONATION_ADDRESS);
-    html! {
-        div.help-section {
-            h2 { "Donation and fee" }
-            p { "P2Pool v2 is free to use. These can come off what your miner earns:" }
-            ul {
-                li {
-                    b { "Donation" }
-                    @if let Some(address) = &donation_address {
-                        ": " (fmt_bp(site.donation_bp)) " of what blocks pay you, unless you choose. "
-                        "It is optional and meant to help maintain the project; it goes to the "
-                        "address this node's operator chose. A miner can set it with "
-                        code { "donation=<percent>" }
-                        " (0 to 10 in steps of 0.5) and can opt out at any time with "
-                        code { "donation=0" } " in the miner user."
-                        (miner_settings::block_to_copy("Donation address of this node", address))
-                    } @else {
-                        ": none. This node has no donation address, and refuses a miner whose user "
-                        "asks for a donation."
-                    }
-                }
-                li {
-                    b { "Fee" }
-                    ": " (fmt_bp(site.node_fee_bp))
-                    (if donation_address.is_some() { " of the rest" } else { " of what blocks pay you" })
-                    ", for this node's operator. "
-                    "Another p2pool v2 node may take another fee, or none. "
-                    "Running your own p2pool v2 node is always recommended."
-                }
-                li {
-                    b { "Pickaxe" }
-                    ", if you mine through it, takes a donation of its own, 1% or more as you set it "
-                    "there. " a href="/dashboard/miners" { "Miners" } " can list it as one more miner."
-                }
-                @if !pays_the_project {
-                    li {
-                        b { "The project" }
-                        " takes direct donations too."
-                        (miner_settings::block_to_copy("The project's donation address (mainnet)", MAINNET_DONATION_ADDRESS))
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// The landing page behind the API login: what the Admin button opens. A node
 /// that has no login shows no such button and lets everybody in.
 pub(crate) fn signin(site: &Site) -> Html {
@@ -3189,7 +3163,6 @@ mod tests {
     use crate::api::node_status::NodeWatch;
     use crate::api::server::AppConfig;
     use axum::http::{HeaderMap, Uri};
-    use p2poolv2_lib::config::{BitcoinCashNetwork, cashaddr};
     use p2poolv2_lib::store::block_tx_metadata::{ChainMembership, Status};
 
     pub(super) fn site() -> Site {
@@ -3205,6 +3178,7 @@ mod tests {
                 takes_coinbase_only: true,
                 ..MinerTerms::default()
             },
+            connects_wallets: false,
         }
     }
 
@@ -4211,6 +4185,33 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_on_an_old_job_is_told_the_size_of_the_coinbase() {
+        let note = on_old_jobs_note(
+            900,
+            &OnOldJobs {
+                since: 600,
+                coinbase_size: Some(6_255),
+            },
+        );
+        assert!(note.contains("moved on 5 min ago"));
+        assert!(note.contains("6255 bytes"));
+        assert!(note.contains("max-coinbase="));
+    }
+
+    #[test]
+    fn a_worker_that_is_not_shown_the_coinbase_is_told_nothing_of_it() {
+        let note = on_old_jobs_note(
+            900,
+            &OnOldJobs {
+                since: 600,
+                coinbase_size: None,
+            },
+        );
+        assert!(note.contains("moved on 5 min ago"));
+        assert!(!note.contains("coinbase"));
+    }
+
+    #[test]
     fn the_layout_marks_the_tab_and_the_trail_without_script() {
         let page = layout(
             &site(),
@@ -4671,51 +4672,19 @@ mod tests {
         assert!(!page.contains("--upstream-user &lt;payout address&gt;.&lt;worker&gt;</code>"));
     }
 
-    /// The page says how to donate and how not to. None of the settings it
-    /// gives to copy sets a donation: that is the miner's own doing.
+    /// It does not describe a donation, and no setting it gives to copy sets
+    /// one.
     #[test]
-    fn the_help_page_explains_the_donation_and_sets_none() {
-        let address = "bchtest:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5e32l2lfu";
-        let donating = Site {
-            donation_bp: 100,
-            node_fee_bp: 50,
-            miner_terms: MinerTerms {
-                donation_address: Some(
-                    cashaddr::decode(address, BitcoinCashNetwork::Chipnet)
-                        .unwrap()
-                        .to_payout_address(),
-                ),
-                ..MinerTerms::default()
-            },
-            ..site()
-        };
+    fn the_help_page_does_not_mention_donation() {
         let choices = Choices::default();
 
-        let page =
-            help_with_settings(&donating, &Loading::default(), "", None, &choices).into_string();
+        let page = help(&site(), "", None).into_string();
+        let answer =
+            help_with_settings(&site(), &Loading::default(), "", None, &choices).into_string();
 
-        assert!(page.contains("settings-answer"));
-        assert!(page.contains("<b>Donation</b>: 1% of what blocks pay you, unless you choose."));
-        assert!(page.contains("donation=&lt;percent&gt;"));
-        assert!(page.contains("donation=0"));
-        assert_eq!(page.matches("donation=").count(), 2);
-        assert!(page.contains(address));
-        assert!(page.contains("<b>Fee</b>: 0.5% of the rest"));
-        assert!(page.contains(MAINNET_DONATION_ADDRESS));
-    }
-
-    /// Such a node refuses `donation=` above 0, so the page must not offer it.
-    #[test]
-    fn a_node_without_a_donation_address_advises_no_donation() {
-        let refusing = Site {
-            donation_bp: 0,
-            ..site()
-        };
-
-        let page = help(&refusing, "", None).into_string();
-
-        assert!(page.contains("<b>Donation</b>: none."));
-        assert!(!page.contains("donation="));
+        assert!(answer.contains("settings-answer"));
+        assert!(!page.to_lowercase().contains("donation"));
+        assert!(!answer.to_lowercase().contains("donation"));
     }
 
     /// Such a node refuses a miner that asks for Coinbase-Only.

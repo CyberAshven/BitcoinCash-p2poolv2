@@ -10,6 +10,7 @@ use p2poolv2_lib::config::{
     BitcoinCashNetwork, Chain, Config, OutOfBandConfig, OutOfBandPreset, Parsed, PoolMode,
     StratumConfig, TemplateSource, parse_payout_address,
 };
+use p2poolv2_lib::node::relay_socket::wallet_relay_proxy;
 use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::out_of_band::bar::BarSettings;
 use p2poolv2_lib::out_of_band::envelope::EnvelopeSettings;
@@ -169,6 +170,7 @@ pub(crate) fn start(
             max_inputs: settings.max_inputs,
             service,
             notes: notes.handle.clone(),
+            wallet_relay_proxy: wallet_relay_proxy(&config.network),
         },
         notes,
     }))
@@ -304,7 +306,40 @@ fn load_or_create_relayer_key(path: &str, network: BitcoinCashNetwork) -> Result
 mod tests {
     use super::*;
     use bitcoin::{NetworkKind, PrivateKey};
+    use p2poolv2_lib::config::example_donation_cashaddr;
+    use p2poolv2_lib::shares::bch_genesis::genesis_for_stratum;
     use p2poolv2_lib::test_utils::TRADE_SELLER_SECRET_KEY;
+
+    /// Without it the pages of a hidden node would connect to the relays of
+    /// the miners' wallets directly.
+    #[tokio::test]
+    async fn a_hidden_node_hands_its_proxy_to_the_wallet_connections() {
+        let network = BitcoinCashNetwork::Regtest;
+        let address = example_donation_cashaddr(network);
+        let mut config = Config::load("../config.sample.toml").unwrap();
+        config.stratum.chain = Chain::BitcoinCash;
+        config.stratum.bitcoin_cash_network = Some(network);
+        config.stratum.bootstrap_address = address.to_string();
+        config.stratum.donation_address = Some(address.to_string());
+        config.network.onion_only = true;
+        config.network.tor_proxy = Some("127.0.0.1:9150".to_string());
+        let config = config.with_bitcoin_cash_network_derived();
+        let genesis = genesis_for_stratum(&config.stratum).unwrap();
+        let (notify, _notified) = mpsc::channel(1);
+
+        let started = start(
+            &config,
+            &config.stratum.clone().parse().unwrap(),
+            Some(network),
+            &genesis.header,
+            CoinbaseSize::default(),
+            notify,
+        )
+        .unwrap()
+        .expect("the service is on by default");
+
+        assert_eq!(started.handles.wallet_relay_proxy, config.network.tor_proxy);
+    }
 
     #[test]
     fn the_relayer_key_is_made_once_and_read_from_its_file() {

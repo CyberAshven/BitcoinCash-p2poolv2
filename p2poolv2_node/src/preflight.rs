@@ -2,7 +2,6 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::signal::ShutdownReason;
 use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError};
 use p2poolv2_api::NodeStage;
 use p2poolv2_lib::config::BitcoinCashNetwork;
@@ -15,9 +14,9 @@ use tracing::{error, info, warn};
 /// What both checks of the node's chain wait for ([`repeat_until_it_passes`]).
 const SHOW_ITS_CHAIN: &str = "show that it is on the right chain";
 
-/// `RPC_INVALID_PARAMETER`, BCHN's answer to `getblockhash` for a height
-/// past its chain's tip.
-const RPC_INVALID_PARAMETER: i32 = -8;
+/// What a node answers to `getblockhash` for a height past its chain's tip:
+/// BCHN -8, BCHD -1 and Knuth -32602, each with "out of range" in its text.
+const HEIGHT_PAST_TIP: [i32; 3] = [-8, -1, -32602];
 
 /// Wait before a node that P2Pool cannot use yet is asked again. Doubles
 /// after each such answer up to `maximum`.
@@ -47,8 +46,7 @@ impl SyncPoll {
 pub enum PreflightError {
     NotSynced,
     Rpc(Box<dyn std::error::Error + Send + Sync>),
-    ShutdownRequested,
-    /// The node in `[bitcoinrpc]` is not BCHN on the configured Bitcoin Cash
+    /// The node in `[bitcoinrpc]` is not on the configured Bitcoin Cash
     /// network. The text says what was found and what to do.
     NotBitcoinCash(String),
 }
@@ -58,10 +56,6 @@ impl std::fmt::Display for PreflightError {
         match self {
             PreflightError::NotSynced => write!(f, "Bitcoin node still in initial block download"),
             PreflightError::Rpc(e) => write!(f, "{e}"),
-            PreflightError::ShutdownRequested => write!(
-                f,
-                "shutdown requested while waiting for Bitcoin node to sync"
-            ),
             PreflightError::NotBitcoinCash(reason) => write!(f, "{reason}"),
         }
     }
@@ -72,7 +66,6 @@ impl std::error::Error for PreflightError {
         match self {
             PreflightError::Rpc(e) => Some(e.as_ref()),
             PreflightError::NotSynced => None,
-            PreflightError::ShutdownRequested => None,
             PreflightError::NotBitcoinCash(_) => None,
         }
     }
@@ -147,7 +140,7 @@ async fn check_bitcoin_cash_chain_name(
 
 /// Refuse a node that lacks Bitcoin Cash's own block on `network`
 /// ([`BitcoinCashNetwork::bch_only_block`]): a Bitcoin, Bitcoin SV or eCash
-/// node, or a BCHN node on another test network. Run once the node has
+/// node, or a node on another test network. Run once the node has
 /// synced, so it has the block. Regtest has no such block and is not checked.
 async fn check_bitcoin_cash_block(
     bitcoind: &BitcoindRpcClient,
@@ -166,23 +159,23 @@ async fn check_bitcoin_cash_block(
         Ok(hash) => Err(PreflightError::NotBitcoinCash(format!(
             "The node in [bitcoinrpc] has block {hash} at height {height}, but Bitcoin Cash \
              {name} has {expected}. The node follows another chain, such as Bitcoin, Bitcoin \
-             SV or eCash. P2Pool will not mine for it: point [bitcoinrpc] at a BCHN node on \
+             SV or eCash. P2Pool will not mine for it: point [bitcoinrpc] at a node on \
              Bitcoin Cash {name}."
         ))),
-        Err(BitcoindRpcError::RpcError {
-            code: RPC_INVALID_PARAMETER,
-            message,
-        }) => Err(PreflightError::NotBitcoinCash(format!(
-            "The node in [bitcoinrpc] has no block at height {height} ({message}), where \
-             Bitcoin Cash {name} has {expected}, although it reports that it has synced. It is \
-             not on Bitcoin Cash {name}: point [bitcoinrpc] at a BCHN node on that network."
-        ))),
+        Err(BitcoindRpcError::RpcError { code, message }) if HEIGHT_PAST_TIP.contains(&code) => {
+            Err(PreflightError::NotBitcoinCash(format!(
+                "The node in [bitcoinrpc] has no block at height {height} ({message}), where \
+                 Bitcoin Cash {name} has {expected}, although it reports that it has synced. It \
+                 is not on Bitcoin Cash {name}, or has only begun to sync. Wait until it has \
+                 that block, or point [bitcoinrpc] at a node on that network."
+            )))
+        }
         Err(error) => Err(PreflightError::Rpc(error.into())),
     }
 }
 
 /// Check, before waiting for the node to sync, that the node in
-/// `[bitcoinrpc]` reports BCHN's chain name for `network`.
+/// `[bitcoinrpc]` reports a Bitcoin Cash node's chain name for `network`.
 pub async fn verify_bitcoin_cash_chain_name(
     bitcoinrpc_config: &BitcoinRpcConfig,
     network: BitcoinCashNetwork,
@@ -211,51 +204,32 @@ pub async fn verify_bitcoin_cash_block(
 /// not end it. A refused login or a node of another chain does not end it
 /// either: both may be put right at that node, and the API that tells the
 /// operator about them would end with the start. The log repeats them, and
-/// `stage` holds what is wrong with the chain. A shutdown ends the wait,
-/// whether it was asked for before this call or during it.
+/// `stage` holds what is wrong with the chain.
 pub async fn wait_for_usable_bitcoin_node(
     bitcoinrpc_config: &BitcoinRpcConfig,
     network: Option<BitcoinCashNetwork>,
     node: watch::Receiver<BitcoinNodeState>,
     poll: SyncPoll,
     stage: &watch::Sender<NodeStage>,
-    mut shutdown_rx: watch::Receiver<ShutdownReason>,
 ) -> Result<(), PreflightError> {
-    let checks = async {
-        wait_for_bitcoin_node_answer(node).await?;
-        // A Bitcoin Cash node mines only for a Bitcoin Cash node on the
-        // configured network: the chain name is checked before waiting for the
-        // node to sync, and a block only Bitcoin Cash has once it has synced.
-        if let Some(network) = network {
-            repeat_until_it_passes(SHOW_ITS_CHAIN, poll, stage, || {
-                verify_bitcoin_cash_chain_name(bitcoinrpc_config, network)
-            })
-            .await;
-        }
-        wait_for_bitcoin_node_synced(bitcoinrpc_config, poll, stage).await?;
-        if let Some(network) = network {
-            repeat_until_it_passes(SHOW_ITS_CHAIN, poll, stage, || {
-                verify_bitcoin_cash_block(bitcoinrpc_config, network)
-            })
-            .await;
-        }
-        Ok(())
-    };
-    tokio::select! {
-        biased;
-        () = shutdown_requested(&mut shutdown_rx) => Err(PreflightError::ShutdownRequested),
-        checked = checks => checked,
-    }
-}
-
-/// Ends once a shutdown is asked for. One asked for before the receiver was
-/// made counts too, which `changed` would not tell: an operator may press
-/// Ctrl-C while the store opens.
-pub(crate) async fn shutdown_requested(shutdown_rx: &mut watch::Receiver<ShutdownReason>) {
-    //* An error means that nobody is left to ask for one.
-    let _ = shutdown_rx
-        .wait_for(|reason| *reason != ShutdownReason::None)
+    wait_for_bitcoin_node_answer(node).await?;
+    // A Bitcoin Cash node mines only for a Bitcoin Cash node on the
+    // configured network: the chain name is checked before waiting for the
+    // node to sync, and a block only Bitcoin Cash has once it has synced.
+    if let Some(network) = network {
+        repeat_until_it_passes(SHOW_ITS_CHAIN, poll, stage, || {
+            verify_bitcoin_cash_chain_name(bitcoinrpc_config, network)
+        })
         .await;
+    }
+    wait_for_bitcoin_node_synced(bitcoinrpc_config, poll, stage).await?;
+    if let Some(network) = network {
+        repeat_until_it_passes(SHOW_ITS_CHAIN, poll, stage, || {
+            verify_bitcoin_cash_block(bitcoinrpc_config, network)
+        })
+        .await;
+    }
+    Ok(())
 }
 
 /// Run `check` until it succeeds, again after each of the waits of `poll`.
@@ -565,6 +539,42 @@ mod tests {
         assert_eq!(above, Duration::from_secs(10));
     }
 
+    #[tokio::test]
+    async fn the_wait_for_a_syncing_node_grows_with_each_answer() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {"initialblockdownload": true},
+                "error": null,
+                "id": 0
+            })))
+            .up_to_n_times(3)
+            .with_priority(1)
+            .mount(&mock_server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {"initialblockdownload": false},
+                "error": null,
+                "id": 0
+            })))
+            .with_priority(2)
+            .mount(&mock_server)
+            .await;
+
+        let poll = SyncPoll {
+            initial: Duration::from_millis(100),
+            maximum: Duration::from_millis(400),
+        };
+        let stage = watch::Sender::new(NodeStage::now(StartStage::WaitingForBitcoinNode));
+        let started = Instant::now();
+        let result = wait_for_bitcoin_node_synced(&bitcoinrpc_config, poll, &stage).await;
+
+        assert!(result.is_ok(), "{result:?}");
+        //* 100, 200 and 400 ms. Three waits of 100 ms would end after 300.
+        assert!(started.elapsed() >= Duration::from_millis(600));
+    }
+
     /// Nothing listens at first, then the node refuses the login, then it
     /// answers.
     #[tokio::test]
@@ -598,59 +608,6 @@ mod tests {
         assert!(wait.await.unwrap().is_ok());
     }
 
-    #[tokio::test]
-    async fn a_shutdown_ends_the_wait() {
-        let (_mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
-        let (_node_tx, node_rx) = watch::channel(BitcoinNodeState::default());
-        let (shutdown_tx, shutdown_rx) = watch::channel(ShutdownReason::None);
-        let stage = watch::Sender::new(NodeStage::now(StartStage::WaitingForBitcoinNode));
-        let wait = tokio::spawn(async move {
-            wait_for_usable_bitcoin_node(
-                &bitcoinrpc_config,
-                None,
-                node_rx,
-                SYNC_POLL,
-                &stage,
-                shutdown_rx,
-            )
-            .await
-        });
-        tokio::task::yield_now().await;
-
-        shutdown_tx.send(ShutdownReason::Signal).unwrap();
-
-        assert!(matches!(
-            wait.await.unwrap(),
-            Err(PreflightError::ShutdownRequested)
-        ));
-    }
-
-    /// The operator pressed Ctrl-C while the store was opening, before the
-    /// wait had its receiver. The signal task has ended by then, so no second
-    /// one would come.
-    #[tokio::test]
-    async fn a_shutdown_from_before_the_wait_ends_it_too() {
-        let (_mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
-        let (_node_tx, node_rx) = watch::channel(BitcoinNodeState::default());
-        let shutdown_tx = watch::Sender::new(ShutdownReason::None);
-        shutdown_tx.send_replace(ShutdownReason::Signal);
-        let stage = watch::Sender::new(NodeStage::now(StartStage::WaitingForBitcoinNode));
-
-        let wait = wait_for_usable_bitcoin_node(
-            &bitcoinrpc_config,
-            None,
-            node_rx,
-            SYNC_POLL,
-            &stage,
-            shutdown_tx.subscribe(),
-        );
-
-        assert!(matches!(
-            timeout(Duration::from_secs(5), wait).await.unwrap(),
-            Err(PreflightError::ShutdownRequested)
-        ));
-    }
-
     /// A node that is busy for a moment at the one question between two waits
     /// must not end a start that may have waited for days.
     #[tokio::test]
@@ -660,7 +617,6 @@ mod tests {
             report: Some(BitcoinNodeReport::default()),
             ..BitcoinNodeState::default()
         });
-        let (_shutdown_tx, shutdown_rx) = watch::channel(ShutdownReason::None);
         let stage = watch::Sender::new(NodeStage::now(StartStage::WaitingForBitcoinNode));
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(503).set_body_string("Work queue depth exceeded"))
@@ -686,7 +642,6 @@ mod tests {
             node_rx,
             FAST_POLL,
             &stage,
-            shutdown_rx,
         )
         .await;
 
@@ -700,7 +655,6 @@ mod tests {
             report: Some(BitcoinNodeReport::default()),
             ..BitcoinNodeState::default()
         });
-        let (_shutdown_tx, shutdown_rx) = watch::channel(ShutdownReason::None);
         let stage = watch::Sender::new(NodeStage::now(StartStage::WaitingForBitcoinNode));
         Mock::given(method("POST"))
             .and(body_partial_json(
@@ -741,7 +695,6 @@ mod tests {
             node_rx,
             FAST_POLL,
             &stage,
-            shutdown_rx,
         )
         .await;
 
@@ -757,7 +710,6 @@ mod tests {
             report: Some(BitcoinNodeReport::default()),
             ..BitcoinNodeState::default()
         });
-        let (_shutdown_tx, shutdown_rx) = watch::channel(ShutdownReason::None);
         let (stage_tx, mut stage_rx) =
             watch::channel(NodeStage::now(StartStage::WaitingForBitcoinNode));
         Mock::given(method("POST"))
@@ -776,7 +728,6 @@ mod tests {
                 node_rx,
                 FAST_POLL,
                 &stage_tx,
-                shutdown_rx,
             )
             .await
         });
@@ -1020,16 +971,49 @@ mod tests {
         assert!(reason.contains("eCash"), "{reason}");
     }
 
+    /// Each node's own answer for a height past its tip.
     #[tokio::test]
     async fn a_node_without_the_block_height_is_refused() {
+        for (code, message) in [
+            (-8, "Block height out of range"),
+            (-1, "Block number out of range"),
+            (-32602, "block height out of range"),
+        ] {
+            let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+            Mock::given(method("POST"))
+                .and(body_partial_json(
+                    serde_json::json!({"method": "getblockhash"}),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "result": null,
+                    "error": {"code": code, "message": message},
+                    "id": 0
+                })))
+                .mount(&mock_server)
+                .await;
+
+            let result =
+                verify_bitcoin_cash_block(&bitcoinrpc_config, BitcoinCashNetwork::Chipnet).await;
+
+            let Err(PreflightError::NotBitcoinCash(reason)) = result else {
+                panic!("{code}: a node without block 115252 was not refused: {result:?}");
+            };
+            assert!(reason.contains("115252"), "{reason}");
+            assert!(reason.contains(message), "{reason}");
+        }
+    }
+
+    /// Another error of the node says nothing about its chain.
+    #[tokio::test]
+    async fn an_error_that_is_not_about_the_height_is_passed_on() {
         let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
         Mock::given(method("POST"))
             .and(body_partial_json(
                 serde_json::json!({"method": "getblockhash"}),
             ))
-            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "result": null,
-                "error": {"code": -8, "message": "Block height out of range"},
+                "error": {"code": -32603, "message": "chain state unavailable"},
                 "id": 0
             })))
             .mount(&mock_server)
@@ -1038,10 +1022,10 @@ mod tests {
         let result =
             verify_bitcoin_cash_block(&bitcoinrpc_config, BitcoinCashNetwork::Chipnet).await;
 
-        let Err(PreflightError::NotBitcoinCash(reason)) = result else {
-            panic!("a node without block 115252 was not refused: {result:?}");
-        };
-        assert!(reason.contains("115252"), "{reason}");
+        assert!(
+            matches!(&result, Err(PreflightError::Rpc(error)) if error.to_string().contains("chain state unavailable")),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]

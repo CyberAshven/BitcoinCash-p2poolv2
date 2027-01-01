@@ -41,6 +41,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::sync::Arc;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tracing::{debug, error, warn};
 
 /// Handles request-response events from the libp2p network.
@@ -60,6 +61,9 @@ use tracing::{debug, error, warn};
 /// need peer-protection middleware.
 pub struct RequestResponseHandler<C: Send + Sync> {
     peer_handles: HashMap<PeerId, PeerHandle<C, SystemTimeProvider>>,
+    /// The tasks behind `peer_handles`, and those of peers that left which
+    /// still finish what they were sent.
+    peer_services: JoinSet<()>,
     max_requests_per_second: u64,
     chain_store_handle: ChainStoreHandle,
     swarm_tx: mpsc::Sender<SwarmSend<C>>,
@@ -126,6 +130,7 @@ impl RequestResponseHandler<ResponseChannel<Message>> {
     ) -> Self {
         Self {
             peer_handles: HashMap::new(),
+            peer_services: JoinSet::new(),
             max_requests_per_second: network_config.max_requests_per_second,
             chain_store_handle,
             swarm_tx,
@@ -270,9 +275,21 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
     /// ConnectionEstablished), the old one is replaced and its task
     /// will exit when the dropped sender closes the channel.
     pub fn add_peer(&mut self, peer_id: PeerId) {
-        let handle =
-            spawn_peer_service(peer_id, self.max_requests_per_second, self.swarm_tx.clone());
+        //* Take the services that ended out of the set, which keeps them until then
+        while self.peer_services.try_join_next().is_some() {}
+        let handle = spawn_peer_service(
+            &mut self.peer_services,
+            peer_id,
+            self.max_requests_per_second,
+            self.swarm_tx.clone(),
+        );
         self.peer_handles.insert(peer_id, handle);
+    }
+
+    /// End the services of all peers, and return when none runs any more.
+    /// Requests they had not answered stay unanswered.
+    pub(crate) async fn stop_peer_services(&mut self) {
+        self.peer_services.shutdown().await;
     }
 
     /// Mark a peer this node reached only through its own Kademlia lookup.
@@ -305,6 +322,16 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
         {
             notes.peer_joined(*peer_id, self.dialed.contains(peer_id));
         }
+    }
+
+    /// The notes service as `peer_id` sees it: none unless its handshake gave
+    /// a message version with this node's out-of-band messages. An older peer
+    /// may ask for notes too, but takes their signatures for bad ones and
+    /// would stop listening to this node.
+    fn notes_for(&self, peer_id: &PeerId) -> Option<NotesHandle> {
+        self.notes
+            .clone()
+            .filter(|_| self.takes_notes.contains(peer_id))
     }
 
     /// Send the block fetcher the share-chain peers, so blocks with no
@@ -510,7 +537,7 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
             share_transaction_pool: self.share_transaction_pool.clone(),
             weak_share_tx: self.weak_share_tx.clone(),
             coinbase_rebuilder: self.coinbase_rebuilder.clone(),
-            notes: self.notes.clone(),
+            notes: self.notes_for(&peer),
         };
 
         let peer_handle = match self.peer_handles.get(&peer) {

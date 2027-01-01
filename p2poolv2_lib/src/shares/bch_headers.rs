@@ -288,6 +288,21 @@ impl BchHeaderRules {
         })
     }
 
+    /// Whether a block at `height` can have `ticks`: each block adds 1 to
+    /// 600, and every block up to the ASERT anchor 600. Above the anchor
+    /// [`Self::required_bits`] gives no nBits for ticks below the anchor's,
+    /// so it cannot refute them.
+    pub fn possible_ticks(&self, height: u32, ticks: i64) -> bool {
+        let blocks = i64::from(height);
+        let least = match self.bits {
+            BitsRule::Asert(asert) if height >= asert.anchor_height => {
+                asert.anchor_ticks() + blocks - i64::from(asert.anchor_height)
+            }
+            BitsRule::Asert(_) | BitsRule::Parent | BitsRule::Unchecked => blocks,
+        };
+        (least..=blocks * BCH_BLOCK_SPACING).contains(&ticks)
+    }
+
     /// The nBits Bitcoin Cash requires of a block on `parent` dated
     /// `header_time`, or `None` where this node does not check it.
     ///

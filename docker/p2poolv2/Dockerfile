@@ -4,21 +4,14 @@
 # provides, and they fail to start with "GLIBC_2.xx not found".
 FROM rust:1.100-slim-trixie AS builder
 
-# Install required build dependencies
+# Install required build dependencies. Every C and C++ library is built from the
+# source in its package, so none is installed here.
 RUN apt-get update && \
     apt-get install -y \
     build-essential \
     clang \
     cmake \
-    git \
-    libbz2-dev \
-    liblz4-dev \
-    libsnappy-dev \
-    libssl-dev \
-    libzmq3-dev \
-    libzstd-dev \
-    pkg-config \
-    zlib1g-dev
+    git
 
 # Create and set working directory
 RUN mkdir -p /p2poolv2
@@ -90,9 +83,9 @@ EXPOSE 3336 \
     46884 \
     6884
 
-# Set sane container defaults
+# Set sane container defaults. RUST_LOG stays unset: it would win over `level`
+# under `[logging]` in the config.
 ENV RUST_BACKTRACE=full \
-    RUST_LOG=debug \
     P2POOL_LOGGING__CONSOLE=1 \
     P2POOL_CONFIG=/etc/p2poolv2/config.toml
 

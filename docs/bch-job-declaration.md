@@ -36,7 +36,11 @@ and [SV2 Job Declaration Protocol](https://stratumprotocol.org/specification/06-
 options of a mining channel's ([Miner options](miner-options.md#stratum-v2)):
 `donation=` chooses the token's donation, or the node's own without it
 ([Donation](miner-options.md#donation)), and `min-payout=` or
-`fee-tolerance=` its payout level. The channel that installs the job must
+`fee-tolerance=` its payout level. `max-coinbase=` sets the coinbase limit
+the declared coinbase must keep, from share version 3 on
+([Coinbase length](miner-options.md#coinbase-length)). A token carries it
+even while the payout list is short, because the list follows the revenue of
+the block the client declares. The channel that installs the job must
 have chosen the same donation (`donation-mismatch`). Allocation has no
 error reply, so a bad option closes the connection, with the reason in the
 node's log.
@@ -65,7 +69,7 @@ the script (the share header's address encoding).
 | same as the donation | Fee address, then the fee in basis points |
 | 8 | Share version and desired version, two `u32` ([Share validation](sharechain/validation.md#share-versions-follow-a-vote)) |
 | 4 | Band cap ([The cap `C`](sharechain/small-miners-design.md#the-cap-c)) |
-| 1 | Payout level, 1 to 7 ([Payout level](miner-options.md#payout-level)) |
+| 1 | Payout level, 1 to 7, in the low three bits ([Payout level](miner-options.md#payout-level)); from share version 3 on the code of the coinbase limit in the five above ([The coinbase limit](sharechain/validation.md#the-coinbase-limit-bitcoin-cash)) |
 | 4 | Weak ratio ([The weak target](sharechain/small-miners-design.md#the-weak-target)) |
 
 A token is at most 255 bytes. Another version, more than 3 uncles, a payout
@@ -109,7 +113,8 @@ is fixed:
 
 The PPLNS outputs follow the [hybrid payout rule](architecture/bch-hybrid-payouts.md)
 at the coinbase limit of a token share or a no-token share, as output 0
-makes the share.
+makes the share, or at the limit the token carries (`max-coinbase=`) when
+that is lower.
 
 ## Rules a declared job must meet
 
@@ -143,7 +148,8 @@ node's log, unless a code is given.
 6. The coinbase is as above: version, sequence, lock time, a Bitcoin Cash
    P2PKH share owner, a valid output 0, a value within BCH's money range,
    and outputs equal to the node's rebuild byte for byte, within the
-   coinbase limit, the template's `max_coinbase_size`. Its parts around the
+   coinbase limit: the template's `max_coinbase_size`, or the limit the
+   token carries when that is lower. Its parts around the
    extranonce are at most 65,535 bytes each, unless the connection
    negotiated `0x4C54`, which carries longer outputs in
    `SetCustomMiningJob.CoinbaseOutputs` chunks.

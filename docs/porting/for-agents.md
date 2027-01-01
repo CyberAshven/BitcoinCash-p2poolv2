@@ -86,12 +86,12 @@ Copy these values. Do not re-derive them from a paraphrase.
 | SV2 large templates extension | `LARGE_TEMPLATES_EXTENSION` | `0x4C54` |
 | SV2 payout outputs extension | `PAYOUT_OUTPUTS_EXTENSION` | `0x5052` |
 | Verify anchor depth | `MAX_VERIFY_ANCHOR_DEPTH` | 100 shares |
-| Message version, and the oldest still read | `BCH_MESSAGE_VERSION`, `BCH_MIN_MESSAGE_VERSION` | 2, 1 |
+| Message version, and the oldest still read | `BCH_MESSAGE_VERSION`, `BCH_MIN_MESSAGE_VERSION` | 3, 1 |
 | Handshake with the message version | `HANDSHAKE_WITH_MESSAGE_VERSION` | message type 17 |
 | Message tag (fixed) | `BCH_MESSAGES_TAG` | `messages-by-handshake` |
-| Out-of-band claim (optional, message version 2) | `CLAIM_VERSION`, `CLAIM_BYTES` | 1, 50 bytes signed |
+| Out-of-band claim (optional, message version 3) | `CLAIM_VERSION`, `CLAIM_BYTES` | 1, 50 bytes; the signature is over a line of text (02, section 6.16) |
 | Share version vote | `SHARE_VERSION_VOTE_DEPTH`, `SHARE_VERSION_VOTE_SPAN`, `SHARE_VERSION_ACTIVATION_PERCENT` | 25920, 2592, 60 |
-| Share versions | `BCH_SHARE_VERSION`, `MAX_SUPPORTED_SHARE_VERSION` | 1, 2 |
+| Share versions | `BCH_SHARE_VERSION`, `MAX_SUPPORTED_SHARE_VERSION` | 1, 4 |
 
 Also copy the outputs of these tests, and require the same outputs before
 writing the next section. The inputs are the arguments in each test; the
@@ -104,7 +104,8 @@ expected values are the `assert_eq!` lines.
 | Band step | `lib/shares/band.rs` |
 | Weak ratio step | `lib/shares/weak.rs` |
 | Message bytes | `lib/node/messages/tests.rs`, the `wire_vector_*` tests: every frame of [02](spec/02-wire-messages.md) section 11, also in [vectors/wire.json](vectors/wire.json) |
-| Out-of-band claims (optional, message version 2) | `lib/out_of_band/note/tests.rs`, the `claim_vector_*` tests, also in [vectors/out_of_band.json](vectors/out_of_band.json) |
+| Out-of-band claims (optional, message version 3) | `lib/out_of_band/note/tests.rs`, the `claim_vector_*` tests, also in [vectors/out_of_band.json](vectors/out_of_band.json) |
+| Share transactions signed as a line of text (share version 4) | `lib/shares/bch_message_spend/tests.rs`, one test for each transaction in [vectors/message_spends.json](vectors/message_spends.json) |
 | Protocol string changes when a rule tag changes | `lib/node/behaviour/request_response.rs` |
 
 The share genesis is `shares/bch_genesis.rs`, `build`. Copy the header bytes

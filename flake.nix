@@ -31,8 +31,7 @@
         # adopt rust toolchain from rust-toolchain.toml file
         rust = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
 
-        # Native build inputs: tools needed at build time (pkg-config propagates
-        # CFLAGS/LDFLAGS for the libraries below)
+        # Native build inputs: tools needed at build time
         nativeBuildInputs = with pkgs; [
           pkg-config
         ];
@@ -42,26 +41,20 @@
         # LIBCLANG_PATH explicitly in the shellHook.
         libclang = pkgs.llvmPackages.libclang;
 
-        # Build inputs: shared libraries the workspace links against
-        buildInputs = with pkgs; [
+        # Build inputs: libraries of the system.  The crates bring the source of
+        # all that the workspace links against, RocksDB with LZ4 and Snappy too.
+        buildInputs = [
           libclang
-          openssl
-          rocksdb
-          zlib
-          snappy
-          zstd
-          zeromq
         ];
 
         craneLib = (crane.mkLib pkgs).overrideToolchain rust;
 
-        # craneLib.filterCargoSources only keeps .rs and .toml files by default.
-        # Include .dat genesis files so include_bytes! can find them at build time.
-        datFilter = path: _type: builtins.match ".*\\.dat$" path != null;
-        cargoAndDat = path: type: (craneLib.filterCargoSources path type) || (datFilter path type);
+        # All committed files.  crane's own filter keeps Rust and Cargo files only,
+        # and the crates also include others at build time: genesis blocks, the
+        # dashboard's stylesheets, fonts and logos, a table, a contract.  With a
+        # name, so that the folder is called the same in each build step.
         src = pkgs.lib.cleanSourceWith {
           src = ./.;
-          filter = cargoAndDat;
           name = "p2poolv2-source";
         };
 

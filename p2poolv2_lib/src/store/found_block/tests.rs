@@ -505,6 +505,165 @@ fn test_read_only_open_reads_found_blocks_with_effort() {
     assert_eq!(read_only.get_found_blocks().unwrap(), vec![expected]);
 }
 
+/// The height kept with an effort snapshot is the share chain's at the reset:
+/// it stays when the chain grows and survives reopening the store. A block
+/// without a snapshot has none.
+#[test]
+fn test_effort_reset_height_is_the_confirmed_height_at_the_reset() {
+    let temp_dir = tempdir().unwrap();
+    let path = temp_dir.path().to_str().unwrap().to_string();
+    let store = Store::new(path.clone(), false).unwrap();
+    let genesis = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let share1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe9695792)
+        .build();
+    store.push_to_confirmed_chain(&share1).unwrap();
+    let block = accepted_block(100);
+    let snapshot = EffortSnapshot {
+        work: 460.5,
+        network_difficulty: Some(447_000.0),
+    };
+    assert!(store.record_accepted_found_block(&block).unwrap());
+    assert_eq!(
+        store
+            .get_effort_reset_height(&block.bitcoin_blockhash)
+            .unwrap(),
+        None
+    );
+
+    store
+        .set_accepted_found_block_effort(&block.bitcoin_blockhash, snapshot)
+        .unwrap();
+    let share2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share1.block_hash().to_string())
+        .nonce(0xe9695793)
+        .build();
+    store.push_to_confirmed_chain(&share2).unwrap();
+    assert_eq!(store.get_top_confirmed_height().unwrap(), 2);
+    drop(store);
+
+    let store = Store::new(path, false).unwrap();
+    assert_eq!(
+        store
+            .get_effort_reset_height(&block.bitcoin_blockhash)
+            .unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        store
+            .get_accepted_found_block_effort(&block.bitcoin_blockhash)
+            .unwrap(),
+        Some(snapshot)
+    );
+}
+
+/// Without a share chain there is no height to keep, and the snapshot is
+/// written all the same.
+#[test]
+fn test_effort_snapshot_without_a_share_chain_has_no_reset_height() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let block = accepted_block(100);
+    let snapshot = EffortSnapshot {
+        work: 460.5,
+        network_difficulty: Some(447_000.0),
+    };
+    assert!(store.record_accepted_found_block(&block).unwrap());
+
+    store
+        .set_accepted_found_block_effort(&block.bitcoin_blockhash, snapshot)
+        .unwrap();
+
+    assert_eq!(
+        store
+            .get_effort_reset_height(&block.bitcoin_blockhash)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .get_accepted_found_block_effort(&block.bitcoin_blockhash)
+            .unwrap(),
+        Some(snapshot)
+    );
+}
+
+/// A height of the share chain that cannot be read costs that height alone:
+/// the snapshot is written all the same.
+#[test]
+fn test_effort_snapshot_is_kept_when_the_confirmed_height_is_unreadable() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let block_height = store.db.cf_handle(&ColumnFamily::BlockHeight).unwrap();
+    store
+        .db
+        .put_cf(&block_height, "meta:top_confirmed_height", [1u8])
+        .unwrap();
+    assert!(matches!(
+        store.get_top_confirmed_height(),
+        Err(StoreError::Serialization(_))
+    ));
+    let block = accepted_block(100);
+    let snapshot = EffortSnapshot {
+        work: 460.5,
+        network_difficulty: Some(447_000.0),
+    };
+    assert!(store.record_accepted_found_block(&block).unwrap());
+
+    store
+        .set_accepted_found_block_effort(&block.bitcoin_blockhash, snapshot)
+        .unwrap();
+
+    assert_eq!(
+        store
+            .get_effort_reset_height(&block.bitcoin_blockhash)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .get_accepted_found_block_effort(&block.bitcoin_blockhash)
+            .unwrap(),
+        Some(snapshot)
+    );
+}
+
+/// A share whose row cannot be read is a fault of the store and not a find
+/// without a share: the height kept at the reset does not stand in for it.
+#[tokio::test]
+async fn test_effort_seed_fails_on_an_undecodable_share_row_of_a_found_block() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let shares = build_confirmed_test_chain(&chain_store_handle, 3).await;
+    let store = chain_store_handle.store_handle().store();
+    let mut block = accepted_block(100);
+    block.share_blockhash = shares[2].block_hash();
+    let snapshot = EffortSnapshot {
+        work: 460.5,
+        network_difficulty: None,
+    };
+    assert!(store.record_accepted_found_block(&block).unwrap());
+    store
+        .set_accepted_found_block_effort(&block.bitcoin_blockhash, snapshot)
+        .unwrap();
+    let block_metadata = store.db.cf_handle(&ColumnFamily::BlockMetadata).unwrap();
+    store
+        .db
+        .put_cf(
+            &block_metadata,
+            encode::serialize(&block.share_blockhash),
+            [0xff],
+        )
+        .unwrap();
+
+    let result = chain_store_handle.work_since_last_block();
+
+    assert!(matches!(result, Err(StoreError::Serialization(_))));
+}
+
 /// An accepted block at `bitcoin_height` whose hash is that height's low
 /// byte repeated.
 fn accepted_block(bitcoin_height: u64) -> FoundBlock {

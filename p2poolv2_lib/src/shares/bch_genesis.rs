@@ -13,6 +13,7 @@
 use crate::accounting::payout::payout_levels::GENESIS_PAYOUT_LEVEL;
 use crate::config::{BitcoinCashNetwork, Chain, StratumConfig};
 use crate::shares::band::GENESIS_BAND_CAP;
+use crate::shares::coinbase_limit::CoinbaseLimit;
 use crate::shares::coinbase_proof::CoinbaseProof;
 use crate::shares::genesis;
 use crate::shares::share_block::{ShareBlock, ShareHeader, ShareTransaction};
@@ -98,6 +99,7 @@ pub fn build(network: BchShareNetwork) -> Result<ShareBlock, Box<dyn Error + Sen
         wanted_bits: anchor_bits,
         band_cap: GENESIS_BAND_CAP,
         payout_level: GENESIS_PAYOUT_LEVEL,
+        coinbase_limit: CoinbaseLimit::NONE,
         weak_ratio: GENESIS_WEAK_RATIO,
         weak_count: 0,
         weak_asking: 0,

@@ -1,9 +1,17 @@
 use super::*;
+use crate::config::BitcoinCashNetwork;
+use crate::shares::bch_message_spend::{LineChain, ShareCoin};
+use crate::shares::bch_trade::Coin;
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
-use crate::test_utils::{TestShareBlockBuilder, coinbase_outpoint, test_funding_transaction};
+use crate::test_utils::{
+    TestShareBlockBuilder, coinbase_outpoint, give_with_a_signed_line, test_funding_transaction,
+};
+use bitcoin::Amount;
+use bitcoin::consensus::encode::deserialize_hex;
 use bitcoin::hashes::Hash;
 use bitcoin::pow::Work;
-use tempfile::tempdir;
+use serde_json::Value;
+use tempfile::{TempDir, tempdir};
 
 #[test]
 fn test_outpoint_key_is_txid_hex_colon_index() {
@@ -118,6 +126,73 @@ fn test_get_tx_with_output_origins_reports_coinbase_root_at_block_height() {
             coinbase_root: CoinbaseRoot::Height(7),
         }
     );
+}
+
+/// A coinbase output's spendable heights are the first and the last at which
+/// `check_prevouts` accepts a share that spends it.
+#[test]
+fn test_spendable_heights_are_the_ends_of_what_check_prevouts_accepts() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let block = TestShareBlockBuilder::new().build();
+    let mut batch = Store::get_write_batch();
+    let metadata = store
+        .add_sharechain_txs(&block.transactions, 7, &mut batch)
+        .unwrap();
+    store.commit_batch(batch).unwrap();
+    let outpoint = OutPoint::new(metadata[0].txid, 0);
+    let (output, output_origin) = store.get_output_with_origin(&outpoint).unwrap();
+    let depths = ChainDepths::BITCOIN_CASH;
+    let check_at = |spending_height: u32| {
+        store
+            .check_prevouts(
+                &[outpoint],
+                spending_height,
+                spending_height.saturating_sub(depths.payout_depth as u32),
+                depths.coinbase_maturity,
+            )
+            .unwrap()
+    };
+
+    let first = output_origin.first_spendable_height(depths).unwrap();
+    let last = output_origin.last_spendable_height(depths).unwrap();
+
+    assert_eq!(output, block.transactions[0].output[0]);
+    assert!(matches!(
+        check_at(first - 1),
+        PrevoutCheck::Rejected(PrevoutRejection::ImmatureCoinbase { .. })
+    ));
+    assert_eq!(check_at(first), PrevoutCheck::Accepted);
+    assert_eq!(check_at(last), PrevoutCheck::Accepted);
+    assert!(matches!(
+        check_at(last + 1),
+        PrevoutCheck::Rejected(PrevoutRejection::CoinbaseRootTooOld { .. })
+    ));
+}
+
+/// Only a coinbase output has to mature, and an output whose root is not
+/// known has no height at which it may be spent.
+#[test]
+fn test_spendable_heights_without_a_coinbase_or_a_root() {
+    let depths = ChainDepths::BITCOIN_CASH;
+    let traded = OutputOrigin {
+        is_coinbase: false,
+        coinbase_root: CoinbaseRoot::Height(7),
+    };
+    let rootless = OutputOrigin {
+        is_coinbase: true,
+        coinbase_root: CoinbaseRoot::Unknown,
+    };
+
+    assert_eq!(traded.coinbase_root_height(), Some(7));
+    assert_eq!(traded.first_spendable_height(depths), None);
+    assert_eq!(
+        traded.last_spendable_height(depths),
+        Some(7 + depths.payout_depth as u32)
+    );
+    assert_eq!(rootless.coinbase_root_height(), None);
+    assert_eq!(rootless.first_spendable_height(depths), None);
+    assert_eq!(rootless.last_spendable_height(depths), None);
 }
 
 /// A spending transaction's outputs are not coinbase and inherit the
@@ -2388,6 +2463,216 @@ fn test_unknown_coinbase_root_propagates_and_is_rejected() {
         store.check_prevouts(&[first_outpoint], 600, 0, 0).unwrap(),
         PrevoutCheck::Rejected(PrevoutRejection::UnknownCoinbaseRoot(first_outpoint))
     );
+}
+
+/// A store that holds two shares, mined at heights 500 and 100.
+struct TwoShares {
+    store: Store,
+    shares: [ShareCoin; 2],
+    _directory: TempDir,
+}
+
+impl TwoShares {
+    fn on(chain: Chain) -> Self {
+        let directory = tempdir().unwrap();
+        let path = directory.path().to_str().unwrap().to_string();
+        let store = Store::new(path, false).unwrap().with_chain(chain);
+        let mined = |units, height| {
+            let coinbase = test_funding_transaction(OutPoint::null(), units);
+            let coin = Coin {
+                outpoint: OutPoint::new(coinbase.compute_txid(), 0),
+                value: Amount::from_sat(units),
+            };
+            let mut batch = Store::get_write_batch();
+            store
+                .add_sharechain_txs(&[ShareTransaction(coinbase)], height, &mut batch)
+                .unwrap();
+            store.commit_batch(batch).unwrap();
+            ShareCoin { coin, height }
+        };
+        let shares = [mined(1_000_000, 500), mined(2_000_000, 100)];
+        Self {
+            store,
+            shares,
+            _directory: directory,
+        }
+    }
+
+    /// `shares` given away in one transaction, signed as a line.
+    fn gift_of(shares: &[ShareCoin]) -> Transaction {
+        let chain = LineChain {
+            network: BitcoinCashNetwork::Chipnet,
+            genesis: BlockHash::all_zeros(),
+        };
+        give_with_a_signed_line(shares, &chain)
+    }
+
+    /// The roots of the outputs of `transaction`, stored in a share of height
+    /// 600 after the transactions `before` it.
+    fn roots_of(&self, before: &[Transaction], transaction: Transaction) -> Vec<CoinbaseRoot> {
+        let txid = transaction.compute_txid();
+        let outputs = transaction.output.len() as u32;
+        let transactions: Vec<ShareTransaction> = before
+            .iter()
+            .cloned()
+            .chain([transaction])
+            .map(ShareTransaction)
+            .collect();
+        let mut batch = Store::get_write_batch();
+        self.store
+            .add_sharechain_txs(&transactions, 600, &mut batch)
+            .unwrap();
+        self.store.commit_batch(batch).unwrap();
+        (0..outputs)
+            .map(|vout| {
+                let outpoint = OutPoint::new(txid, vout);
+                let (_, origin) = self.store.get_output_with_origin(&outpoint).unwrap();
+                origin.coinbase_root
+            })
+            .collect()
+    }
+}
+
+/// The young share is not dragged down to the old one's expiry.
+#[test]
+fn shares_moved_with_a_signed_line_keep_their_own_roots() {
+    let node = TwoShares::on(Chain::BitcoinCash);
+    let gift = TwoShares::gift_of(&node.shares);
+    assert_eq!(
+        node.roots_of(&[], gift),
+        [CoinbaseRoot::Height(500), CoinbaseRoot::Height(100)]
+    );
+}
+
+/// A node that started late has no row for the one it never fetched. The other
+/// one still has its own root, and shares that spend it are valid.
+#[test]
+fn a_share_the_store_lacks_hides_only_its_own_root() {
+    let node = TwoShares::on(Chain::BitcoinCash);
+    let [known, mut lacking] = node.shares;
+    lacking.coin.outpoint = OutPoint::new(Txid::from_byte_array([0x42; 32]), 0);
+    assert_eq!(
+        node.roots_of(&[], TwoShares::gift_of(&[known, lacking])),
+        [CoinbaseRoot::Height(500), CoinbaseRoot::Unknown]
+    );
+}
+
+/// The second gift spends outputs the store has not committed yet.
+#[test]
+fn shares_moved_twice_in_one_share_keep_their_own_roots() {
+    let node = TwoShares::on(Chain::BitcoinCash);
+    let first = TwoShares::gift_of(&node.shares);
+    let txid = first.compute_txid();
+    let given = [(0, 500), (1, 100)].map(|(vout, height)| ShareCoin {
+        coin: Coin {
+            outpoint: OutPoint::new(txid, vout),
+            value: first.output[vout as usize].value,
+        },
+        height,
+    });
+    assert_eq!(
+        node.roots_of(&[first], TwoShares::gift_of(&given)),
+        [CoinbaseRoot::Height(500), CoinbaseRoot::Height(100)]
+    );
+}
+
+/// No share may hold such a line, and no output has an input of its own.
+#[test]
+fn a_signed_line_with_another_number_of_outputs_takes_the_oldest_root() {
+    let node = TwoShares::on(Chain::BitcoinCash);
+    let mut one_less = TwoShares::gift_of(&node.shares);
+    one_less.output.pop();
+    let mut one_more = TwoShares::gift_of(&node.shares);
+    one_more.output.push(one_less.output[0].clone());
+    let oldest = CoinbaseRoot::Height(100);
+    assert_eq!(node.roots_of(&[], one_less), [oldest]);
+    assert_eq!(node.roots_of(&[], one_more), [oldest, oldest, oldest]);
+}
+
+/// Two shares in one transaction signed with a key mix their units, whatever
+/// the number of outputs.
+#[test]
+fn shares_moved_without_a_line_take_the_oldest_root() {
+    let node = TwoShares::on(Chain::BitcoinCash);
+    let mut transfer = TwoShares::gift_of(&node.shares);
+    transfer.input[0].script_sig = bitcoin::ScriptBuf::new();
+    let oldest = CoinbaseRoot::Height(100);
+    assert_eq!(node.roots_of(&[], transfer), [oldest, oldest]);
+}
+
+/// Bitcoin mode has no lines, so the same bytes are a transaction like any
+/// other there.
+#[test]
+fn on_bitcoin_the_bytes_of_a_signed_line_take_the_oldest_root() {
+    let node = TwoShares::on(Chain::Bitcoin);
+    let gift = TwoShares::gift_of(&node.shares);
+    let oldest = CoinbaseRoot::Height(100);
+    assert_eq!(node.roots_of(&[], gift), [oldest, oldest]);
+}
+
+/// The published share transaction `name`, stored on top of the outputs it
+/// spends: the roots its own outputs get, and those the vector gives them.
+fn stored_and_published_roots(group: &str, name: &str) -> [Vec<CoinbaseRoot>; 2] {
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../../docs/porting/vectors/message_spends.json"
+    ))
+    .unwrap();
+    let vector = &vectors[group][name];
+    let height = |height: &Value| CoinbaseRoot::Height(height.as_u64().unwrap() as u32);
+    let node = TwoShares::on(Chain::BitcoinCash);
+    let outputs_cf = node.store.db.cf_handle(&ColumnFamily::Outputs).unwrap();
+    vector["spent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .for_each(|spent| {
+            let txid: Txid = spent["txid"].as_str().unwrap().parse().unwrap();
+            let script = bitcoin::ScriptBuf::from_hex(spent["script"].as_str().unwrap()).unwrap();
+            let stored = StoredTxOut {
+                tx_out: bitcoin::TxOut {
+                    value: Amount::from_sat(spent["value"].as_u64().unwrap()),
+                    script_pubkey: script,
+                },
+                is_coinbase: false,
+                coinbase_root: height(&spent["height"]),
+            };
+            let key = outpoint_key(&txid, spent["vout"].as_u64().unwrap() as u32);
+            let row = consensus::serialize(&stored);
+            node.store
+                .db
+                .put_cf(&outputs_cf, key.as_bytes(), row)
+                .unwrap();
+        });
+    let transaction = deserialize_hex(vector["transaction"].as_str().unwrap()).unwrap();
+    let published = vector["output_heights"].as_array().unwrap();
+    [
+        node.roots_of(&[], transaction),
+        published.iter().map(height).collect(),
+    ]
+}
+
+/// A second implementation that stores other heights decides each of these
+/// transactions alike, and writes another line for the next one.
+#[test]
+fn published_transactions_store_the_published_heights() {
+    let accepted = |name| {
+        let [stored, published] = stored_and_published_roots("accepted", name);
+        assert_eq!(stored, published, "{name}");
+    };
+    accepted("give");
+    accepted("give_one_on_mainnet");
+    accepted("lock");
+    accepted("claim");
+    accepted("take_back");
+    accepted("lock_with_the_lowest_refund_height");
+    accepted("lock_with_the_highest_refund_height");
+}
+
+#[test]
+fn a_published_transaction_its_key_signs_stores_the_lowest_height() {
+    let [stored, published] = stored_and_published_roots("ordinary", "transfer");
+    assert_eq!(stored, published);
+    assert_eq!(stored, [CoinbaseRoot::Height(4_100); 2]);
 }
 
 /// Genesis coinbase outputs really have root height 0, so `Height(0)` must

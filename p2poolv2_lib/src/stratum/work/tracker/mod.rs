@@ -9,6 +9,7 @@ use crate::accounting::payout::payout_tree::PayoutTree;
 use crate::shares::share_block::ShareTransaction;
 use crate::shares::share_commitment::ShareCommitment;
 use crate::shares::weak::WeakShare;
+use crate::stratum::work::coinbase::EXTRANONCE_SEPARATOR;
 use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 use crate::stratum::work::tracker::coinbase2::Coinbase2;
 use bitcoin::BlockHash;
@@ -93,6 +94,11 @@ pub struct JobDetails {
 }
 
 impl JobDetails {
+    /// Bytes of the coinbase a miner puts together from this job.
+    pub(crate) fn coinbase_size(&self) -> usize {
+        self.coinbase1.len() / 2 + EXTRANONCE_SEPARATOR.len() + self.coinbase2.size()
+    }
+
     /// The merkle root a miner hashes on this job with its extranonce.
     ///
     /// The coinbase is hashed as its parts lie in the job, without putting it

@@ -411,7 +411,8 @@ pub struct OutOfBandStatus {
     pub held_fees: u64,
     /// The largest fee among them.
     pub largest_fee: u64,
-    /// Payloads in the work miners have now.
+    /// Payloads in the work of the miners. The newest may still wait for the
+    /// next job (`stratum/work/notify/refresh.rs`).
     pub in_work: usize,
     /// Payloads that passed and wait for room. Those remembered for a spent
     /// coin, in case a reorg brings it back, are not counted.
@@ -2764,8 +2765,9 @@ impl OutOfBand {
         (filled.conflicting.is_empty() && checked.covers(plain, &filled)).then_some(filled)
     }
 
-    /// Send the template of `filled`, made from `plain`. Its payloads are in
-    /// work from here on. Returns false once the notifier has stopped.
+    /// Send the template of `filled`, made from `plain`. Its payloads count as
+    /// in work from here on, also while the notifier lets the template wait for
+    /// the next job. Returns false once the notifier has stopped.
     async fn send_filled(&mut self, plain: &Arc<BlockTemplate>, filled: Filled) -> bool {
         self.in_work.extend(filled.included.iter().copied());
         self.filled = Some((Arc::clone(plain), filled.included));

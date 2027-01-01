@@ -40,6 +40,7 @@ use super::large_templates::{
     SetCustomMiningJobCoinbaseOutputs, chunk_frames, coinbase_chunk_cap, large_templates_frame,
     rebuilt_field,
 };
+use super::old_jobs::{BEHIND_AFTER, JobAnswer, JobAnswers, JobParents};
 use super::payout_outputs::PayoutIdentity;
 use super::printable::{check_printable, is_printable};
 use super::session::DeclaredJob;
@@ -48,6 +49,7 @@ use crate::accounting::payout::simple_pplns::SimplePplnsShare;
 use crate::accounting::stats::metrics::{HASHES_PER_DIFFICULTY, MetricsHandle};
 use crate::config::{BitcoinCashNetwork, Chain, PoolMode};
 use crate::shares::band::JobBand;
+use crate::shares::coinbase_limit::CoinbaseLimit;
 use crate::stratum::difficulty_adjuster::{
     DifficultyAdjuster, DifficultyAdjusterTrait, TARGET_DRR,
 };
@@ -56,7 +58,8 @@ use crate::stratum::merge_disclosure::{
 };
 use crate::stratum::parse_password::{
     donation_percent, extract_string_value, log_unknown_options, parse_password,
-    resolve_miner_donation, resolve_miner_payout_level, split_user_identity,
+    resolve_miner_coinbase_limit, resolve_miner_donation, resolve_miner_payout_level,
+    split_user_identity, takes_coinbase_limit,
 };
 use crate::stratum::pool_share::{
     PoolShare, emit_pool_share, get_true_difficulty, submit_found_block, submit_pushed_block,
@@ -98,6 +101,7 @@ use mining_sv2::{
     SetTarget, SubmitSharesError, SubmitSharesExtended, SubmitSharesStandard, SubmitSharesSuccess,
     UpdateChannel, UpdateChannelError,
 };
+use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -257,6 +261,8 @@ struct Channel {
     /// A declared job of the channel carried no coinbase tag of this share
     /// chain and the warning is logged; later ones are logged at debug.
     tag_warned: bool,
+    /// Which of the channel's jobs its submissions belong to.
+    answers: JobAnswers,
 }
 
 impl Channel {
@@ -335,7 +341,11 @@ impl Channel {
             return None;
         }
         let miner_prepared = prepared
-            .for_miner(self.session.donation, self.session.parsed_address.as_ref())
+            .for_login(
+                self.session.donation,
+                self.session.parsed_address.as_ref(),
+                self.session.coinbase_limit,
+            )
             .ok()?;
         let (prefix_length, suffix_length) = miner_prepared
             .as_deref()
@@ -420,6 +430,63 @@ impl Channel {
             job.difficulty = whole_difficulty(current_target);
         }
         job.target.is_met_by(block_hash).then_some(job.difficulty)
+    }
+
+    /// The size of `job`'s coinbase when this miner could get a shorter one
+    /// with `max-coinbase=`. `takes_limit` says whether the node takes the
+    /// option. A standard channel is not shown the coinbase, a login or a
+    /// Job Declaration token with a limit has it already, and no limit is
+    /// under 500 bytes.
+    fn coinbase_to_shorten(&self, job: &JobDetails, takes_limit: bool) -> Option<u64> {
+        let has_limit = !self.session.coinbase_limit.is_none()
+            || job
+                .share_commitment
+                .as_ref()
+                .is_some_and(|commitment| !commitment.coinbase_limit.is_none());
+        let could_ask = takes_limit && self.kind == ChannelKind::Extended && !has_limit;
+        let coinbase_size = job.coinbase_size();
+        (could_ask && coinbase_size > CoinbaseLimit::SMALLEST_BYTES).then_some(coinbase_size as u64)
+    }
+
+    /// Note which job a submission belongs to. A miner that goes on with an
+    /// old one is logged once and shown with its worker, until it answers a
+    /// newer job or the channel closes.
+    async fn watch_answers(&mut self, job_id: u32, metrics: &MetricsHandle) {
+        if !self.issued(job_id) {
+            return;
+        }
+        let Some(answer) = self.answers.answered(job_id) else {
+            return;
+        };
+        let address = self.session.btcaddress.clone().unwrap_or_default();
+        let worker = self.session.workername.clone().unwrap_or_default();
+        let _ = match answer {
+            JobAnswer::Behind(on_old_jobs) => {
+                let hint = on_old_jobs
+                    .coinbase_size
+                    .map(|bytes| {
+                        format!(
+                            ". The newest job has a coinbase of {bytes} bytes: a device that \
+                             cannot read that many needs max-coinbase= in its login, which \
+                             works from share version 3 on (docs/miner-options.md)"
+                        )
+                    })
+                    .unwrap_or_default();
+                warn!(
+                    "Worker '{worker}' of {address} still works on an old job {} seconds after the \
+                     chain moved on: its shares no longer count, and soon none of its work \
+                     will{hint}",
+                    BEHIND_AFTER.as_secs()
+                );
+                metrics
+                    .worker_fell_behind(address, worker, on_old_jobs)
+                    .await
+            }
+            JobAnswer::CaughtUp(on_old_jobs) => {
+                info!("Worker '{worker}' of {address} takes up new jobs again");
+                metrics.worker_caught_up(address, worker, on_old_jobs).await
+            }
+        };
     }
 
     /// Whether this channel gave out `job_id`, now or before. Ids count up
@@ -724,11 +791,15 @@ impl MiningChannels {
             channel.session.miner_hashrate(&self.ctx.metrics),
         )?);
         let tracker_job_id = self.ctx.tracker_handle.get_next_declared_job_id();
+        let parents = JobParents::of(&job);
+        let takes_limit = takes_coinbase_limit(self.ctx.share_chain, self.ctx.mode);
+        let coinbase_size = channel.coinbase_to_shorten(&job, takes_limit);
         self.ctx
             .tracker_handle
             .insert_job_details(tracker_job_id, job);
         let held = HeldJob::new(tracker_job_id, &self.ctx.tracker_handle);
         let job_id = channel.insert_job(held, tip, true, None);
+        channel.answers.given(job_id, parents, coinbase_size);
         frames.push(encode_frame(
             SetCustomMiningJobSuccess {
                 channel_id: request.channel_id,
@@ -1022,10 +1093,12 @@ impl MiningChannels {
                                  {MAX_USER_IDENTITY_FIELD_LENGTH} bytes or not UTF-8",
                                 submission.channel_id
                             );
-                            return submit_error(
+                            return refuse(
+                                &self.ctx.metrics,
                                 &submission,
                                 ERROR_CODE_SUBMIT_SHARES_INVALID_SHARE,
-                            );
+                            )
+                            .await;
                         }
                     }
                 }
@@ -1053,6 +1126,14 @@ impl MiningChannels {
             return;
         };
         let own_worker = channel.session.workername.unwrap_or_default();
+        if let Some(on_old_jobs) = channel.answers.behind() {
+            let address = channel.session.btcaddress.clone().unwrap_or_default();
+            let _ = self
+                .ctx
+                .metrics
+                .worker_caught_up(address, own_worker.clone(), on_old_jobs)
+                .await;
+        }
         for workername in iter::once(own_worker).chain(channel.worker_names) {
             if let Err(metrics_error) = self
                 .ctx
@@ -1224,7 +1305,8 @@ impl MiningChannels {
             Ok(validated) => validated,
             Err(_) => return open_error(request_id, "invalid-user-identity"),
         };
-        let share_owner = match self.resolve_share_owner(options) {
+        let share_owner = match self.resolve_share_owner(options, validated.parsed_address.as_ref())
+        {
             Ok(share_owner) => share_owner,
             Err(reason) => {
                 debug!("Refusing SV2 channel for {username}: {reason}");
@@ -1257,18 +1339,30 @@ impl MiningChannels {
                     return open_error(request_id, "invalid-payout-level");
                 }
             };
+        let coinbase_limit =
+            match resolve_miner_coinbase_limit(options, self.ctx.share_chain, self.ctx.mode) {
+                Ok(coinbase_limit) => coinbase_limit.unwrap_or_default(),
+                Err(reason) => {
+                    debug!("Refusing SV2 channel for {username}: {reason}");
+                    return open_error(request_id, "invalid-max-coinbase");
+                }
+            };
         if kind == ChannelKind::Extended
             && let Some(prepared) = &current
         {
-            // The coinbase this channel mines carries its own donation.
-            let miner_prepared =
-                match prepared.for_miner(donation, validated.parsed_address.as_ref()) {
-                    Ok(miner_prepared) => miner_prepared,
-                    Err(reason) => {
-                        error!("Refusing SV2 extended channel for {username}: {reason}");
-                        return open_error(request_id, "invalid-donation");
-                    }
-                };
+            // The coinbase this channel mines carries its own donation and
+            // keeps its own limit.
+            let miner_prepared = match prepared.for_login(
+                donation,
+                validated.parsed_address.as_ref(),
+                coinbase_limit,
+            ) {
+                Ok(miner_prepared) => miner_prepared,
+                Err(reason) => {
+                    error!("Refusing SV2 extended channel for {username}: {reason}");
+                    return open_error(request_id, "invalid-donation");
+                }
+            };
             let (prefix_length, suffix_length) = miner_prepared
                 .as_deref()
                 .unwrap_or(prepared)
@@ -1293,6 +1387,7 @@ impl MiningChannels {
         session.share_owner = share_owner;
         session.donation = donation;
         session.payout_level = payout_level;
+        session.coinbase_limit = coinbase_limit;
         if let Some(basis_points) = donation {
             debug!(
                 "SV2 channel for {username} mines with a {} P2Pool donation",
@@ -1365,6 +1460,7 @@ impl MiningChannels {
                 last_tip: None,
                 worker_names: BTreeSet::new(),
                 tag_warned: false,
+                answers: JobAnswers::default(),
             },
         );
         if let Err(metrics_error) = self
@@ -1402,7 +1498,10 @@ impl MiningChannels {
                 .map(BitcoinCashNetwork::from_share_network),
         )
         .ok()?;
-        let owner = self.resolve_share_owner(options).ok().flatten()?;
+        let owner = self
+            .resolve_share_owner(options, validated.parsed_address.as_ref())
+            .ok()
+            .flatten()?;
         Some(PayoutIdentity {
             payout: validated.parsed_address?,
             owner,
@@ -1413,7 +1512,11 @@ impl MiningChannels {
     /// and the identity's `p2p=` option, by the SV1 authorize rules.
     ///
     /// `Ok(None)` only in Hydrapool mode, which builds no share commitment.
-    fn resolve_share_owner(&self, options: Option<&str>) -> Result<Option<ShareOwner>, String> {
+    fn resolve_share_owner(
+        &self,
+        options: Option<&str>,
+        payout: Option<&PayoutAddress>,
+    ) -> Result<Option<ShareOwner>, String> {
         match self.ctx.share_chain {
             Chain::Bitcoin => {
                 let parsed = options.map(parse_password);
@@ -1434,7 +1537,7 @@ impl MiningChannels {
                     .ctx
                     .bch_share_network
                     .ok_or("Bitcoin Cash share addresses need a network")?;
-                resolve_cash_share(self.ctx.cash_share, options, network, self.ctx.mode)
+                resolve_cash_share(self.ctx.cash_share, options, payout, network, self.ctx.mode)
             }
         }
     }
@@ -1464,12 +1567,11 @@ impl MiningChannels {
             .channels
             .get_mut(&channel_id)
             .ok_or("job for an unknown channel")?;
-        // The channel's own donation, when its identity chose one.
-        let miner_prepared = prepared
-            .for_miner(
-                channel.session.donation,
-                channel.session.parsed_address.as_ref(),
-            )
+        // The channel's own donation and coinbase limit, when its identity
+        // chose them.
+        let miner_prepared = channel
+            .session
+            .job_params(prepared)
             .map_err(|error| error.to_string())?;
         let prepared = miner_prepared.as_deref().unwrap_or(prepared);
         if channel.kind == ChannelKind::Extended {
@@ -1536,6 +1638,11 @@ impl MiningChannels {
         };
         let new_prev_hash = channel.move_to_tip((prev_hash, nbits));
         let channel_job_id = channel.insert_job(held, (prev_hash, nbits), false, merkle_root);
+        let takes_limit = takes_coinbase_limit(self.ctx.share_chain, self.ctx.mode);
+        let coinbase_size = channel.coinbase_to_shorten(&job, takes_limit);
+        channel
+            .answers
+            .given(channel_job_id, JobParents::of(&job), coinbase_size);
         let min_ntime = if new_prev_hash {
             Sv2Option::new(None)
         } else {
@@ -1626,23 +1733,30 @@ impl MiningChannels {
     }
 
     async fn submit(&mut self, submission: Submission) -> Result<Vec<Vec<u8>>, String> {
+        let metrics = &self.ctx.metrics;
         let Some(channel) = self.channels.get_mut(&submission.channel_id) else {
-            return submit_error(&submission, "invalid-channel-id");
+            return refuse(metrics, &submission, "invalid-channel-id").await;
         };
+        channel.watch_answers(submission.job_id, metrics).await;
         let Some(channel_job) = channel.jobs.get(&submission.job_id) else {
             // A job this channel gave out and has since dropped, two BCH
             // blocks back, is stale; an id it never gave out is invalid.
             if channel.issued(submission.job_id) {
-                return submit_error(&submission, "stale-share");
+                return refuse(metrics, &submission, "stale-share").await;
             }
-            return submit_error(&submission, "invalid-job-id");
+            return refuse(metrics, &submission, "invalid-job-id").await;
         };
         let tracker_job_id = channel_job.held.id();
         let Some(job) = self.ctx.tracker_handle.get_job(tracker_job_id) else {
-            return submit_error(&submission, "stale-share");
+            return refuse(metrics, &submission, "stale-share").await;
         };
         if submission.enonce2.len() != usize::from(EXTRANONCE_SIZE) {
-            return submit_error(&submission, ERROR_CODE_SUBMIT_SHARES_BAD_EXTRANONCE_SIZE);
+            return refuse(
+                metrics,
+                &submission,
+                ERROR_CODE_SUBMIT_SHARES_BAD_EXTRANONCE_SIZE,
+            )
+            .await;
         }
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -1656,15 +1770,17 @@ impl MiningChannels {
             || u64::from(submission.ntime) > self.ctx.max_block_time(&job.blocktemplate, now)
             || !job.blocktemplate.allows_ntime(submission.ntime)
         {
-            return submit_error(&submission, "invalid-ntime");
+            return refuse(metrics, &submission, "invalid-ntime").await;
         }
         let template_version = job.blocktemplate.version;
         let rolled = submission.version as i32;
         if (rolled ^ template_version) & !self.version_mask != 0 {
-            return submit_error(
+            return refuse(
+                metrics,
                 &submission,
                 ERROR_CODE_SUBMIT_SHARES_INVALID_NON_ROLLABLE_VERSION_BIT,
-            );
+            )
+            .await;
         }
         // A standard channel's device hashes the root it was given, so only a
         // miner that rolls its own extranonce needs the coinbase hashed again.
@@ -1703,7 +1819,7 @@ impl MiningChannels {
                 .tracker_handle
                 .add_share(tracker_job_id, block_hash)
         {
-            return submit_error(&submission, "duplicate-share");
+            return refuse(metrics, &submission, "duplicate-share").await;
         }
         let enonce2_hex = hex::encode(&submission.enonce2);
         // The coinbase itself is only needed for a hash worth something: a
@@ -1777,8 +1893,6 @@ impl MiningChannels {
                 .metrics
                 .record_share_accepted(share, truediff as u64)
                 .await;
-        } else {
-            let _ = self.ctx.metrics.record_share_rejected().await;
         }
         let (new_difficulty, _is_first_share) = channel
             .session
@@ -1796,7 +1910,7 @@ impl MiningChannels {
                 MESSAGE_TYPE_SUBMIT_SHARES_SUCCESS,
             )?);
         } else {
-            frames.extend(submit_error(&submission, "difficulty-too-low")?);
+            frames.extend(refuse(metrics, &submission, "difficulty-too-low").await?);
         }
         if new_difficulty.is_some() {
             frames.push(channel.set_target_frame(submission.channel_id)?);
@@ -2015,6 +2129,16 @@ fn open_error(request_id: u32, error_code: &'static str) -> Result<Vec<Vec<u8>>,
         },
         MESSAGE_TYPE_OPEN_MINING_CHANNEL_ERROR,
     )?])
+}
+
+/// Refuse a submission and count it with the node's refused ones.
+async fn refuse(
+    metrics: &MetricsHandle,
+    submission: &Submission,
+    error_code: &'static str,
+) -> Result<Vec<Vec<u8>>, String> {
+    let _ = metrics.record_share_rejected().await;
+    submit_error(submission, error_code)
 }
 
 fn submit_error(submission: &Submission, error_code: &'static str) -> Result<Vec<Vec<u8>>, String> {

@@ -114,7 +114,7 @@ async fn failing_accepts_go_on_and_are_logged_once_a_minute() {
         stop_receiver,
     );
 
-    //* If the first one kept its place, no accept and no line would follow.
+    //* If the first one kept its place, no second accept would follow and fail.
     timeout(WARNING_INTERVAL + ACCEPT_ERROR_DELAY * 2, serving)
         .await
         .unwrap_err();

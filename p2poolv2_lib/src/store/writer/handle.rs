@@ -275,6 +275,11 @@ impl StoreHandle {
         self.store.get_bch_best_hash(height)
     }
 
+    /// Height of the tip of the BCH best-chain index, if any.
+    pub fn get_bch_best_tip(&self) -> Result<Option<u32>, StoreError> {
+        self.store.get_bch_best_tip()
+    }
+
     /// Point heights of the BCH best-chain index at new blocks and set its tip.
     pub async fn set_bch_best_chain(
         &self,
@@ -769,6 +774,7 @@ mockall::mock! {
         pub fn get_bch_header(&self, block_hash: &BlockHash) -> Result<Option<KnownBchHeader>, StoreError>;
         pub async fn add_bch_headers(&self, headers: Vec<KnownBchHeader>) -> Result<(), StoreError>;
         pub fn get_bch_best_hash(&self, height: u32) -> Result<Option<BlockHash>, StoreError>;
+        pub fn get_bch_best_tip(&self) -> Result<Option<u32>, StoreError>;
         pub async fn set_bch_best_chain(&self, updates: Vec<(u32, BlockHash)>, tip_height: u32) -> Result<(), StoreError>;
         pub fn get_payout_trees(&self) -> Result<Vec<StoredPayoutTree>, StoreError>;
         pub fn get_payout_tree(&self, coinbase_txid: &Txid) -> Result<Option<StoredPayoutTree>, StoreError>;

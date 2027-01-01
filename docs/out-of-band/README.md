@@ -188,19 +188,19 @@ need neither a node nor a login:
 
 1. Open "Get a transaction mined" on a public node of the pool: the one you
    mine on, or another. Paste the signed transaction and press "Send it".
-2. The page shows one line: `P2Pool mainnet: my shares vouch for <transaction
-   id> until block <height>`. Sign it in your wallet with that address. The
+2. The page shows one line: `P2Pool BCH mainnet (<genesis tag>): my shares
+   vouch for <transaction id> until block <height>`. Sign it in your wallet with that address. The
    wallet shows the address with `bitcoincash:` in front and another ending;
    what is between is the same. Electron Cash signs under "Tools",
    "Sign/verify message".
    Or press "Sign with WizardConnect" or "Sign with WalletConnect": the page
    shows a pairing link and QR for a WizardConnect or WalletConnect HD wallet,
-   which returns the signature of the same line. A paired WalletConnect session
-   is kept for later tickets, and the relay holds a request while the wallet is
-   offline. "Sign with CashConnect" pairs a CashConnect wallet and checks its
-   template signature, but CashConnect v1 signs with a sandboxed CashConnect
-   key that does not own shares, so it cannot finish a ticket yet. Copying the
-   signature by hand stays as the fallback.
+   which returns the signature of the same line. The connection is for this one
+   transaction and ends in your wallet too. "Sign with CashConnect" pairs a
+   CashConnect wallet and checks its template signature, but CashConnect v1
+   signs with a sandboxed CashConnect key that does not own shares, so it
+   cannot finish a ticket yet. Copying the signature by hand stays as the
+   fallback.
 3. Paste the signature and press "Send it with the signature".
 4. The page says when the pool has it. Keep its link "Look again": for about 990
    blocks it tells whether the transaction is mined.
@@ -214,6 +214,12 @@ The signature moves no coins. It is good for one look at one transaction, so
 nobody can do much with a copy of it. A transaction that fails its check costs
 your shares one of the misses they allow at that node in a week, and nothing at
 any other.
+
+Read the line before you sign it, on any page. A line that says `give`, `lock`,
+`claim` or `take back` after the colon, where this one says `my shares`, can
+move your shares
+([Moving shares by signing a line of text](../sharechain/signed-lines.md)). No
+page needs one to send a transaction.
 
 Two things to know. Without `p2p=` in your miner, your shares belong to the
 node it mines on, and only its operator sends for free with their signature
@@ -377,6 +383,10 @@ node holds no transactions and the service is off.
   the fee the transaction pays and the least the pool takes it for, by a note
   and in an envelope: the minimum of this node, or the default one where that
   is higher.
+- After a new block the miners first get work without the held transactions,
+  because the node has to check those against it. They follow with the job on
+  the next share, some ten seconds later, or at once when they add 1% to what
+  the block pays ([Stratum](../stratum.md)).
 - A reorg that undoes a block that mined a held transaction holds it again at
   once, for blocks BCHN has not finalized: 6,000 ticks deep (10 ten-minute or
   100 one-minute blocks, `-maxreorgticks`) and known for two hours
@@ -412,7 +422,7 @@ node holds no transactions and the service is off.
   regtest a mined commit lets its refused transaction in and the next block
   mines it, same-block rivals settle by the draw, and a conflicting envelope
   puts the proof on BCHN byte for byte.
-- Between pool nodes: nodes on P2P message version 2 pass on the notes and the
+- Between pool nodes: nodes on P2P message version 3 pass on the notes and the
   envelope bytes they took, and only those. A note counts while its key found
   shares in the last week, 100 shares deep, weak shares and uncles included.
   A key may lose two notes for each weak share's worth of that work, and a
@@ -451,8 +461,29 @@ node holds no transactions and the service is off.
   addresses 0-99 on each path, hashes their compressed public keys, and
   matches one with share work in the last week. WalletConnect HD answers
   `bch_getAddresses` and `bch_signMessage` over a pure-Rust WalletConnect v2
-  session; an operator's paired session is kept in memory for later tickets,
-  and the relay keeps a request while the wallet is offline. "Sign with
+  session, and its relay keeps a request while the wallet is offline.
+  Cashonize shares only the address its user picks while pairing. That has to
+  be the one that owns the shares, and an address without coins is in the list
+  only once its option "Hide zero balances" is off. A
+  visitor's connection ends after its one signature, in the wallet too. An
+  operator's pairing stays in memory for later tickets, also when the wallet
+  refuses one of them, until the node stops, the relay refuses the pairing, or
+  the wallet ends it, does not answer or owns no shares here. A WalletConnect
+  or CashConnect pairing ends after a week at the latest. A CashConnect wallet
+  is not told of that end, nor that the node has stopped, and shows the
+  connection until its user removes it. Several tickets over one WalletConnect
+  pairing go to the wallet one after the other, and one that has waited for 25
+  minutes gives up. WizardConnect wallets use two relays, and the node takes
+  the second when it cannot reach the first. Of each kind the node keeps 64
+  connections at once, eight of them for the operator's tickets; when no place
+  is left, one makes room whose page has shown how it ended, or else one that
+  no wallet has answered and whose page nobody has looked at for a minute, and
+  last one that ended more than a minute ago and whose page nobody has looked
+  at since. A node that hides its IP address reaches the wallets'
+  relays through Tor ([P2P network](../p2p-network.md#onion-peers)). The form for
+  a miner's login on the help page connects a wallet the same way, asks for its
+  addresses and no signature, and ends the connection
+  ([Connecting a miner](../connecting-a-miner.md#the-two-addresses)). "Sign with
   CashConnect" pairs a CashConnect v1 wallet over its Nostr kind 5001 channel
   (`bch-cc-v1:`) and runs the P2Pool template's `signTicket` action, but
   CashConnect signs template actions with a sandboxed CashConnect key derived

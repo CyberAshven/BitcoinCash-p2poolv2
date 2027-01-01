@@ -284,6 +284,15 @@ impl ChainStoreHandle {
         self.store_handle.get_output(txid, vout)
     }
 
+    /// Get one transaction output and its coinbase origin. See
+    /// `Store::get_output_with_origin`.
+    pub fn get_output_with_origin(
+        &self,
+        outpoint: &bitcoin::OutPoint,
+    ) -> Result<(bitcoin::TxOut, OutputOrigin), StoreError> {
+        self.store_handle.store().get_output_with_origin(outpoint)
+    }
+
     /// Whether any outpoint is spent by a transaction on the confirmed chain.
     pub fn is_any_prevout_spent(
         &self,
@@ -795,6 +804,11 @@ impl ChainStoreHandle {
     /// The hash at `height` on the node's BCHN best chain, as last indexed.
     pub fn get_bch_best_hash(&self, height: u32) -> Result<Option<BlockHash>, StoreError> {
         self.store_handle.get_bch_best_hash(height)
+    }
+
+    /// Height of the tip of the BCH best-chain index, if any.
+    pub fn get_bch_best_tip(&self) -> Result<Option<u32>, StoreError> {
+        self.store_handle.get_bch_best_tip()
     }
 
     /// The Bitcoin Cash headers a message carrying `shares` attaches, at
@@ -1776,6 +1790,7 @@ mockall::mock! {
         pub fn check_prevouts(&self, outpoints: &[bitcoin::OutPoint], spending_height: u32, min_coinbase_root_height: u32, coinbase_maturity: usize) -> Result<PrevoutCheck, StoreError>;
         pub fn all_block_and_uncle_data_available(&self, blockhashes: &[BlockHash], prune_height: u32) -> Result<bool, StoreError>;
         pub fn get_output(&self, txid: &bitcoin::Txid, vout: u32) -> Result<bitcoin::TxOut, StoreError>;
+        pub fn get_output_with_origin(&self, outpoint: &bitcoin::OutPoint) -> Result<(bitcoin::TxOut, OutputOrigin), StoreError>;
         pub fn is_any_prevout_spent(&self, outpoints: &[bitcoin::OutPoint]) -> Result<bool, StoreError>;
         pub fn are_all_txids_confirmed(&self, txids: &[bitcoin::Txid]) -> Result<bool, StoreError>;
         pub fn get_share_transactions(&self, share_hash: &BlockHash) -> Result<Vec<ShareTransaction>, StoreError>;
@@ -1805,6 +1820,7 @@ mockall::mock! {
         pub fn chain_difficulty_for_prev(&self, prev: &BlockHash) -> Option<f64>;
         pub async fn add_bch_headers(&self, headers: Vec<KnownBchHeader>) -> Result<(), StoreError>;
         pub fn get_bch_best_hash(&self, height: u32) -> Result<Option<BlockHash>, StoreError>;
+        pub fn get_bch_best_tip(&self) -> Result<Option<u32>, StoreError>;
         pub fn carried_bch_headers(&self, shares: &[ShareHeader], weak_shares: &[WeakShare], room: usize) -> Vec<bitcoin::block::Header>;
         pub async fn set_bch_best_chain(&self, updates: Vec<(u32, BlockHash)>, tip_height: u32) -> Result<(), StoreError>;
         pub async fn record_accepted_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;

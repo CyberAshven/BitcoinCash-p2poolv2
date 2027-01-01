@@ -19,38 +19,47 @@
 //! claim.
 
 use crate::config::BitcoinCashNetwork;
+use crate::node::behaviour::request_response::genesis_tag;
 use crate::out_of_band::note::{Claim, KeyHash, Purpose};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use bitcoin::Txid;
 use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::Secp256k1;
 use bitcoin::sign_message::{MessageSignature, signed_msg_hash};
+use bitcoin::{BlockHash, Txid};
 
 /// The first byte of a signature by a key in its long form and by one in its
 /// short form, each with four ways to read the rest. Higher ones stand for
 /// addresses that Bitcoin Cash does not have.
 const FIRST_BYTES: std::ops::RangeInclusive<u8> = 27..=34;
 
-/// The line a miner signs to vouch for the payload `id` on `network`, up to
-/// the block at `expiry`: one that the wallet shows and a person can read.
-pub fn text(network: BitcoinCashNetwork, id: &Txid, expiry: u32) -> String {
+/// The line a miner signs to vouch for the payload `id` on `network` and share
+/// chain `genesis`, up to the block at `expiry`: one that the wallet shows and
+/// a person can read.
+pub fn text(network: BitcoinCashNetwork, genesis: BlockHash, id: &Txid, expiry: u32) -> String {
     let network = network.name();
-    format!("P2Pool {network}: my shares vouch for {id} until block {expiry}")
+    let tag = genesis_tag(genesis);
+    format!("P2Pool BCH {network} ({tag}): my shares vouch for {id} until block {expiry}")
 }
 
-/// The line a miner signs as a ticket for the claim, on `network`: a note when
-/// the purpose is [`Purpose::Note`], or a request to another miner to announce
-/// it when [`Purpose::Swap`]. The whole claim is on the line, so the wallet
-/// answers for the fee and the size as well.
-pub fn ticket_text(network: BitcoinCashNetwork, purpose: Purpose, claim: &Claim) -> String {
+/// The line a miner signs as a ticket for the claim, on `network` and share
+/// chain `genesis`: a note when the purpose is [`Purpose::Note`], or a request
+/// to another miner to announce it when [`Purpose::Swap`]. The whole claim is
+/// on the line, so the wallet answers for the fee and the size as well.
+pub fn ticket_text(
+    network: BitcoinCashNetwork,
+    genesis: BlockHash,
+    purpose: Purpose,
+    claim: &Claim,
+) -> String {
     let network = network.name();
+    let tag = genesis_tag(genesis);
     let action = match purpose {
         Purpose::Note => "vouch for",
         Purpose::Swap => "ask another miner to announce",
     };
     format!(
-        "P2Pool {network}: my shares {action} {}, fee {} sat, size {} bytes, until block {}",
+        "P2Pool BCH {network} ({tag}): my shares {action} {}, fee {} sat, size {} bytes, until block {}",
         claim.id, claim.fee, claim.size, claim.expiry
     )
 }
@@ -58,7 +67,7 @@ pub fn ticket_text(network: BitcoinCashNetwork, purpose: Purpose, claim: &Claim)
 /// A wallet's signature from text, in base64, perhaps copied with its lines
 /// broken. Its first byte says which kind of address made it; addresses that
 /// begin with another prefix than `q` are not Bitcoin Cash addresses.
-pub(crate) fn signature_from_base64(signature: &str) -> Result<MessageSignature, String> {
+pub fn signature_from_base64(signature: &str) -> Result<MessageSignature, String> {
     let signature: String = signature.split_whitespace().collect();
     let bytes = BASE64_STANDARD
         .decode(signature)
@@ -74,7 +83,7 @@ pub(crate) fn signature_from_base64(signature: &str) -> Result<MessageSignature,
 
 /// The hash of the key that signed `text` with this `signature`, if any key
 /// made it. A signature of another text gives a key that is nobody's.
-pub(crate) fn key_hash_of(signature: &MessageSignature, text: &str) -> Option<KeyHash> {
+pub fn key_hash_of(signature: &MessageSignature, text: &str) -> Option<KeyHash> {
     let digest = signed_msg_hash(text);
     let key = signature
         .recover_pubkey(&Secp256k1::verification_only(), digest)
@@ -98,10 +107,16 @@ impl Voucher {
         Ok(Self { expiry, signature })
     }
 
-    /// The hash of the key that vouches for the payload `id` on `network`.
-    /// The signature of another text gives a key that is nobody's.
-    pub fn key_hash(&self, network: BitcoinCashNetwork, id: &Txid) -> Option<KeyHash> {
-        key_hash_of(&self.signature, &text(network, id, self.expiry))
+    /// The hash of the key that vouches for the payload `id` on `network` and
+    /// share chain `genesis`. The signature of another text gives a key that
+    /// is nobody's.
+    pub fn key_hash(
+        &self,
+        network: BitcoinCashNetwork,
+        genesis: BlockHash,
+        id: &Txid,
+    ) -> Option<KeyHash> {
+        key_hash_of(&self.signature, &text(network, genesis, id, self.expiry))
     }
 }
 

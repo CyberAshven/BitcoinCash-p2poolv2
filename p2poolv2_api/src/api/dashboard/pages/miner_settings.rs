@@ -66,8 +66,38 @@ pub(super) fn builder(site: &Site, host: &str, asked: Option<&Choices>) -> Html 
                     "Connecting a miner"
                 } "."
             }
+            @if site.connects_wallets && site.miner_terms.share_owner.is_none() { (from_wallet()) }
             (form(asked.unwrap_or(&untouched), &site.miner_terms, problems))
             @if let Some(answer) = &answer { (settings_to_copy(answer)) }
+        }
+    }
+}
+
+/// The buttons that fill the form's two addresses in from a wallet
+/// ([`crate::api::dashboard::out_of_band::login`]).
+fn from_wallet() -> Html {
+    html! {
+        details.from-wallet {
+            summary { "Fill in the two addresses from your wallet" }
+            p {
+                "This node reads the wallet's addresses once, picks one to own the shares and one "
+                "for the payouts, and ends the connection. If it finds shares of yours in the pool, "
+                "the address that has them stays the owner. Check in your wallet that both "
+                "addresses are yours."
+            }
+            p {
+                "With WizardConnect this node learns every address of the wallet, later ones too. "
+                "With WalletConnect it learns the ones the wallet names. If it should know only "
+                "two, type them in."
+            }
+            form.sign-with method="post" {
+                button.outline type="submit" formaction=(format!("{HELP}/connect/wizard")) {
+                    "Fill in with WizardConnect"
+                }
+                button.outline type="submit" formaction=(format!("{HELP}/connect/walletconnect")) {
+                    "Fill in with WalletConnect"
+                }
+            }
         }
     }
 }

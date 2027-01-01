@@ -28,6 +28,7 @@ pub mod payout_tree_executor;
 pub mod payout_tree_folder;
 mod peer_book;
 pub mod peer_reconnector;
+pub mod relay_socket;
 pub mod request_response_handler;
 pub mod request_sender;
 pub mod response_worker;

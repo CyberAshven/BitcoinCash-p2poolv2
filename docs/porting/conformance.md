@@ -25,7 +25,7 @@ way to find an encoding or arithmetic bug.
       Cash it sends `HandshakeWithMessageVersion` (17) with its message
       version, reproduces the handshake vector of that version
       (`handshake_message_version_1_height_42_tip_h5` or
-      `handshake_message_version_2_height_42_tip_h5`), sends each peer only
+      `handshake_message_version_3_height_42_tip_h5`), sends each peer only
       the messages of that peer's version, and keeps peering with a peer that
       gives a newer version ([02](spec/02-wire-messages.md) section 6.9a).
 - [ ] Encodes and decodes every message of [02](spec/02-wire-messages.md)
@@ -63,6 +63,12 @@ way to find an encoding or arithmetic bug.
 - [ ] Given the same crafted invalid shares as a reference node (target too
       easy, outside the band, wrong timestamp, too many uncles, wrong output
       order, wrong commitment, oversized coinbase), rejects each one.
+- [ ] Accepts and refuses the transactions of
+      [vectors/message_spends.json](vectors/message_spends.json) as the file
+      says: those signed as a line from share version 4 on and not before, the
+      `ordinary` one in a share of any version. Gets the root height of every
+      output that an accepted or ordinary one makes
+      ([05](spec/05-validation.md) V16 and section 7.4.1).
 - [ ] Chooses the same tip as the reference node, compared as above,
       through at least one share chain reorganisation.
 
@@ -105,7 +111,7 @@ way to find an encoding or arithmetic bug.
 
 ## Out-of-band payloads (optional)
 
-For a port that gives message version 2. One that stays on version 1 skips
+For a port that gives message version 3. One that stays on version 1 skips
 this and loses no share.
 
 - [ ] Reproduces the `out_of_band_` frames of

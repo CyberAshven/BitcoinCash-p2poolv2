@@ -14,23 +14,24 @@ use crate::views::{
     BlockPage, BlocksPage, HelpPage, MinerPage, MinersPage, OverviewPage, PayoutsPage, PeersPage,
     SearchPage, SettingsPage, SharePage, SharesPage,
 };
-use futures::{SinkExt, StreamExt};
+use futures::{SinkExt, StreamExt, channel::oneshot};
 use gloo_net::websocket::{Message, futures::WebSocket};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use std::cmp::Reverse;
+use std::time::Duration;
 
-/// Milliseconds between polls of the REST endpoints; its own interval, not
-/// the node's (which no longer meta-refreshes).
-const REFRESH_MS: u32 = 30_000;
+/// Time between polls of the REST endpoints; its own interval, not the
+/// node's (which no longer meta-refreshes).
+const REFRESH: Duration = Duration::from_secs(30);
 
-/// Milliseconds between polls of the chart endpoints. The node samples its
-/// hashrate history once a minute, so polling the charts faster only
-/// downloads the same samples twice.
-const CHART_REFRESH_MS: u32 = 60_000;
+/// Time between polls of the chart endpoints. The node samples its hashrate
+/// history once a minute, so polling the charts faster only downloads the
+/// same samples twice.
+const CHART_REFRESH: Duration = Duration::from_secs(60);
 
-/// Milliseconds before the live feed reconnects.
-const RECONNECT_MS: u32 = 5_000;
+/// How long the live feed waits before it reconnects.
+const RECONNECT: Duration = Duration::from_secs(5);
 
 /// The state of the `/ws` share feed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +74,18 @@ fn unix_now() -> u64 {
         .map(|performance| performance.time_origin() + performance.now())
         .unwrap_or_default();
     (milliseconds / 1000.0) as u64
+}
+
+/// Waits for `duration`, with the browser's timer.
+pub async fn pause(duration: Duration) {
+    let (done, over) = oneshot::channel();
+    set_timeout(
+        move || {
+            let _ = done.send(());
+        },
+        duration,
+    );
+    let _ = over.await;
 }
 
 /// The browser's local storage, when it is available.
@@ -130,10 +143,9 @@ pub fn flip(
 }
 
 /// Initial connection: `?api=` in the page URL, then the saved base, then the
-/// page's own origin (the node serving the app from `web_root`). The
-/// password lives only in session storage, so it is gone when the tab closes;
-/// a user left in local storage without that password is dropped too, so the
-/// next visit opens `/ws` bare instead of sending an empty password.
+/// page's own origin (the node serving the app from `web_root`). A saved
+/// login goes only to the address it was saved with, so a link with `?api=`
+/// cannot send it elsewhere.
 fn initial_connection() -> Connection {
     let location = window().location();
     let origin = location.origin().unwrap_or_default();
@@ -146,24 +158,22 @@ fn initial_connection() -> Connection {
     let base = from_query
         .or_else(|| stored(local_storage(), "p2pool.api"))
         .unwrap_or(origin);
-    let password = stored(session_storage(), "p2pool.password").unwrap_or_default();
-    let user = if password.is_empty() {
-        String::new()
-    } else {
-        stored(local_storage(), "p2pool.user").unwrap_or_default()
-    };
-    Connection {
-        base: base.trim_end_matches('/').to_string(),
-        user,
-        password,
-    }
+    Connection::with_saved_login(&base, saved_login())
 }
 
-/// Save `connection` (the password for this tab only) and use it.
+/// The login saved in this tab, with the address it was saved for. It lives
+/// only in session storage, so it is gone when the tab closes. All tabs share
+/// `p2pool.api`, so another tab can change that address, but not this one.
+fn saved_login() -> Option<Connection> {
+    Connection::from_storage(&stored(session_storage(), "p2pool.login")?)
+}
+
+/// Save `connection` and use it: the address for the next visit, the login
+/// for this tab only. Address, user and password are one entry, so a refused
+/// write cannot leave a password beside another address.
 pub fn save_connection(connection: Connection) {
     store(local_storage(), "p2pool.api", &connection.base);
-    store(local_storage(), "p2pool.user", &connection.user);
-    store(session_storage(), "p2pool.password", &connection.password);
+    store(session_storage(), "p2pool.login", &connection.to_storage());
     ctx().connection.set(connection);
 }
 
@@ -297,13 +307,12 @@ pub fn App() -> impl IntoView {
         frame: PageFrame::default(),
     };
     provide_context(ctx);
-    gloo_timers::callback::Interval::new(REFRESH_MS, move || ctx.tick.update(|tick| *tick += 1))
-        .forget();
-    gloo_timers::callback::Interval::new(CHART_REFRESH_MS, move || {
-        ctx.chart_tick.update(|tick| *tick += 1);
-    })
-    .forget();
-    gloo_timers::callback::Interval::new(1_000, move || ctx.clock.set(unix_now())).forget();
+    set_interval(move || ctx.tick.update(|tick| *tick += 1), REFRESH);
+    set_interval(
+        move || ctx.chart_tick.update(|tick| *tick += 1),
+        CHART_REFRESH,
+    );
+    set_interval(move || ctx.clock.set(unix_now()), Duration::from_secs(1));
     // Links change the fragment; a new page starts at the top, as a new
     // document from the node does.
     let _listener = window_event_listener(leptos::ev::hashchange, move |_| {
@@ -430,7 +439,7 @@ fn start_live_feed(ctx: Ctx) {
                     }
                 }
                 live.set(feed_outage(&current).await);
-                gloo_timers::future::TimeoutFuture::new(RECONNECT_MS).await;
+                pause(RECONNECT).await;
             }
         });
         generation

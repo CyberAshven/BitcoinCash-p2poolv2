@@ -22,12 +22,28 @@ pub enum ShutdownReason {
 }
 
 impl ShutdownReason {
-    /// Success only for a shutdown that somebody asked for.
+    /// The exit code of a node that stops for this reason: success only when
+    /// a signal asked for it.
     pub fn exit_code(self) -> ExitCode {
-        if self == ShutdownReason::Signal {
+        if self == Self::Signal {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// What `start` comes to, or the exit code for a stop that is asked for
+/// first, also before this call. `start` is dropped then, where it waits.
+pub(crate) async fn unless_stopped<T>(
+    mut exit_receiver: watch::Receiver<ShutdownReason>,
+    start: impl Future<Output = Result<T, ExitCode>>,
+) -> Result<T, ExitCode> {
+    tokio::select! {
+        started = start => started,
+        Ok(reason) = exit_receiver.wait_for(|reason| *reason != ShutdownReason::None) => {
+            info!("Shutdown requested before the node had started, exiting.");
+            Err(reason.exit_code())
         }
     }
 }
@@ -76,9 +92,62 @@ mod tests {
     use tokio::sync::watch;
 
     #[test]
-    fn only_a_shutdown_somebody_asked_for_is_a_success() {
+    fn a_stop_by_signal_is_a_success() {
         assert_eq!(ShutdownReason::Signal.exit_code(), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn a_stop_because_of_an_error_is_a_failure() {
         assert_eq!(ShutdownReason::Error.exit_code(), ExitCode::FAILURE);
+    }
+
+    #[tokio::test]
+    async fn a_start_that_nobody_stops_completes() {
+        let exit_sender = watch::Sender::new(ShutdownReason::None);
+
+        let started = unless_stopped(exit_sender.subscribe(), async { Ok("node") }).await;
+
+        assert_eq!(started, Ok("node"));
+    }
+
+    /// Nobody is left who could ask for a stop.
+    #[tokio::test]
+    async fn a_start_goes_on_when_the_channel_closes() {
+        let (exit_sender, exit_receiver) = watch::channel(ShutdownReason::None);
+        drop(exit_sender);
+
+        let started = unless_stopped(exit_receiver, async {
+            tokio::task::yield_now().await;
+            Ok("node")
+        })
+        .await;
+
+        assert_eq!(started, Ok("node"));
+    }
+
+    #[tokio::test]
+    async fn a_stop_from_before_ends_a_start_that_waits() {
+        let exit_sender = watch::Sender::new(ShutdownReason::Signal);
+
+        let started: Result<(), ExitCode> =
+            unless_stopped(exit_sender.subscribe(), std::future::pending()).await;
+
+        assert_eq!(started, Err(ExitCode::SUCCESS));
+    }
+
+    /// As when the miners' port is taken, while the headers are still learned.
+    #[tokio::test]
+    async fn a_worker_that_fails_ends_a_start_that_waits() {
+        let exit_sender = watch::Sender::new(ShutdownReason::None);
+        let exit_receiver = exit_sender.subscribe();
+
+        let started: Result<(), ExitCode> = unless_stopped(exit_receiver, async {
+            exit_sender.send(ShutdownReason::Error).unwrap();
+            std::future::pending().await
+        })
+        .await;
+
+        assert_eq!(started, Err(ExitCode::FAILURE));
     }
 
     #[tokio::test]

@@ -5,7 +5,7 @@
 //! What pool nodes say to each other about out-of-band payloads
 //! (`docs/out-of-band/`): notes, the bytes of the payloads they and
 //! envelopes name, and what one node asks another to announce for it.
-//! Message version 2.
+//! Message version 3.
 
 use super::Message;
 use crate::out_of_band::note::{Claim, SignedClaim};

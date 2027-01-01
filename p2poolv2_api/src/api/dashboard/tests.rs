@@ -17,7 +17,8 @@ use p2poolv2_lib::accounting::payout::sharechain_pplns::PplnsWindow;
 use p2poolv2_lib::accounting::payout::simple_pplns::SimplePplnsShare;
 use p2poolv2_lib::accounting::stats::metrics;
 use p2poolv2_lib::accounting::stats::user::User;
-use p2poolv2_lib::accounting::stats::worker::Worker;
+use p2poolv2_lib::accounting::stats::worker::{OnOldJobs, Worker};
+use p2poolv2_lib::address::bch_share::{BchShareAddress, CashAddrType, encode_cashaddr};
 use p2poolv2_lib::address::share_owner::to_address_string;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
@@ -1143,6 +1144,24 @@ async fn the_help_page_repeats_no_host_that_a_shell_acts_on() {
     assert_eq!(headers[header::CACHE_CONTROL], "private");
 }
 
+/// A link elsewhere could name addresses of its own, and the settings for them
+/// would look like this node's word.
+#[tokio::test]
+async fn no_link_fills_in_the_settings_builder() {
+    let (state, _store, _metrics) = build_state(None, Some(BchShareNetwork::Chipnet)).await;
+    let owner = encode_cashaddr("bchtest", CashAddrType::PayToPublicKeyHash, &[0x22; 20]);
+
+    let (status, body, _) = get(
+        &state,
+        &format!("/dashboard/help?share_owner={owner}&owner={owner}&payout={owner}"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains(&owner));
+    assert!(!body.contains("settings-answer"));
+}
+
 #[tokio::test]
 async fn the_assets_are_served_from_the_binary() {
     let (state, _store, _metrics) = build_state(None, None).await;
@@ -1867,6 +1886,10 @@ fn a_miner_row_serializes_as_the_wasm_app_reads_it() {
             best_share: 5,
             last_share_at: 9,
             hashrate: Some(2.0),
+            on_old_jobs: Some(OnOldJobs {
+                since: 7,
+                coinbase_size: Some(6_255),
+            }),
         }],
         accepted_work: 10,
         best_share: 5,
@@ -1884,7 +1907,8 @@ fn a_miner_row_serializes_as_the_wasm_app_reads_it() {
                 "accepted_work": 10,
                 "best_share": 5,
                 "last_share_at": 9,
-                "hashrate": 2.0
+                "hashrate": 2.0,
+                "on_old_jobs": { "since": 7, "coinbase_size": 6_255 }
             }],
             "accepted_work": 10,
             "best_share": 5,
@@ -1908,6 +1932,7 @@ fn online_counts_count_active_workers() {
                 best_share: 1,
                 last_share_at: 1,
                 hashrate: None,
+                on_old_jobs: None,
             })
             .collect(),
         accepted_work: 1,
@@ -1958,6 +1983,7 @@ fn online_counts_from_metrics_counts_the_same_way_as_online_counts() {
                 best_share: 1,
                 last_share_at: 1,
                 hashrate: None,
+                on_old_jobs: None,
             })
             .collect(),
         accepted_work: 1,
@@ -2638,7 +2664,8 @@ async fn the_genesis_share_page_links_to_no_parent() {
 }
 
 mod browser;
-mod out_of_band;
+mod login;
+pub(super) mod out_of_band;
 mod visitors;
 
 /// Every page, the operator's too, tells the browser to run no script and
@@ -2788,6 +2815,29 @@ async fn the_settings_builder_marks_the_field_that_is_wrong() {
     ));
     assert_eq!(answer.matches("aria-invalid").count(), 1);
     assert!(answer.contains(r#"role="alert" id="worker-problem">A worker name has only"#));
+}
+
+#[tokio::test]
+async fn the_settings_builder_escapes_what_was_typed() {
+    let (state, _store, _metrics) = build_state(None, Some(BchShareNetwork::Chipnet)).await;
+
+    let (_, answer) = post_settings(&state, "share_owner=%22%3E%3Ci%3E", &[]).await;
+
+    assert!(answer.contains("value=\"&quot;&gt;&lt;i&gt;\""));
+    assert!(!answer.contains("<i>"));
+}
+
+/// A Bitcoin miner's share address is a script of its own, not another
+/// spelling of a wallet's key.
+#[tokio::test]
+async fn a_bitcoin_node_has_no_settings_builder() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+
+    let (status, body, _) = get(&state, "/dashboard/help").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("name=\"share_owner\""));
+    assert!(!body.contains("name=\"payout\""));
 }
 
 /// A page elsewhere could send the form with an address of its own, and the

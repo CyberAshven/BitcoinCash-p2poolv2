@@ -388,8 +388,8 @@ The effort of a found block is not stored: it is read from the share chain
 with the block (`Store::found_block_effort`: the block's share's chain work
 less that of the pool block before it, accepted or orphaned). This column
 family has one snapshot per block this node's own miners found, read only
-while the block's share, or that of the pool block before it, is not in the
-share chain, as for a block below the pool's difficulty: the pool work since the
+while the share chain cannot tell the effort, as for a block whose share is not
+in it because its hash was too weak for one: the pool work since the
 previous find (`work_since_last_block` before the reset) and the network
 difficulty from the found block header's own nBits (the units of the
 `network_difficulty` gauge).
@@ -401,6 +401,7 @@ Never pruned.
 | Key                            | Value                                                                                                       |
 |--------------------------------|-------------------------------------------------------------------------------------------------------------|
 | `bitcoin_blockhash` (32 bytes) | consensus-encoded `EffortSnapshot`: `work` as f64 bits (u64, 8 bytes), presence tag (`1` = difficulty follows, `0` = `None`), then `difficulty` as f64 bits (u64, 8 bytes) when present |
+| `bitcoin_blockhash` (32 bytes), then `h` (1 byte) | height of the confirmed share chain, read just after the reset (u32, 4 bytes, little endian) |
 
 ```rust
 pub struct EffortSnapshot {
@@ -408,6 +409,16 @@ pub struct EffortSnapshot {
     pub network_difficulty: Option<f64>,
 }
 ```
+
+The height is written in the same batch as the snapshot. A find without a
+share (its hash met a minimum-difficulty target and was too weak for one)
+says with it where its round ended, so the live effort and that of the next
+find count from there (`Store::get_effort_reset_height`). A share confirmed
+between the reset and the reading is left out of that count. The height is a
+key of its own and no field of the snapshot: a node that returns to a version
+without it still decodes the snapshots and never reads the key. Blocks
+accepted before the height was kept have none, and neither does a block whose
+height could not be read; its snapshot is written all the same.
 
 `get_found_blocks` and `get_latest_found_blocks` join the effort onto
 each accepted block, so the API, metrics and dashboards read it with no

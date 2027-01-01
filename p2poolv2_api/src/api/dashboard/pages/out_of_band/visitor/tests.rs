@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::super::super::tests::site;
-use super::super::tests::extra_fees;
+use super::super::tests::{NAMES_WHAT_MOVES_SHARES, extra_fees};
 use super::super::{ExtraFees, Reader, transaction};
 use super::*;
+use bitcoin::hashes::Hash;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::bar::{BarSettings, PoolBar};
 use p2poolv2_lib::out_of_band::envelope::{EnvelopeSettings, Note};
@@ -21,6 +22,7 @@ const UNTIL: u32 = 960_995;
 fn terms() -> Terms {
     Terms {
         network: BitcoinCashNetwork::Chipnet,
+        genesis: bitcoin::BlockHash::all_zeros(),
         next_height: NEXT,
         bar: PoolBar {
             bar: BarSettings::default(),
@@ -115,7 +117,8 @@ fn view(terms: Option<Terms>, outcome: Option<Outcome>) -> TransactionView {
         }),
         max_inputs: 500,
         network: Some(BitcoinCashNetwork::Chipnet),
-        reader: Reader::Visitor(terms),
+        genesis: Some(bitcoin::BlockHash::all_zeros()),
+        reader: Reader::Visitor(terms.map(Box::new)),
         filled: Filled {
             transactions: "0200".to_string(),
             voucher: None,
@@ -190,12 +193,24 @@ fn a_node_without_a_login_has_nothing_to_sign_in_to() {
 #[test]
 fn what_nothing_answers_for_gets_a_line_to_sign() {
     let page = page(terms(), Some(unpaid(false)));
-    let line = voucher::text(BitcoinCashNetwork::Chipnet, &payload().id(), UNTIL);
+    let line = voucher::text(
+        BitcoinCashNetwork::Chipnet,
+        bitcoin::BlockHash::all_zeros(),
+        &payload().id(),
+        UNTIL,
+    );
     assert!(page.contains("It is not sent yet."));
     assert!(page.contains(&line));
     assert!(page.contains(r#"name="signature""#));
     assert!(page.contains(r#"<input type="hidden" name="until" value="960995">"#));
     assert!(page.contains("<code>bchtest:</code>"));
+}
+
+/// A public node may be anybody's, so its visitors read it before they sign.
+#[test]
+fn a_visitor_reads_which_lines_move_shares() {
+    let page = page(terms(), Some(unpaid(false)));
+    assert!(page.contains(NAMES_WHAT_MOVES_SHARES));
 }
 
 #[test]

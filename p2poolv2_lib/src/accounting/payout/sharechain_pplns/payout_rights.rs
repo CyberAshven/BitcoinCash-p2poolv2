@@ -468,6 +468,12 @@ impl RightsOverlay<'_> {
         apply_share_transactions(self, transactions);
     }
 
+    /// The moved right held by `share` at this anchor, or `None` if it is
+    /// still on its coinbase output.
+    pub(crate) fn right_of(&self, share: &BlockHash) -> Option<MovedRight> {
+        self.moved_right(share)
+    }
+
     /// Every share whose right is held by someone other than its own miner,
     /// with that holder's key hash.
     pub(crate) fn transferred_holders(&self) -> Vec<(BlockHash, [u8; 20])> {

@@ -31,7 +31,6 @@ use axum::{
 use p2poolv2_lib::accounting::payout::sharechain_pplns::PplnsWindow;
 use p2poolv2_lib::accounting::stats::prom::escape_label_value;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
-use p2poolv2_lib::address::payout_address::PayoutAddress;
 use p2poolv2_lib::monitoring_events::MonitoringEventSender;
 use p2poolv2_lib::node::actor::NodeHandle;
 use p2poolv2_lib::node::unknown_pool_blocks;
@@ -91,9 +90,9 @@ pub(crate) struct AppState {
     /// What else the operator set for every miner, for the Help page.
     pub(crate) miner_terms: MinerTerms,
     /// The node's share chain PPLNS window, shared with the payout and
-    /// validation code, with the snapshot `/miner` answers from. `None` when
-    /// the node does not pay from it (Hydrapool mode), which turns `/miner`
-    /// off.
+    /// validation code, with the snapshots `/miner` and `/share_utxos` answer
+    /// from. `None` when the node does not pay from it (Hydrapool mode),
+    /// which turns both off.
     pub(crate) pplns_window: Option<Arc<MinerWindowSource>>,
     /// The out-of-band service behind `/out_of_band`, or `None` when it is
     /// off.
@@ -108,9 +107,6 @@ pub(crate) struct AppState {
 /// donation: the node refuses a miner whose settings contradict it.
 #[derive(Clone, Debug, Default)]
 pub struct MinerTerms {
-    /// Where the donation goes, a miner's own `donation=` included. `None` on
-    /// a node that refuses a `donation=` above 0.
-    pub donation_address: Option<PayoutAddress>,
     /// The share address that owns every share mined here (`miner_address`).
     /// `None` when each miner names its own in `p2p=`.
     pub share_owner: Option<String>,
@@ -257,6 +253,11 @@ pub(crate) fn build_router_with_history(
         .route("/shares", get(endpoints::shares::shares))
         .route("/candidates", get(endpoints::candidates::candidates))
         .route("/share", get(endpoints::share::share))
+        .route(
+            "/share_address",
+            get(endpoints::share_address::share_address),
+        )
+        .route("/share_utxos", get(endpoints::share_utxos::share_utxos))
         .route("/dag", get(endpoints::dag::dag))
         .route("/miner", get(endpoints::miner::miner))
         .route("/payouts", get(endpoints::miner::payouts))

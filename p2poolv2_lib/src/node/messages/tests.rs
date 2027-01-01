@@ -1455,13 +1455,26 @@ fn wire_vector_handshake_message_version_1_height_42_tip_h5() {
     assert_eq!(decoded.payload, message);
 }
 
+/// What a node whose out-of-band claims name no share chain sends.
+#[test]
+fn wire_vector_handshake_message_version_2_height_42_tip_h5() {
+    check_frame(
+        "handshake_message_version_2_height_42_tip_h5",
+        Message::Handshake(HandshakeData {
+            tip_height: 42,
+            tip_hash: BlockHash::from_str(&wire_input("H5")).unwrap(),
+            message_version: Some(2),
+        }),
+    );
+}
+
 /// What a Bitcoin Cash node sends: its handshake with
 /// `BCH_MESSAGE_VERSION`.
 #[test]
-fn wire_vector_handshake_message_version_2_height_42_tip_h5() {
-    assert_eq!(BCH_MESSAGE_VERSION, 2);
+fn wire_vector_handshake_message_version_3_height_42_tip_h5() {
+    assert_eq!(BCH_MESSAGE_VERSION, 3);
     check_frame(
-        "handshake_message_version_2_height_42_tip_h5",
+        "handshake_message_version_3_height_42_tip_h5",
         Message::Handshake(HandshakeData {
             tip_height: 42,
             tip_hash: BlockHash::from_str(&wire_input("H5")).unwrap(),

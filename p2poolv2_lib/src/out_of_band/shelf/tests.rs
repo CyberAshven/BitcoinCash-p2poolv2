@@ -25,7 +25,12 @@ fn note(seed: u8, fee: u64) -> SignedClaim {
         size: 100,
         expiry: 10,
     }
-    .sign(Purpose::Note, &signing_key(), BitcoinCashNetwork::Regtest)
+    .sign(
+        Purpose::Note,
+        &signing_key(),
+        BitcoinCashNetwork::Regtest,
+        bitcoin::BlockHash::from_byte_array([0x11; 32]),
+    )
     .unwrap()
 }
 

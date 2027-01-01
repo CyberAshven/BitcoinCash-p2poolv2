@@ -247,8 +247,9 @@ Evidence:
 ## Notes and envelopes between pool nodes
 
 A new message between pool peers, on the links the node already has: type 18,
-`OutOfBand`, of P2P message version 2. The bytes and the rules are in the
-porting specification ([02](../porting/spec/02-wire-messages.md) section 6.16,
+`OutOfBand`, of P2P message version 2, and 3 since PR #400. The bytes and the
+rules are in the porting specification
+([02](../porting/spec/02-wire-messages.md) section 6.16,
 [08](../porting/spec/08-sync-and-relay.md) section 12a). In
 `p2poolv2_lib/src/out_of_band/`, `notes/book.rs` holds the rules and does no
 I/O, and `notes.rs` runs it between the swarm and the service. Tests named

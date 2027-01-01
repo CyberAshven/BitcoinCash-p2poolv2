@@ -196,8 +196,9 @@ impl FoundBlockVerifier {
     /// Read the live block effort from the share chain when it is outdated
     /// and the chain is current. It then counts from the last find on, also
     /// the shares confirmed while this node caught up. When the share chain
-    /// cannot tell it, as after a find without a share, the effort stays as
-    /// this node counted it since that find, or since its start.
+    /// cannot tell it, as after a find without a share from before the height
+    /// of a reset was kept, the effort stays as this node counted it since
+    /// that find, or since its start.
     async fn refresh_block_effort(&mut self) {
         if !self.store.is_current() {
             self.effort_outdated = true;
