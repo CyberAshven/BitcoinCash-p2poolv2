@@ -38,14 +38,17 @@ with these differences:
 5. **Scripts.** Only P2PKH spends, signed with `SIGHASH_FORKID` by ECDSA or
    Bitcoin Cash Schnorr, and the share-trading contract behind P2SH32 are
    accepted. Spending anything else, including P2SH20, multisig and
-   token-prefixed outputs, is refused: stricter than Bitcoin Cash. Share
-   version 4, which no node asks for yet, also accepts a line of text signed in
-   a wallet ([Moving shares by signing a line of text](signed-lines.md)).
+   token-prefixed outputs, is refused: stricter than Bitcoin Cash. From share
+   version 4 on, a line of text signed in a wallet is accepted too
+   ([Moving shares by signing a line of text](signed-lines.md)).
 6. **Outputs** must be P2PKH or P2SH32 and at or above BCHN's dust threshold
    (546 units for P2PKH).
 7. **Finality.** A transaction must be final at its share's height, so the
    contract's height locks work.
 8. **Share owners** use their own address type; see below.
+9. **Order.** A transaction may spend an output that an earlier transaction of
+   the same share makes, never one of a later transaction. Bitcoin Cash sorts
+   the transactions of a block by their ids instead and allows both.
 
 ## The share coinbase and its value
 

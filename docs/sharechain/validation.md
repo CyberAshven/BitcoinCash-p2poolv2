@@ -124,9 +124,9 @@ coinbase's height: from half to 1.05 times the computed target on mainnet,
 from an eighth to 8 times, or the proof-of-work limit, on chipnet. Full
 validation runs this check with the ticks of the known block the share builds
 on. A token share of version 1 is also checked on arrival, by the network's
-pinned switch heights; one of version 2 is not, since only the known block
-says whether the network has switched to one-minute blocks. A node builds no
-token job its peers would refuse.
+pinned switch heights; one of version 2 or newer is not, since only the known
+block says whether the network has switched to one-minute blocks. A node
+builds no token job its peers would refuse.
 Regtest skips it, and no-token shares are never checked: BCHN alone judges
 their blocks. See
 [Auxiliary work proofs](../bch-auxpow.md#the-asert-header-check).
@@ -209,8 +209,8 @@ header that breaks the rules must not become a candidate.
 
 On Bitcoin Cash, in the payout zone, full validation also holds an uncle's
 header to the rules it would face as a share and that need the store, where
-the share or the uncle follows version 2 or newer: the share-version vote
-and, for a version 2 uncle, the token check against its own known block
+the share or the uncle follows version 2 or newer: the share-version vote and,
+for an uncle of version 2 or newer, the token check against its own known block
 (`validate_uncle_headers`). During header sync an uncle arrives before the share that names it, since nodes send
 headers height by height and an uncle is lower than its nephew.
 
@@ -345,10 +345,12 @@ to, and changes three rules:
    switch heights ([Token shares](#token-shares-pass-the-asert-header-check)).
 
 Version 3 adds one rule to those: a share may limit the length of its own
-coinbase ([The coinbase limit](#the-coinbase-limit-bitcoin-cash)). A chain
-moves up one version at a time. A desire for version 3 counts as one for
-version 2 too, so a chain at version 1 whose miners desire 3 passes through
-version 2 on the way.
+coinbase ([The coinbase limit](#the-coinbase-limit-bitcoin-cash)). Version 4
+adds another: a share may carry transactions that their owner signed as a line
+of text ([Moving shares by signing a line of text](signed-lines.md)). A chain
+moves up one version at a time. A desire for version 4 counts as one for
+versions 2 and 3 too, so a chain at version 1 whose miners desire 4 passes
+through both on the way.
 
 Every share, uncle and weak share is held to the rules of the version in its
 own header, whenever it is checked. Bitcoin Cash nodes see none of this: a

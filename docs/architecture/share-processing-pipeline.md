@@ -1098,8 +1098,8 @@ share no node accepts (#262).
 
 `validate_uncle_headers` does the same for the uncle's header where the
 nephew or the uncle follows version 2 or newer: the share-version vote and,
-for a version 2 uncle, the token check against its own known BCH prev. The
-header gate cannot decide either without a store.
+for an uncle of version 2 or newer, the token check against its own known BCH
+prev. The header gate cannot decide either without a store.
 
 For a share of version 2 or newer the vote also runs before its header is
 organised (`organise_headers`) and before its block is stored and relayed
