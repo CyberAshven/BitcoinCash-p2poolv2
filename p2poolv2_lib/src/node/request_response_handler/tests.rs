@@ -1013,8 +1013,8 @@ async fn services_of_peers_that_left_are_forgotten() {
     assert_eq!(handler.peer_services.len(), 1);
 }
 
-/// A stop waits for a service that is just answering its peer, so the answer
-/// is out before the workers and the channels it uses are gone.
+/// A stop waits for a service that is just answering its peer: it comes to its
+/// end while the workers and channels it sends to are still there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_waits_for_the_services_of_the_peers() {
     let (swarm_tx, mut swarm_rx) = mpsc::channel(32);

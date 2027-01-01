@@ -1254,10 +1254,13 @@ impl NodeActor {
     /// go through the store writer's atomic batches, so nothing is left half
     /// written, and in-memory state is rebuilt on the next start.
     ///
-    /// The services of the peers send to the workers and end before them. The
-    /// checks of shares are tasks of their own that nobody aborts or waits
-    /// for: they only read, and nobody takes their results any more
-    /// (`hand_to_organise_worker`).
+    /// The services of the peers send to the workers and end before them. Two
+    /// kinds of tasks are aborted and waited for by nobody. The checks of
+    /// shares only read, and nobody takes their results any more
+    /// (`hand_to_organise_worker`). The wait for the weak shares of a relayed
+    /// share (`share_with_weak_hashes`) still logs an error when it ends in
+    /// the middle of the stop and finds the block receiver or the block
+    /// fetcher gone.
     async fn shut_down(mut self, reason: StopReason) {
         // Keep the peers this node knows, and the ones it holds now as
         // anchors, for its next start.

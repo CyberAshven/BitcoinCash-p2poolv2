@@ -275,7 +275,7 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
     /// ConnectionEstablished), the old one is replaced and its task
     /// will exit when the dropped sender closes the channel.
     pub fn add_peer(&mut self, peer_id: PeerId) {
-        // The set keeps a task that ended until it is taken out
+        //* Take the services that ended out of the set, which keeps them until then
         while self.peer_services.try_join_next().is_some() {}
         let handle = spawn_peer_service(
             &mut self.peer_services,
