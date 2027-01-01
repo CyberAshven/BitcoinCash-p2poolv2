@@ -380,7 +380,7 @@ verdict; `weak_shares.rs:910`):
 6. Its proof-of-work hash meets the parent's weak target and misses
    `Target(bits)` (`:632`, `validate_weak_share_proof_of_work`; weak target
    in section 04).
-7. V7, V8 and V9 for the weak share's header (`:577` to `:587`).
+7. V7, V8 and V9 for the weak share's header (`:583` to `:587`).
 8. Median time past against its parent's ancestors, as R7 (`:588`). The
    future limit against the local clock is not applied here.
 
@@ -516,8 +516,8 @@ The transaction that makes an output sets its coinbase root height
 
 The root height of an output that is not stored is unknown. Spent in a signed
 line, it leaves the output of its own place unknown; spent in any other
-transaction, it leaves every output unknown, and point 4 refuses those when they
-are spent.
+transaction, it leaves every output unknown. A stored output of unknown height
+passes it on in the same way. Point 4 refuses all of these when they are spent.
 
 A port MUST keep the same heights. Points 5 and 6 compare them, and from share
 version 4 on a signed line names them: with another height a port writes another
@@ -531,7 +531,11 @@ builds (`lib/store/transaction_store.rs:1427`,
 `recheck_block_prevouts_with_overlay`; `:1488`, `confirmable_prefix`):
 
 - every source transaction this node holds a block for is on the confirmed
-  chain, counting blocks the batch removes and confirms;
+  chain, counting blocks the batch removes and confirms. A source made by an
+  earlier transaction of the same share counts as confirmed. One made by a
+  later transaction does not, so such a share fails here
+  (`lib/shares/share_block/share_transaction.rs:84`,
+  `extract_spending_prevouts`);
 - no outpoint is already spent on the confirmed chain or earlier in the
   batch.
 

@@ -46,6 +46,9 @@ with these differences:
 7. **Finality.** A transaction must be final at its share's height, so the
    contract's height locks work.
 8. **Share owners** use their own address type; see below.
+9. **Order.** A transaction may spend an output that an earlier transaction of
+   the same share makes, never one of a later transaction. Bitcoin Cash sorts
+   the transactions of a block by their ids instead and allows both.
 
 ## The share coinbase and its value
 
