@@ -55,7 +55,7 @@ pub(super) const TRANSACTION: &str = concat!(
 /// A node with the service on, and with a login if `auth` gives one. The
 /// service pretends: it holds nothing, and what it is asked for beside its
 /// figures comes out of the receiver.
-async fn build_state_with_service(
+pub(in crate::api::dashboard) async fn build_state_with_service(
     auth: Option<(&str, &str)>,
 ) -> (
     Arc<AppState>,

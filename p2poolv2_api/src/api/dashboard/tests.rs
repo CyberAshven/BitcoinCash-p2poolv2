@@ -1647,5 +1647,5 @@ async fn the_genesis_share_page_links_to_no_parent() {
 
 mod browser;
 mod login;
-mod out_of_band;
+pub(super) mod out_of_band;
 mod visitors;
