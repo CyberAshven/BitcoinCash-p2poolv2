@@ -104,10 +104,11 @@ const DECLARE_TX_DATA_FLAG: u32 = 0b1;
 /// not closed.
 const MAX_SESSION_JOB_TOKENS: usize = 64;
 /// Job tokens the registry holds for all connections, a bound on its
-/// memory: 64 connections' worth. An allocation past it closes its
-/// connection. An open token holds an `Arc` to the prepared template it was
-/// allocated on and an identity; declared transactions are bounded
-/// separately (`JobRegistry::declared_byte_limit`).
+/// memory: 64 connections' worth. An allocation past it takes the place of a
+/// token of the connection that holds the most
+/// (`JobRegistry::drop_token_for`). An open token holds an `Arc` to the
+/// prepared template it was allocated on and an identity; declared
+/// transactions are bounded separately (`JobRegistry::declared_byte_limit`).
 const MAX_JOB_TOKENS: usize = 4096;
 const TOKEN_LIFETIME: Duration = Duration::from_secs(120);
 /// The least declared transaction memory a registry allows: twice the
@@ -471,6 +472,12 @@ impl JobRegistry {
         session_id
     }
 
+    /// Tokens all connections hold, in any state.
+    #[cfg(test)]
+    pub(crate) fn token_count(&self) -> usize {
+        self.tokens.len()
+    }
+
     /// Tokens the connection `owner` holds, in any state.
     fn session_tokens(&self, owner: u64) -> usize {
         self.tokens
@@ -495,6 +502,37 @@ impl JobRegistry {
             .map(|(bytes, _)| bytes.clone())?;
         let token = self.tokens.remove(&bytes)?;
         Some((bytes, token))
+    }
+
+    /// Make room for a new token of the connection `owner`, and return the
+    /// dropped token's owner, bytes and contents.
+    ///
+    /// A connection at [`MAX_SESSION_JOB_TOKENS`] gives up one of its own. A
+    /// registry at [`MAX_JOB_TOKENS`] drops one of the connection that holds
+    /// the most, so the connections that hold many make room for one that
+    /// holds few. `None` when there is room already.
+    fn drop_token_for(&mut self, owner: u64) -> Option<(u64, Vec<u8>, JobToken)> {
+        let giver = if self.session_tokens(owner) >= MAX_SESSION_JOB_TOKENS {
+            owner
+        } else if self.tokens.len() >= MAX_JOB_TOKENS {
+            self.busiest_session()?
+        } else {
+            return None;
+        };
+        let (bytes, token) = self.drop_oldest_token(giver)?;
+        Some((giver, bytes, token))
+    }
+
+    /// The connection that holds the most tokens, in any state; of several,
+    /// the newest.
+    fn busiest_session(&self) -> Option<u64> {
+        let mut held: HashMap<u64, usize> = HashMap::new();
+        for token in self.tokens.values() {
+            *held.entry(token.owner).or_default() += 1;
+        }
+        held.into_iter()
+            .max_by_key(|(owner, count)| (*count, *owner))
+            .map(|(owner, _)| owner)
     }
 
     /// Drop every token of the connection `owner`, which has ended.
@@ -1342,9 +1380,13 @@ impl Sv2Connection {
     /// connection with the reason in the node's log.
     ///
     /// A connection that already holds [`MAX_SESSION_JOB_TOKENS`] loses one
-    /// for the new token (`JobRegistry::drop_oldest_token`) and stays up.
-    /// Only a registry holding [`MAX_JOB_TOKENS`] for all connections closes
-    /// the connection.
+    /// for the new token and stays up. In a registry holding
+    /// [`MAX_JOB_TOKENS`] for all connections, the connection with the most
+    /// loses one (`JobRegistry::drop_token_for`).
+    ///
+    /// The outputs are built outside the registry lock, as the requested
+    /// payout outputs are: a large window's payouts must not hold up other
+    /// connections' tokens.
     ///
     /// A connection that must negotiate the large templates extension and
     /// did not is refused ([`Self::large_templates_refusal`]). On one that
@@ -1369,47 +1411,30 @@ impl Sv2Connection {
         let donation = parse_miner_donation(options)?;
         let payout_level = parse_miner_payout_level(options)?;
         let coinbase_limit = parse_miner_coinbase_limit(options)?;
-        let mut registry = self.registry.lock().expect("job registry lock");
-        registry.expire_tokens();
-        if registry.session_tokens(self.session_id) >= MAX_SESSION_JOB_TOKENS
-            && let Some((dropped, token)) = registry.drop_oldest_token(self.session_id)
-        {
-            self.payout_sets.remove(&dropped);
-            // The declaration that waited on the token is over. Its
-            // transactions may already be on their way, so the request id
-            // is remembered for an ordinary answer (`on_transactions`).
-            if let TokenState::AwaitingTransactions { request_id, .. } = token.state {
-                self.pending_declarations.remove(&request_id);
-                if self.dropped_declarations.len() == MAX_DROPPED_DECLARATIONS {
-                    self.dropped_declarations.pop_front();
-                }
-                self.dropped_declarations.push_back(request_id);
-            }
-        }
-        if registry.tokens.len() >= MAX_JOB_TOKENS {
-            return Err("job token limit reached".into());
-        }
-        if donation.is_some() && registry.merge_mining.is_none() {
-            return Err("donation= is a Bitcoin Cash P2Pool option this node cannot honour".into());
-        }
-        if payout_level.is_some() && registry.merge_mining.is_none() {
-            return Err(
-                "min-payout= and fee-tolerance= are Bitcoin Cash P2Pool options this node \
-                 cannot honour"
-                    .into(),
-            );
-        }
-        if coinbase_limit.is_some() && registry.merge_mining.is_none() {
-            return Err(
-                "max-coinbase= is a Bitcoin Cash P2Pool option this node cannot keep".into(),
-            );
-        }
+        let registry = self.registry.lock().expect("job registry lock");
+        let bitcoin_cash = registry.merge_mining.is_some();
         let mut prepared = registry
             .cache
             .prepared
             .read()
             .expect("pool prepared template lock")
             .clone();
+        drop(registry);
+        if donation.is_some() && !bitcoin_cash {
+            return Err("donation= is a Bitcoin Cash P2Pool option this node cannot honour".into());
+        }
+        if payout_level.is_some() && !bitcoin_cash {
+            return Err(
+                "min-payout= and fee-tolerance= are Bitcoin Cash P2Pool options this node \
+                 cannot honour"
+                    .into(),
+            );
+        }
+        if coinbase_limit.is_some() && !bitcoin_cash {
+            return Err(
+                "max-coinbase= is a Bitcoin Cash P2Pool option this node cannot keep".into(),
+            );
+        }
         if let Some(template) = &prepared
             && let Some(miner_prepared) = template
                 .for_declaration(
@@ -1421,7 +1446,7 @@ impl Sv2Connection {
         {
             prepared = Some(miner_prepared);
         }
-        let (token, coinbase_outputs) = if registry.merge_mining.is_some() {
+        let (token, coinbase_outputs) = if bitcoin_cash {
             let prepared = prepared.as_ref().ok_or("template-unavailable")?;
             // The payout scripts of a declared job carrying the exact empty
             // commitment; a token commitment's job may pay more of them
@@ -1465,6 +1490,23 @@ impl Sv2Connection {
         } else {
             (random::<[u8; 32]>().to_vec(), empty_output_list())
         };
+        let mut registry = self.registry.lock().expect("job registry lock");
+        registry.expire_tokens();
+        if let Some((giver, dropped, dropped_token)) = registry.drop_token_for(self.session_id)
+            && giver == self.session_id
+        {
+            self.payout_sets.remove(&dropped);
+            // The declaration that waited on the token is over. Its
+            // transactions may already be on their way, so the request id
+            // is remembered for an ordinary answer (`on_transactions`).
+            if let TokenState::AwaitingTransactions { request_id, .. } = dropped_token.state {
+                self.pending_declarations.remove(&request_id);
+                if self.dropped_declarations.len() == MAX_DROPPED_DECLARATIONS {
+                    self.dropped_declarations.pop_front();
+                }
+                self.dropped_declarations.push_back(request_id);
+            }
+        }
         registry.tokens.insert(
             token.clone(),
             JobToken {

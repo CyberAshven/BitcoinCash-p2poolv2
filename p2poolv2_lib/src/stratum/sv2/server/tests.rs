@@ -1285,6 +1285,118 @@ fn mining_connection() -> Sv2Connection {
     connection
 }
 
+/// Three token requests that arrive in one read are answered in turn: while
+/// the client has not read the first answer, the second request is not
+/// handled. Once it reads, all three are answered.
+#[tokio::test]
+async fn an_answer_is_written_before_the_next_request_is_handled() {
+    const PAYEES: u32 = 100;
+    let cache = PoolTransactionCache::new();
+    cache.set_prepared(test_bch_prepared_with_payee_count(PAYEES));
+    let registry = Arc::new(Mutex::new(JobRegistry::new(
+        cache,
+        Some(MergeMiningCommitment::empty()),
+    )));
+    let mut connection = Sv2Connection::new(Arc::clone(&registry));
+    let mut setup =
+        binary_sv2::to_bytes(test_sv2_setup(Protocol::JobDeclarationProtocol, 0)).unwrap();
+    connection
+        .handle_message(
+            common_messages_sv2::MESSAGE_TYPE_SETUP_CONNECTION,
+            &mut setup,
+        )
+        .unwrap();
+    assert!(connection.grant_large_templates());
+    connection.negotiated();
+    let requests = (1..=3)
+        .map(|request_id| Sv2Message {
+            channel_message: false,
+            extension_type: 0,
+            message_type: MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN,
+            payload: binary_sv2::to_bytes(AllocateMiningJobToken {
+                user_identifier: "miner".try_into().unwrap(),
+                request_id,
+            })
+            .unwrap(),
+        })
+        .collect::<Vec<_>>();
+    // Room for a part of one answer, which pays 100 payees.
+    let (mut writer, mut client) = tokio::io::duplex(1_024);
+    let (_shutdown_sender, mut shutdown) = watch::channel(());
+    let answering = answer_in_turn(
+        &mut connection,
+        None,
+        None,
+        None,
+        requests,
+        None,
+        &mut writer,
+        &mut shutdown,
+    );
+    tokio::pin!(answering);
+
+    assert!(
+        timeout(Duration::from_millis(200), &mut answering)
+            .await
+            .is_err()
+    );
+    assert_eq!(registry.lock().unwrap().token_count(), 1);
+
+    let mut read = vec![0; 64 * 1_024];
+    let goes_on = loop {
+        tokio::select! {
+            goes_on = &mut answering => break goes_on,
+            count = client.read(&mut read) => assert!(count.unwrap() > 0),
+        }
+    };
+    assert_eq!(goes_on, Ok(true));
+    assert_eq!(registry.lock().unwrap().token_count(), 3);
+}
+
+/// An error in a message closes the connection, and the answer to the
+/// message before it has been sent.
+#[tokio::test]
+async fn an_error_leaves_the_answer_before_it_sent() {
+    let mut connection = mining_connection();
+    let messages = vec![
+        Sv2Message {
+            channel_message: false,
+            extension_type: EXTENSIONS_NEGOTIATION,
+            message_type: REQUEST_EXTENSIONS,
+            payload: extensions_payload(9, &[MERGE_DISCLOSURE_EXTENSION]),
+        },
+        Sv2Message {
+            channel_message: false,
+            extension_type: 0x7FFF,
+            message_type: 0,
+            payload: Vec::new(),
+        },
+    ];
+    let (mut writer, mut client) = tokio::io::duplex(1_024);
+    let (_shutdown_sender, mut shutdown) = watch::channel(());
+
+    let answered = answer_in_turn(
+        &mut connection,
+        None,
+        None,
+        None,
+        messages,
+        None,
+        &mut writer,
+        &mut shutdown,
+    )
+    .await;
+
+    assert_eq!(
+        answered,
+        Err("unsupported Stratum V2 extension 0x7fff".to_string())
+    );
+    drop(writer);
+    let mut sent = Vec::new();
+    client.read_to_end(&mut sent).await.unwrap();
+    assert_eq!(sent[2], REQUEST_EXTENSIONS_ERROR);
+}
+
 /// `RequestExtensions` asking for `0x4D4D` and an unknown extension on a
 /// Mining connection is answered with `0x4D4D` alone, and the connection's
 /// channels then get the merge-mining disclosure.

@@ -90,7 +90,12 @@ drops the oldest open token (neither declared nor used), or the oldest of
 any state when none is open, so the connection is never closed for it. A
 message that names a dropped token gets `invalid-mining-job-token`. The
 registry holds 4,096 tokens for all connections; an allocation past that
-closes its connection.
+takes the place of a token of the connection that holds the most, chosen in
+the same order.
+
+**Answers.** The node answers the messages of a connection in turn and
+writes each answer before it handles the next message. A client that asks
+for many tokens at once gets them as fast as it reads the answers.
 
 ## The declared coinbase
 

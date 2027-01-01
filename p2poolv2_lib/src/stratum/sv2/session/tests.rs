@@ -2600,15 +2600,12 @@ fn two_connections_each_hold_their_own_tokens() {
     );
 }
 
-/// The registry's own bound counts every connection's tokens, and an
-/// allocation past it closes its connection. A connection that ends takes
-/// its tokens with it, which makes room again.
-#[test]
-fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
-    let shared = registry();
+/// Connections on `shared` that fill its registry to [`MAX_JOB_TOKENS`],
+/// each with [`MAX_SESSION_JOB_TOKENS`] tokens.
+fn connections_that_fill(shared: &Arc<Mutex<JobRegistry>>) -> Vec<Sv2Connection> {
     let mut connections = Vec::with_capacity(MAX_JOB_TOKENS / MAX_SESSION_JOB_TOKENS);
     for _ in 0..MAX_JOB_TOKENS / MAX_SESSION_JOB_TOKENS {
-        let mut connection = job_declaration_connection(&shared, 0);
+        let mut connection = job_declaration_connection(shared, 0);
         negotiate_large_templates(&mut connection);
         for request_id in 0..MAX_SESSION_JOB_TOKENS as u32 {
             allocate_token(&mut connection, request_id);
@@ -2616,12 +2613,15 @@ fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
         connections.push(connection);
     }
     assert_eq!(shared.lock().unwrap().tokens.len(), MAX_JOB_TOKENS);
-    let mut refused = job_declaration_connection(&shared, 0);
-    negotiate_large_templates(&mut refused);
-    assert_eq!(
-        refused.on_allocate(1, "miner", None).unwrap_err(),
-        "job token limit reached"
-    );
+    connections
+}
+
+/// A connection that ends takes its tokens with it, which makes room in the
+/// registry again: a new connection's token costs nobody else one.
+#[test]
+fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
+    let shared = registry();
+    let mut connections = connections_that_fill(&shared);
 
     drop(connections.pop());
 
@@ -2632,6 +2632,56 @@ fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
     let mut admitted = job_declaration_connection(&shared, 0);
     negotiate_large_templates(&mut admitted);
     allocate_token(&mut admitted, 1);
+    assert_eq!(
+        shared.lock().unwrap().tokens.len(),
+        MAX_JOB_TOKENS - MAX_SESSION_JOB_TOKENS + 1
+    );
+}
+
+/// The last free place in the registry is given without dropping a token;
+/// the next token takes a place of the connection that holds the most, and
+/// the connection that asked for it keeps the one it has. The registry does
+/// not grow past its bound.
+#[test]
+fn a_token_past_the_registry_bound_takes_a_place_of_the_busiest_connection() {
+    let shared = registry();
+    let mut connections = connections_that_fill(&shared);
+    let mut shorter = connections.pop().unwrap();
+    let freed = shared
+        .lock()
+        .unwrap()
+        .drop_oldest_token(shorter.session_id)
+        .is_some();
+    assert!(freed);
+    let busiest = connections.last().unwrap().session_id;
+    let mut asking = job_declaration_connection(&shared, 0);
+    negotiate_large_templates(&mut asking);
+
+    let first = allocate_token(&mut asking, 1);
+
+    {
+        let registry = shared.lock().unwrap();
+        assert_eq!(registry.tokens.len(), MAX_JOB_TOKENS);
+        assert_eq!(registry.session_tokens(busiest), MAX_SESSION_JOB_TOKENS);
+    }
+
+    let second = allocate_token(&mut asking, 2);
+
+    {
+        let registry = shared.lock().unwrap();
+        assert_eq!(registry.tokens.len(), MAX_JOB_TOKENS);
+        assert_eq!(registry.session_tokens(busiest), MAX_SESSION_JOB_TOKENS - 1);
+        assert_eq!(
+            registry.session_tokens(shorter.session_id),
+            MAX_SESSION_JOB_TOKENS - 1
+        );
+        assert!(registry.open_token(&first).is_some());
+        assert!(registry.open_token(&second).is_some());
+    }
+
+    // The connection that lost a place is served like any other.
+    allocate_token(&mut shorter, 99);
+    assert_eq!(shared.lock().unwrap().tokens.len(), MAX_JOB_TOKENS);
 }
 
 /// A token the limit dropped is answered like an unknown one by every

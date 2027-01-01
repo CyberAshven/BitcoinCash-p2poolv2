@@ -240,7 +240,7 @@ async fn handle_connection<ShutdownSignal>(
     };
     let (mut reader, mut writer) = stream.into_split();
     let mut buffer = vec![0u8; 4096];
-    'connection: loop {
+    loop {
         let frames = tokio::select! {
             read = reader.read(&mut buffer) => {
                 let count = match read {
@@ -251,33 +251,39 @@ async fn handle_connection<ShutdownSignal>(
                     Some(transport) => transport.decode(&buffer[..count]),
                     None => connection.decode(&buffer[..count]),
                 };
-                let handled = match messages {
-                    Ok(messages) => {
-                        let worked = messages
-                            .iter()
-                            .any(|message| is_work(message.extension_type, message.message_type));
-                        let handled = handle_messages(
-                            &mut connection,
-                            channels.as_mut(),
-                            template_rx.as_ref(),
-                            anchor_weights.as_deref(),
-                            messages,
-                        )
-                        .await;
-                        if worked && handled.is_ok() {
-                            idle_deadline = Instant::now() + IDLE_TIMEOUT;
-                        }
-                        handled
+                let messages = match messages {
+                    Ok(messages) => messages,
+                    Err(reason) => {
+                        debug!("Closing the Stratum V2 connection of {peer}: {reason}");
+                        break;
                     }
-                    Err(decode_error) => Err(decode_error),
                 };
-                match handled {
-                    Ok(frames) => frames,
+                let worked = messages
+                    .iter()
+                    .any(|message| is_work(message.extension_type, message.message_type));
+                let answered = answer_in_turn(
+                    &mut connection,
+                    channels.as_mut(),
+                    template_rx.as_ref(),
+                    anchor_weights.as_deref(),
+                    messages,
+                    noise.as_mut(),
+                    &mut writer,
+                    &mut shutdown,
+                )
+                .await;
+                match answered {
+                    Ok(true) => {}
+                    Ok(false) => break,
                     Err(reason) => {
                         debug!("Closing the Stratum V2 connection of {peer}: {reason}");
                         break;
                     }
                 }
+                if worked {
+                    idle_deadline = Instant::now() + IDLE_TIMEOUT;
+                }
+                Vec::new()
             }
             prepared = next_template(template_rx.as_mut()) => {
                 match (prepared, channels.as_mut()) {
@@ -299,27 +305,76 @@ async fn handle_connection<ShutdownSignal>(
                 break;
             }
         };
-        for frame in frames {
-            let wire = match noise.as_mut() {
-                Some(transport) => match transport.encrypt(frame) {
-                    Ok(encrypted) => encrypted,
-                    Err(_) => break 'connection,
-                },
-                None => frame,
-            };
-            if !write_frame(&mut writer, &wire, &mut shutdown).await {
-                break 'connection;
-            }
-        }
-        // A `SetupConnection.Error`, or a refusal for want of `0x4C54`,
-        // ends the connection once it is written.
-        if connection.is_closing() {
+        if !write_frames(frames, noise.as_mut(), &mut writer, &mut shutdown).await {
             break;
         }
     }
     if let Some(channels) = channels.as_mut() {
         channels.close_all().await;
     }
+}
+
+/// Answer each of `messages`, and return whether the connection goes on.
+///
+/// The answer to one message is written before the next message is handled.
+/// A short request can have an answer of every payee's output, so a client
+/// gets its answers as fast as it reads them, and the node holds one of them
+/// at a time for each connection.
+///
+/// An error closes the connection; what was answered before it has been sent.
+#[allow(clippy::too_many_arguments)]
+async fn answer_in_turn<ShutdownSignal>(
+    connection: &mut Sv2Connection,
+    mut channels: Option<&mut MiningChannels>,
+    template_rx: Option<&TemplateReceiver>,
+    anchor_weights: Option<&dyn AnchorWeights>,
+    messages: Vec<Sv2Message>,
+    mut noise: Option<&mut NoiseTransport>,
+    writer: &mut (impl AsyncWrite + Unpin),
+    shutdown: &mut watch::Receiver<ShutdownSignal>,
+) -> Result<bool, String> {
+    for message in messages {
+        let frames = handle_messages(
+            connection,
+            channels.as_deref_mut(),
+            template_rx,
+            anchor_weights,
+            vec![message],
+        )
+        .await?;
+        if !write_frames(frames, noise.as_deref_mut(), writer, shutdown).await {
+            return Ok(false);
+        }
+        // A `SetupConnection.Error`, or a refusal for want of `0x4C54`,
+        // ends the connection once it is written.
+        if connection.is_closing() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Write `frames` in order, encrypted on a connection with `noise`, and
+/// return whether the connection goes on.
+async fn write_frames<ShutdownSignal>(
+    frames: Vec<Vec<u8>>,
+    mut noise: Option<&mut NoiseTransport>,
+    writer: &mut (impl AsyncWrite + Unpin),
+    shutdown: &mut watch::Receiver<ShutdownSignal>,
+) -> bool {
+    for frame in frames {
+        let wire = match noise.as_deref_mut() {
+            Some(transport) => match transport.encrypt(frame) {
+                Ok(encrypted) => encrypted,
+                Err(_) => return false,
+            },
+            None => frame,
+        };
+        if !write_frame(writer, &wire, shutdown).await {
+            return false;
+        }
+    }
+    true
 }
 
 /// Write one frame to the client and return whether the connection goes on.
