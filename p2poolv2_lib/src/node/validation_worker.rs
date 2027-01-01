@@ -106,8 +106,9 @@ enum CheckOutcome {
     /// gives the same.
     Settled,
     /// Undecided for now (`Recoverable`, a store failure, the block not
-    /// readable): a later check may decide it. Names the shares the check
-    /// could not read because this node has not stored them.
+    /// readable, nobody left to take a valid share): a later check may decide
+    /// it. Names the shares the check could not read because this node has not
+    /// stored them.
     Unsettled { missing_shares: Vec<BlockHash> },
 }
 
@@ -415,10 +416,10 @@ impl ValidationWorker {
 /// Locally mined blocks are new by construction and skip this check.
 ///
 /// Returns whether the check settled the share: `Unsettled` when the block
-/// could not be read, the zone not decided, or the check failed
-/// `Recoverable` or on a store read, so a delivery of the share during the
-/// check queues it again ([`CheckQueue::finish`]) and the shares the check
-/// lacked are asked for.
+/// could not be read, the zone not decided, the check failed `Recoverable`
+/// or on a store read, or the organise worker was gone for a valid share, so
+/// a delivery of the share during the check queues it again
+/// ([`CheckQueue::finish`]) and the shares the check lacked are asked for.
 async fn validate_and_emit(
     block_hash: BlockHash,
     prefetched_block: Option<ShareBlock>,
@@ -538,11 +539,11 @@ async fn validate_and_emit(
 /// Hand the organise worker what the check of `block_hash` found, and return
 /// whether it took it.
 ///
-/// It is gone only when the node stops. A check runs without a pause, so it
-/// goes on for a moment after its worker was aborted, and in the middle of a
-/// sync there is one for each CPU. That is no fault: the share keeps no
-/// verdict, and the next start checks the shares of the candidate chain that
-/// have none (`OrganiseWorker::seed_revalidation`).
+/// It is gone only when the node stops, which ends it before the checks
+/// (`NodeActor::stop_first`), and in the middle of a sync there is one for
+/// each CPU. That is no fault: the share keeps no verdict, and the next start
+/// checks the shares of the candidate chain that have none
+/// (`OrganiseWorker::seed_revalidation`).
 async fn hand_to_organise_worker(
     organise_tx: &OrganiseSender,
     block_hash: BlockHash,
@@ -1014,12 +1015,12 @@ mod tests {
     }
 
     /// A check that is under way when the node stops finds the organise worker
-    /// gone. That is no error: the log names none for a valid share, and for
+    /// gone. That is no fault: the log says nothing for a valid share, and for
     /// an invalid one only the rule it broke. A share this node mined is not
     /// handed out for relay either, since nobody relays any more.
     #[tokio::test]
     async fn test_a_check_that_the_stop_overtakes_logs_no_error() {
-        for (rule_broken, errors) in [(None, 0), (Some("share has duplicate uncles"), 1)] {
+        for (rule_broken, lines) in [(None, 0), (Some("share has duplicate uncles"), 1)] {
             let share_block = TestShareBlockBuilder::new().build();
             let block_hash = share_block.block_hash();
             let mut mock_chain_handle = MockChainStoreHandle::new();
@@ -1046,7 +1047,7 @@ mod tests {
                 });
 
             let (log, _capture) = TestLog::capture();
-            validate_and_emit(
+            let outcome = validate_and_emit(
                 block_hash,
                 Some(share_block),
                 Arc::new(mock_validator),
@@ -1058,7 +1059,9 @@ mod tests {
             .await;
 
             let text = log.text();
-            assert_eq!(text.matches("ERROR").count(), errors, "{text}");
+            assert_eq!(text.lines().count(), lines, "{text}");
+            let unsettled = matches!(outcome, CheckOutcome::Unsettled { .. });
+            assert_eq!(unsettled, rule_broken.is_none());
             assert!(swarm_rx.recv().await.is_none(), "nobody relays any more");
         }
     }
