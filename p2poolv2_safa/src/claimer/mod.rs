@@ -195,12 +195,14 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
             .request("getblockchaininfo", vec![])
             .await
             .map_err(|error| rpc_error("getblockchaininfo", &error))?;
-        let expected = match self.covenant.network.as_str() {
-            "mainnet" => "main",
-            "chipnet" => "chip",
+        // BCHN's and Knuth's name, then BCHD's: the names that the pool accepts
+        // (`BitcoinCashNetwork::node_chain_names` in `p2poolv2_config`).
+        let names = match self.covenant.network.as_str() {
+            "mainnet" => ["main", "mainnet"],
+            "chipnet" => ["chip", "chipnet"],
             _ => return Err("unsupported deployment network".into()),
         };
-        if info["chain"] != expected {
+        if !names.iter().any(|name| info["chain"] == *name) {
             return Err("RPC network does not match the deployment".into());
         }
         Ok(())

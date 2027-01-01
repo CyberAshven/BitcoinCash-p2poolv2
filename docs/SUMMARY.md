@@ -29,6 +29,7 @@
   - [PPLNS accounting](sharechain/pplns-accounting.md)
   - [Share transactions](sharechain/transactions.md)
   - [Spending share outputs](sharechain/spending-outputs.md)
+  - [Share ownership: what was weighed](sharechain/share-ownership.md)
   - [Moving shares by signing a line of text](sharechain/signed-lines.md)
   - [Pool size limits](sharechain/pool-size.md)
   - [Rule history](sharechain/rule-history.md)

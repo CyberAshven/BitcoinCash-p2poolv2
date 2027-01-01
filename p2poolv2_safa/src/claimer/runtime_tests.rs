@@ -16,6 +16,48 @@ use super::test_utils::{
 };
 use crate::{claim_target_bits, hash256};
 
+/// BCHN and Knuth call the networks `main` and `chip`, BCHD `mainnet` and `chipnet`.
+#[tokio::test(flavor = "current_thread")]
+async fn a_node_of_the_deployments_network_is_accepted_under_each_of_its_names() {
+    let accepted = [
+        ("chipnet", ["chip", "chipnet"]),
+        ("mainnet", ["main", "mainnet"]),
+    ];
+    let reported = [
+        json!("chip"),
+        json!("chipnet"),
+        json!("main"),
+        json!("mainnet"),
+        json!("regtest"),
+        json!("test"),
+        json!(""),
+        Value::Null,
+    ];
+    for (network, names) in accepted {
+        for chain in &reported {
+            let node = FakeRpc::new(vec![ExpectedCall {
+                method: "getblockchaininfo",
+                parameters: vec![],
+                result: Ok(json!({"chain": chain})),
+                persisted_pending: None,
+            }]);
+            let mut fixture = runtime_fixture(node, false);
+            fixture.claimer.covenant.network = network.into();
+            let expected = if chain.as_str().is_some_and(|name| names.contains(&name)) {
+                Ok(())
+            } else {
+                Err("RPC network does not match the deployment".to_string())
+            };
+            assert_eq!(
+                fixture.claimer.check_network().await,
+                expected,
+                "{network} deployment, node on {chain}"
+            );
+            fixture.claimer.client.assert_finished();
+        }
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn dry_run_builds_real_win_without_rpc_or_file_mutations() {
     let mut fixture = runtime_fixture(FakeRpc::new(vec![]), true);
