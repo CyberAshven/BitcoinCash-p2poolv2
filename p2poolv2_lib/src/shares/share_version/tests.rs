@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_utils::{NEWEST_SHARE_VERSION, SHARE_VERSION_BEFORE_NEWEST};
 use bitcoin::CompactTarget;
 use bitcoin::consensus::{deserialize, serialize};
 use std::convert::Infallible;
@@ -28,7 +29,7 @@ fn share_version_encodes_in_eight_bytes_and_defaults_to_this_build() {
         ShareVersion::CURRENT,
         ShareVersion {
             version: 1,
-            desired_version: 4
+            desired_version: 1
         }
     );
     let share_version = ShareVersion {
@@ -51,21 +52,6 @@ fn a_genesis_share_follows_and_desires_version_one() {
             desired_version: 1
         }
     );
-}
-
-/// Every rule stays when a later version adds one.
-#[test]
-fn every_version_from_4_on_carries_signed_lines() {
-    let carries = |version| {
-        ShareVersion {
-            version,
-            desired_version: version,
-        }
-        .carries_signed_lines()
-    };
-    assert!(!carries(BCH_SHARE_VERSION_4 - 1));
-    assert!(carries(BCH_SHARE_VERSION_4));
-    assert!(carries(BCH_SHARE_VERSION_4 + 1));
 }
 
 #[test]
@@ -124,49 +110,71 @@ fn a_version_is_never_lowered() {
     );
 }
 
-/// Version 0 never existed; it stands in for a parent two versions back.
+/// With every vote behind it a share keeps its parent's version or takes the
+/// next one: none is lowered and none is skipped, for every pair of versions
+/// this build implements and the two beside them.
 #[test]
-fn a_version_is_never_skipped() {
-    let skipping = ShareVersion {
-        version: 2,
-        desired_version: 2,
-    };
-    assert_eq!(
-        check_share_version(skipping, 0, 1_000_000, never).unwrap(),
-        Err(ShareVersionError::NotParentOrNext {
-            version: 2,
-            parent_version: 0
+fn a_version_is_its_parents_or_the_next_one() {
+    let versions = 0..=MAX_SUPPORTED_SHARE_VERSION;
+    let every_vote = || Ok::<_, Infallible>(tally(MAX_SUPPORTED_SHARE_VERSION, 1, 1));
+    versions
+        .flat_map(|version| {
+            (0..=MAX_SUPPORTED_SHARE_VERSION + 1).map(move |parent| (version, parent))
         })
-    );
+        .for_each(|(version, parent_version)| {
+            let share_version = ShareVersion {
+                version,
+                desired_version: version,
+            };
+            let expected = if version == parent_version || version == parent_version + 1 {
+                Ok(())
+            } else {
+                Err(ShareVersionError::NotParentOrNext {
+                    version,
+                    parent_version,
+                })
+            };
+            assert_eq!(
+                check_share_version(share_version, parent_version, 1_000_000, every_vote).unwrap(),
+                expected,
+                "version {version} on parent version {parent_version}"
+            );
+        });
 }
 
 #[test]
 fn a_switch_needs_a_full_vote_depth_and_sixty_percent_of_the_span() {
-    let switching = ShareVersion {
-        version: 2,
-        desired_version: 2,
-    };
+    let switching = NEWEST_SHARE_VERSION;
+    let parent_version = SHARE_VERSION_BEFORE_NEWEST;
     assert_eq!(
-        check_share_version(switching, 1, SHARE_VERSION_VOTE_DEPTH - 1, never).unwrap(),
+        check_share_version(
+            switching,
+            parent_version,
+            SHARE_VERSION_VOTE_DEPTH - 1,
+            never
+        )
+        .unwrap(),
         Err(ShareVersionError::SwitchWithoutHistory {
             parent_height: SHARE_VERSION_VOTE_DEPTH - 1
         })
     );
     assert_eq!(
-        check_share_version(switching, 1, SHARE_VERSION_VOTE_DEPTH, || {
-            Ok::<_, Infallible>(tally(2, 59, 100))
+        check_share_version(switching, parent_version, SHARE_VERSION_VOTE_DEPTH, || {
+            Ok::<_, Infallible>(tally(switching.version, 59, 100))
         })
         .unwrap(),
-        Err(ShareVersionError::SwitchWithoutSupport { version: 2 })
+        Err(ShareVersionError::SwitchWithoutSupport {
+            version: switching.version
+        })
     );
-    check_share_version(switching, 1, SHARE_VERSION_VOTE_DEPTH, || {
-        Ok::<_, Infallible>(tally(2, 60, 100))
+    check_share_version(switching, parent_version, SHARE_VERSION_VOTE_DEPTH, || {
+        Ok::<_, Infallible>(tally(switching.version, 60, 100))
     })
     .unwrap()
     .unwrap();
     // A store error while tallying is passed through.
     assert_eq!(
-        check_share_version(switching, 1, SHARE_VERSION_VOTE_DEPTH, || Err(
+        check_share_version(switching, parent_version, SHARE_VERSION_VOTE_DEPTH, || Err(
             "read failed"
         )),
         Err("read failed")
@@ -175,63 +183,66 @@ fn a_switch_needs_a_full_vote_depth_and_sixty_percent_of_the_span() {
 
 #[test]
 fn a_node_switches_at_ninety_five_percent_of_the_span() {
-    let stay = ShareVersion::CURRENT;
+    let newest = MAX_SUPPORTED_SHARE_VERSION;
+    let stay = ShareVersion {
+        version: SHARE_VERSION_BEFORE_NEWEST,
+        desired_version: newest,
+    };
     assert_eq!(
-        next_share_version(1, SHARE_VERSION_VOTE_DEPTH - 1, never).unwrap(),
-        stay
-    );
-    assert_eq!(
-        next_share_version(1, SHARE_VERSION_VOTE_DEPTH, || {
-            Ok::<_, Infallible>(tally(2, 94, 100))
-        })
+        next_share_version(
+            SHARE_VERSION_BEFORE_NEWEST,
+            SHARE_VERSION_VOTE_DEPTH - 1,
+            never
+        )
         .unwrap(),
         stay
     );
+    let next_with_votes = |votes| {
+        next_share_version(
+            SHARE_VERSION_BEFORE_NEWEST,
+            SHARE_VERSION_VOTE_DEPTH,
+            || Ok::<_, Infallible>(tally(newest, votes, 100)),
+        )
+        .unwrap()
+    };
+    assert_eq!(next_with_votes(94), stay);
+    assert_eq!(next_with_votes(95), NEWEST_SHARE_VERSION);
+}
+
+/// A desire for a version this build does not know is one for every version
+/// before it as well, so it moves the chain on by one version.
+#[test]
+fn a_vote_for_a_newer_version_carries_the_next_one() {
+    let all_desire_newer = || Ok::<_, Infallible>(tally(MAX_SUPPORTED_SHARE_VERSION + 3, 1, 1));
     assert_eq!(
-        next_share_version(1, SHARE_VERSION_VOTE_DEPTH, || {
-            Ok::<_, Infallible>(tally(2, 95, 100))
-        })
+        next_share_version(
+            SHARE_VERSION_BEFORE_NEWEST,
+            SHARE_VERSION_VOTE_DEPTH,
+            all_desire_newer
+        )
         .unwrap(),
-        ShareVersion {
-            version: 2,
-            desired_version: 4
-        }
+        NEWEST_SHARE_VERSION
     );
 }
 
-/// A desire for version 4 is one for versions 2 and 3 as well, so a chain at
-/// version 1 whose miners all desire 4 switches three times, one version a
-/// share.
+/// Work that desires the version a chain has does not move it past it.
 #[test]
-fn a_chain_passes_through_every_version_on_its_way_to_the_newest() {
-    let all_desire_four = || Ok::<_, Infallible>(tally(4, 100, 100));
-    let versions = [1, 2, 3].map(|parent_version| {
-        next_share_version(parent_version, SHARE_VERSION_VOTE_DEPTH, all_desire_four)
-            .unwrap()
-            .version
-    });
-    assert_eq!(versions, [2, 3, 4]);
+fn a_chain_stays_while_its_miners_desire_no_newer_version() {
+    let next = next_share_version(
+        SHARE_VERSION_BEFORE_NEWEST,
+        SHARE_VERSION_VOTE_DEPTH,
+        || Ok::<_, Infallible>(tally(MAX_SUPPORTED_SHARE_VERSION, 0, 100)),
+    );
+    assert_eq!(next.unwrap().version, SHARE_VERSION_BEFORE_NEWEST);
 }
 
-/// Work that desires version 2 only does not move a chain past it.
-#[test]
-fn a_chain_at_version_two_stays_while_its_miners_desire_no_more() {
-    let next = next_share_version(2, SHARE_VERSION_VOTE_DEPTH, || {
-        Ok::<_, Infallible>(tally(2, 100, 100))
-    });
-    assert_eq!(next.unwrap().version, 2);
-}
-
-/// This build implements no version past 4: a share on a version 4 parent
-/// follows it, and no votes are counted.
+/// This build implements no version past its newest: a share on a parent of
+/// that version follows it, and no votes are counted.
 #[test]
 fn a_node_at_its_newest_version_stays_there_uncounted() {
     assert_eq!(
         next_share_version(MAX_SUPPORTED_SHARE_VERSION, 1_000_000, never).unwrap(),
-        ShareVersion {
-            version: 4,
-            desired_version: 4
-        }
+        NEWEST_SHARE_VERSION
     );
 }
 

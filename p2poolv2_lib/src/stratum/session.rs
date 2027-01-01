@@ -18,7 +18,6 @@ use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use tracing::warn;
 
 /// Use 4 byte extranonce1
 pub const EXTRANONCE1_SIZE: usize = 4;
@@ -63,10 +62,6 @@ pub struct Session<D: DifficultyAdjusterTrait> {
     /// The longest coinbase the miner says it can read (`max-coinbase=`), as
     /// a limit its shares may set. Without the option it is none.
     pub coinbase_limit: CoinbaseLimit,
-    /// Set once the node has warned this session that its jobs are longer
-    /// than [`Self::coinbase_limit`]
-    /// ([`Self::job_params`]).
-    pub coinbase_limit_warned: bool,
     /// Worker name for the mining device
     pub workername: Option<String>,
     /// Optional password of the miner, supplied by the miner, we just store it in session
@@ -116,32 +111,15 @@ impl<D: DifficultyAdjusterTrait> Session<D> {
     /// miner: rebuilt for its own donation, payout address and coinbase limit
     /// (`PreparedNotifyParams::for_login`), or `None` when `prepared` is
     /// theirs as it is.
-    ///
-    /// Before share version 3 no share can keep the limit. The first time a
-    /// job is then longer than the limit, a warning says so.
     pub(crate) fn job_params(
-        &mut self,
+        &self,
         prepared: &PreparedNotifyParams,
     ) -> Result<Option<Arc<PreparedNotifyParams>>, WorkError> {
-        let own = prepared.for_login(
+        prepared.for_login(
             self.donation,
             self.parsed_address.as_ref(),
             self.coinbase_limit,
-        )?;
-        let params = own.as_deref().unwrap_or(prepared);
-        if !self.coinbase_limit_warned && params.outgrows(self.coinbase_limit) {
-            self.coinbase_limit_warned = true;
-            warn!(
-                "The device of {} may not read the pool's coinbase: it has {} bytes, and its \
-                 max-coinbase= sets a limit of {}. The share chain keeps that limit from share \
-                 version {} on, which its miners have not voted in yet",
-                self.username.as_deref().unwrap_or("a miner"),
-                params.coinbase_size(),
-                self.coinbase_limit.bytes().unwrap_or_default(),
-                crate::shares::share_version::BCH_SHARE_VERSION_3,
-            );
-        }
-        Ok(own)
+        )
     }
 
     /// Creates a new session with the given minimum difficulty.
@@ -169,7 +147,6 @@ impl<D: DifficultyAdjusterTrait> Session<D> {
             payout_level: None,
             payout_level_warned: false,
             coinbase_limit: CoinbaseLimit::NONE,
-            coinbase_limit_warned: false,
             password: None,
             user_id: None,
             worker_id: None,
@@ -257,35 +234,18 @@ mod tests {
     use super::*;
     use crate::stratum::difficulty_adjuster::DifficultyAdjuster;
 
-    /// A session that reads coinbases of 6,000 bytes, on a job of `prepared`
-    /// params paying 400 miners on a share chain at `version`: whether its job
-    /// fits it, and whether it was warned.
-    fn job_for_a_short_reader(version: u32) -> (bool, bool) {
-        let prepared = crate::test_utils::test_bch_prepared_at_version(400, version);
+    /// A miner that reads coinbases of 6,000 bytes gets one it can read
+    /// while the pool pays 400 miners.
+    #[test]
+    fn a_job_fits_what_the_miner_reads() {
+        let prepared = crate::test_utils::test_bch_prepared_with_payee_count(400);
         let mut session = Session::<DifficultyAdjuster>::new(1, 1, None, DEFAULT_VERSION_MASK);
         session.coinbase_limit = CoinbaseLimit::at_most(6_000).unwrap();
-        let own = session.job_params(&prepared).unwrap();
-        let params = own.as_deref().unwrap_or(&prepared);
-        (
-            !params.outgrows(session.coinbase_limit),
-            session.coinbase_limit_warned,
-        )
-    }
+        assert!(prepared.outgrows(session.coinbase_limit));
 
-    #[test]
-    fn from_share_version_three_a_job_fits_what_the_miner_reads() {
-        assert_eq!(
-            job_for_a_short_reader(crate::shares::share_version::BCH_SHARE_VERSION_3),
-            (true, false)
-        );
-    }
+        let own = session.job_params(&prepared).unwrap().unwrap();
 
-    #[test]
-    fn before_share_version_three_a_miner_is_warned_that_its_job_is_too_long() {
-        assert_eq!(
-            job_for_a_short_reader(crate::shares::share_version::BCH_SHARE_VERSION_2),
-            (false, true)
-        );
+        assert!(!own.outgrows(session.coinbase_limit));
     }
 
     #[test]

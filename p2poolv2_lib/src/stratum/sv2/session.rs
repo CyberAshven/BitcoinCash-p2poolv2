@@ -1332,9 +1332,9 @@ impl Sv2Connection {
     /// declared job's level is not lowered by the node's level policy: the
     /// node knows the declarator's hashrate only once it mines.
     ///
-    /// From share version 3 on they also carry the coinbase limit
-    /// `user_identifier` asks for with `max-coinbase=`, which the declared
-    /// coinbase must keep (`PreparedNotifyParams::for_declaration`).
+    /// They also carry the coinbase limit `user_identifier` asks for with
+    /// `max-coinbase=`, which the declared coinbase must keep
+    /// (`PreparedNotifyParams::for_declaration`).
     ///
     /// The Job Declaration Protocol has no error reply to this message, so a
     /// bad `donation=`, `min-payout=`, `fee-tolerance=` or `max-coinbase=`

@@ -148,9 +148,9 @@ count in red at zero.
 - Visitors of a public node send share transactions from its page "Give shares
   away", one a second and 20 at once for all of them together. A conflicting
   spend does not count, so one share is not enough to hold the others off.
-  Somebody who moves more than ten shares of their own to and fro all the time
-  still can. Peers have a limit of their own, the operator has none, and the page
-  of any other node does the same.
+  Somebody who moves a few shares of their own to and fro all the time still can,
+  on several nodes at once. Peers have a limit of their own, and
+  `POST /share_transaction` on one's own node has none.
 - Vardiff sums saturate, and `maximum_difficulty` defaults to 2^32, so a
   very large `d=` cannot overflow.
 
