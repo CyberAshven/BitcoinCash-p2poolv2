@@ -69,8 +69,8 @@ zmqpubhashblock = "tcp://bchn.example:28332"
 
 # Share address owning every share this node mines: a tp2pool: (chipnet) or
 # p2pool: (mainnet) address made from a P2PKH key in your own wallet with
-# `p2poolv2_cli bch-share-address`. Leave it unset when every miner sends its
-# own p2p=<share address> in the Stratum password. There is deliberately no
+# `p2poolv2_cli bch-share-address`. Leave it unset when every miner adds its
+# own ,p2p=<share address> to its user identity. There is deliberately no
 # default.
 # miner_address = "tp2pool:q..."
 
@@ -110,7 +110,7 @@ pool_signature = "P2Poolv2"
 
 [bitcoinrpc]
 # BCHN's JSON-RPC: port 48332 on chipnet, 8332 on mainnet. bchn.example is a
-# placeholder that never resolves: the node stops with a lookup error until
+# placeholder that never resolves: the node waits, and its page says so, until
 # you set BCHN's address here or on the app's settings page.
 url = "http://bchn.example:48332"
 username = "p2pool"

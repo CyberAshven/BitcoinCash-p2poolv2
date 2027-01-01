@@ -36,6 +36,7 @@ COPY ./rust-toolchain.toml .
 COPY --parents bitcoindrpc/ .
 COPY --parents p2poolv2_wallet/ .
 COPY --parents p2poolv2_api/ .
+COPY --parents p2poolv2_chart/ .
 COPY --parents p2poolv2_cli/ .
 COPY --parents p2poolv2_coinbase_tag/ .
 COPY --parents p2poolv2_config/ .

@@ -2,7 +2,10 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::api::auth::{auth_middleware, is_operator, operator_middleware};
+use crate::api::auth::{
+    ApiLogin, auth_middleware, is_operator, keep_from_shared_caches, operator_middleware,
+};
+use crate::api::block_effort::EffortAveragesCache;
 use crate::api::connections::{connection_limit, serve};
 use crate::api::dashboard;
 use crate::api::dashboard::share_series_cache::ShareSeriesCache;
@@ -10,6 +13,8 @@ use crate::api::endpoints;
 use crate::api::endpoints::miner::MinerWindowSource;
 use crate::api::endpoints::out_of_band::OutOfBand;
 use crate::api::error::ApiError;
+use crate::api::node_status::{NodeWatch, node_status, read_status};
+use crate::api::starting::{self, StartingNode};
 use crate::api::store_read::{
     MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit, run_store_read,
     run_store_read_json,
@@ -26,6 +31,7 @@ use axum::{
 use p2poolv2_lib::accounting::payout::sharechain_pplns::PplnsWindow;
 use p2poolv2_lib::accounting::stats::prom::escape_label_value;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
+use p2poolv2_lib::address::payout_address::PayoutAddress;
 use p2poolv2_lib::monitoring_events::MonitoringEventSender;
 use p2poolv2_lib::node::actor::NodeHandle;
 use p2poolv2_lib::node::unknown_pool_blocks;
@@ -49,6 +55,7 @@ use std::time::Duration;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::{oneshot, watch};
+use tower::ServiceExt;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::csrf::CsrfLayer;
@@ -81,6 +88,8 @@ pub(crate) struct AppState {
     /// node opts out. `/network` serves it beside the fee so a frontend can
     /// show both cuts the pool actually makes.
     pub(crate) donation_bp: u16,
+    /// What else the operator set for every miner, for the Help page.
+    pub(crate) miner_terms: MinerTerms,
     /// The node's share chain PPLNS window, shared with the payout and
     /// validation code, with the snapshot `/miner` answers from. `None` when
     /// the node does not pay from it (Hydrapool mode), which turns `/miner`
@@ -91,6 +100,24 @@ pub(crate) struct AppState {
     pub(crate) out_of_band: Option<OutOfBand>,
     /// Read slots that keep store reads off the node's tokio workers.
     pub(crate) store_reads: StoreReadLimit,
+    /// What the node publishes about itself, for its status.
+    pub(crate) node_watch: NodeWatch,
+}
+
+/// What the operator set for all who mine at the node, beside the fee and the
+/// donation: the node refuses a miner whose settings contradict it.
+#[derive(Clone, Debug, Default)]
+pub struct MinerTerms {
+    /// Where the donation goes, a miner's own `donation=` included. `None` on
+    /// a node that refuses a `donation=` above 0.
+    pub donation_address: Option<PayoutAddress>,
+    /// The share address that owns every share mined here (`miner_address`).
+    /// `None` when each miner names its own in `p2p=`.
+    pub share_owner: Option<String>,
+    /// Whether a miner's own node may keep the transactions of its blocks to
+    /// itself (`sv2_coinbase_only`). A node that does not take that mode
+    /// refuses the connection.
+    pub takes_coinbase_only: bool,
 }
 
 /// Stores application config values that don't change across requests
@@ -126,6 +153,15 @@ pub(crate) struct WebOptions {
     pub(crate) web_root: Option<PathBuf>,
 }
 
+impl From<&ApiConfig> for WebOptions {
+    fn from(config: &ApiConfig) -> Self {
+        Self {
+            public: config.public_dashboard,
+            web_root: config.web_root.as_ref().map(PathBuf::from),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct PplnsQuery {
     limit: Option<u32>,
@@ -155,7 +191,7 @@ fn build_router(app_state: Arc<AppState>, app_config: AppConfig) -> Router {
 /// superseded one the browser resubmits. Any other request gets the bare 401,
 /// as do the WASM app's, marked with `X-Requested-With`: a prompt there would
 /// open over the app's own error state.
-async fn add_basic_challenge(request: Request, next: Next) -> Response {
+pub(crate) async fn add_basic_challenge(request: Request, next: Next) -> Response {
     let headers = request.headers();
     let opened_in_a_browser = headers
         .get(header::ACCEPT)
@@ -212,8 +248,10 @@ pub(crate) fn build_router_with_history(
     // Share chain data, the peer list and the pages built on them: what a
     // public node opens.
     let share_series = Arc::new(ShareSeriesCache::default());
+    let effort_averages = Arc::new(EffortAveragesCache::default());
     let share_chain_routes = Router::new()
         .route("/health", get(health_check))
+        .route("/node_status", get(node_status))
         .route("/pplns_shares", get(pplns_shares))
         .route("/chain_info", get(endpoints::chain_info::chain_info))
         .route("/shares", get(endpoints::shares::shares))
@@ -228,10 +266,6 @@ pub(crate) fn build_router_with_history(
             get(endpoints::share_headers::share_headers),
         )
         .route("/found_blocks", get(endpoints::found_blocks::found_blocks))
-        .route(
-            "/found_blocks/summary",
-            get(endpoints::found_blocks::found_blocks_summary),
-        )
         .route("/found_block", get(endpoints::found_blocks::found_block))
         .route(
             "/found_block_shares",
@@ -259,6 +293,10 @@ pub(crate) fn build_router_with_history(
             get(endpoints::unknown_pool_blocks::unknown_pool_blocks),
         )
         .route("/peers", get(peers))
+        .merge(endpoints::found_blocks::summary_router(
+            app_state.clone(),
+            effort_averages.clone(),
+        ))
         .merge(endpoints::hashrate::router(
             app_state.clone(),
             history.clone(),
@@ -273,6 +311,7 @@ pub(crate) fn build_router_with_history(
             app_state.clone(),
             history.clone(),
             share_series.clone(),
+            effort_averages.clone(),
         ));
     let share_chain_routes = match web.web_root.clone() {
         Some(web_root) => {
@@ -315,6 +354,7 @@ pub(crate) fn build_router_with_history(
         app_state.clone(),
         history.clone(),
         share_series,
+        effort_averages,
     ));
 
     // Routes that handle their own auth: the WebSocket takes its credentials
@@ -351,33 +391,214 @@ pub(crate) fn build_router_with_history(
         .with_state(app_state)
 }
 
-/// Start the API server and return a shutdown channel and the actual bound port.
+/// The parts of a node that is up, which the whole API reads
+/// ([`ApiServer::serve_node`]).
+pub struct RunningNode {
+    pub chain_store_handle: ChainStoreHandle,
+    pub metrics_handle: MetricsHandle,
+    pub tracker_handle: Arc<JobTracker>,
+    pub node_handle: NodeHandle,
+    pub monitoring_event_sender: MonitoringEventSender,
+    /// The node's share chain PPLNS window, or `None` when the node does not
+    /// pay from it; `/miner` reads it.
+    pub pplns_window: Option<Arc<RwLock<PplnsWindow>>>,
+    /// The port the node's Stratum V2 endpoint listens on, the only one
+    /// miners connect to; the help page tells a miner to connect there.
+    /// `None` for a node without SV2.
+    pub sv2_port: Option<u16>,
+    /// The authority public key the SV2 endpoint pins, or `None` without
+    /// Noise keys; the help page prints `Not configured` then.
+    pub sv2_pubkey: Option<String>,
+    /// The pool operator's effective fee in basis points, `0` when the node
+    /// charges none; `/network` serves it.
+    pub node_fee_bp: u16,
+    /// The node's effective donation in basis points (the parsed config's
+    /// `donation`: unset becomes DEFAULT_BITCOIN_CASH_DONATION, 0 opts out
+    /// and reads `0` here); `/network` serves it beside the fee.
+    pub donation_bp: u16,
+    /// What else the operator set for every miner; the Help page tells it.
+    pub miner_terms: MinerTerms,
+    pub out_of_band: Option<OutOfBandHandles>,
+}
+
+/// The API server, which listens from the node's first moment on.
 ///
-/// `config.hostname` may be an IP literal or a hostname. A hostname is
-/// resolved and the server listens on every address it resolves to,
-/// all on the same port. Addresses that fail to bind are logged as
-/// warnings; startup fails only if no address could be bound. Sending
-/// on (or dropping) the returned channel stops every listener. The
-/// connections it serves at once and the time a request may take to arrive
-/// are limited (see `connections::serve`).
-///
-/// `pplns_window` is the node's share chain PPLNS window, or `None` when the
-/// node does not pay from it; `/miner` reads it. `sv2_port` is the port the
-/// node's Stratum V2 endpoint listens on, the only one miners connect to;
-/// the help page tells a miner to connect there. It is `None` for a node
-/// without SV2.
-/// `sv2_pubkey` is the authority public key the
-/// SV2 endpoint pins, or `None` without Noise keys; the help page prints
-/// `Not configured` then.
-/// `node_fee_bp` is the pool operator's effective fee in basis points,
-/// `0` when the node charges none; `/network` serves it. `donation_bp` is
-/// the node's effective donation in basis points (the parsed config's
-/// `donation`: unset becomes DEFAULT_BITCOIN_CASH_DONATION, 0 opts out and
-/// reads `0` here); `/network` serves it beside the fee.
-///
-/// A listener that answers other computers with no login is logged as a
-/// warning off regtest (see `serves_other_hosts_without_login`); the
-/// server still starts.
+/// [`Self::open`] binds the port and answers with the node's status alone
+/// ([`starting`]), for as long as the node opens its store and waits for its
+/// Bitcoin Cash node, which can take days. [`Self::serve_node`] then puts
+/// the whole API in its place, on the same connections. Dropping the server
+/// before that stops it.
+pub struct ApiServer {
+    config: ApiConfig,
+    app_config: AppConfig,
+    node_watch: NodeWatch,
+    port: u16,
+    /// What every listener answers with.
+    routes: watch::Sender<Router>,
+    /// Set, or dropped, to stop every listener.
+    stop: watch::Sender<bool>,
+}
+
+impl ApiServer {
+    /// Listen where `config` says and answer with the status of the node
+    /// that `node_watch` tells of.
+    ///
+    /// `config.hostname` may be an IP literal or a hostname. A hostname is
+    /// resolved and the server listens on every address it resolves to,
+    /// all on the same port. Addresses that fail to bind are logged as
+    /// warnings; opening fails only if no address could be bound.
+    ///
+    /// A listener that answers other computers with no login is logged as a
+    /// warning off regtest (see `serves_other_hosts_without_login`); the
+    /// server still starts.
+    pub async fn open(
+        config: ApiConfig,
+        network: bitcoin::Network,
+        cash_network: Option<BchShareNetwork>,
+        node_watch: NodeWatch,
+    ) -> Result<Self, io::Error> {
+        config
+            .validate_server_auth()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        let app_config = AppConfig {
+            network,
+            cash_network,
+            cors_allowed: config.cors_allowed,
+        };
+        let login = ApiLogin::new(config.auth_user.as_deref(), config.auth_token.as_deref());
+
+        let listeners = TcpListenerSet::bind(&config.hostname, config.port, "API server").await?;
+        let port = listeners.port();
+        if !config.public_dashboard {
+            warn_listeners_without_login(&listeners.local_addrs()?, login.is_set(), network);
+        } else if !login.is_set() {
+            info!(
+                "This public node has no login, so its own routes, such as /metrics and /blocked_ips, \
+                 answer nobody. To use them, set auth_user and auth_token in [api] (p2poolv2_cli \
+                 gen-auth)"
+            );
+        }
+
+        let routes = watch::Sender::new(starting::router(StartingNode {
+            login,
+            web: WebOptions::from(&config),
+            app_config: app_config.clone(),
+            node_watch: node_watch.clone(),
+        }));
+        let stop = watch::Sender::new(false);
+        // Where the system sets no limit, as many as a node asks for elsewhere.
+        let connection_limit = connection_limit(open_file_limit().unwrap_or(OPEN_FILES));
+        info!("API server serves up to {connection_limit} connections at once");
+        tokio::spawn(serve(
+            listeners,
+            newest_routes(routes.subscribe()),
+            connection_limit,
+            stop.subscribe(),
+        ));
+        Ok(Self {
+            config,
+            app_config,
+            node_watch,
+            port,
+            routes,
+            stop,
+        })
+    }
+
+    /// The port every listener is on, also when the config asks for any
+    /// (`port = 0`).
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Serve the whole API of `node`, which is up. Sending on (or dropping)
+    /// the returned channel stops every listener.
+    pub async fn serve_node(self, node: RunningNode) -> oneshot::Sender<()> {
+        let app_state = Arc::new(AppState {
+            app_config: self.app_config.clone(),
+            chain_store_handle: node.chain_store_handle,
+            metrics_handle: node.metrics_handle,
+            tracker_handle: node.tracker_handle,
+            node_handle: node.node_handle,
+            monitoring_event_sender: node.monitoring_event_sender,
+            auth_user: self.config.auth_user.clone(),
+            auth_token: self.config.auth_token.clone(),
+            sv2_port: node.sv2_port,
+            sv2_pubkey: node.sv2_pubkey,
+            node_fee_bp: node.node_fee_bp,
+            donation_bp: node.donation_bp,
+            miner_terms: node.miner_terms,
+            pplns_window: node
+                .pplns_window
+                .map(|window| Arc::new(MinerWindowSource::new(window))),
+            out_of_band: node.out_of_band.map(OutOfBand::from),
+            store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+            node_watch: self.node_watch,
+        });
+
+        // The dashboard's history, filled once a minute. The sampler holds it
+        // weakly and is aborted when the server stops, so neither outlives it.
+        let history = Arc::new(dashboard::history::HashrateHistory::default());
+        // Load what the store kept across restarts before the sampler's first
+        // tick: `interval` fires immediately, so anything queued after this
+        // spawn could land behind the load and be overwritten. The load runs
+        // off the async workers; a store failure only leaves the history empty,
+        // which the sampler then fills as usual.
+        let load_state = app_state.clone();
+        let load_history = Arc::clone(&history);
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            dashboard::history::reload_persisted_blocking(&load_state, &load_history);
+        })
+        .await
+        {
+            warn!("Hashrate history load task failed: {error}");
+        }
+        let sampler = tokio::spawn(dashboard::history::run_sampler(
+            app_state.clone(),
+            Arc::downgrade(&history),
+        ));
+        let web = WebOptions::from(&self.config);
+        if let Some(web_root) = &web.web_root {
+            if web_root.join("index.html").is_file() {
+                info!("Serving the frontend in {}", web_root.display());
+            } else {
+                warn!(
+                    "web_root {} has no index.html; paths outside the API will be 404",
+                    web_root.display()
+                );
+            }
+        }
+        let node_routes = build_router_with_history(app_state, self.app_config, history, web);
+        self.routes.send_modify(|routes| *routes = node_routes);
+
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let stop = self.stop;
+        tokio::spawn(async move {
+            let _ = shutdown_rx.await;
+            info!("API server shutdown signal received");
+            sampler.abort();
+            stop.send_replace(true);
+        });
+        shutdown_tx
+    }
+}
+
+/// A router that answers each request with the newest of `routes`, so the
+/// listeners keep running while the node changes what they serve. What it
+/// answers to a login stays out of shared caches.
+fn newest_routes(routes: watch::Receiver<Router>) -> Router {
+    Router::new()
+        .fallback(move |request: Request| {
+            let router = routes.borrow().clone();
+            router.oneshot(request)
+        })
+        .layer(middleware::from_fn(keep_from_shared_caches))
+}
+
+/// Start the API server of a node that is up already, and return a shutdown
+/// channel and the actual bound port: [`ApiServer::open`] and
+/// [`ApiServer::serve_node`] in one, whose docs tell the parameters. The
+/// node's status has only what these parts know.
 #[allow(clippy::too_many_arguments)] // wiring constructor: each parameter is a distinct collaborator, a params struct would only move the list
 pub async fn start_api_server(
     config: ApiConfig,
@@ -395,100 +616,25 @@ pub async fn start_api_server(
     donation_bp: u16,
     out_of_band: Option<OutOfBandHandles>,
 ) -> Result<(oneshot::Sender<()>, u16), std::io::Error> {
-    config
-        .validate_server_auth()
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-
-    let app_config = AppConfig {
-        network,
-        cash_network,
-        cors_allowed: config.cors_allowed,
-    };
-
-    let app_state = Arc::new(AppState {
-        app_config: app_config.clone(),
-        chain_store_handle,
-        metrics_handle,
-        tracker_handle,
-        node_handle,
-        monitoring_event_sender,
-        auth_user: config.auth_user.clone(),
-        auth_token: config.auth_token.clone(),
-        sv2_port,
-        sv2_pubkey,
-        node_fee_bp,
-        donation_bp,
-        pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),
-        out_of_band: out_of_band.map(OutOfBand::from),
-        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
-    });
-
-    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-    // The dashboard's history, filled once a minute. The sampler holds it
-    // weakly and is aborted when the server stops, so neither outlives it.
-    let history = Arc::new(dashboard::history::HashrateHistory::default());
-    // Load what the store kept across restarts before the sampler's first
-    // tick: `interval` fires immediately, so anything queued after this
-    // spawn could land behind the load and be overwritten. The load runs
-    // off the async workers; a store failure only leaves the history empty,
-    // which the sampler then fills as usual.
-    let load_state = app_state.clone();
-    let load_history = Arc::clone(&history);
-    if let Err(error) = tokio::task::spawn_blocking(move || {
-        dashboard::history::reload_persisted_blocking(&load_state, &load_history);
-    })
-    .await
-    {
-        warn!("Hashrate history load task failed: {error}");
-    }
-    let sampler = tokio::spawn(dashboard::history::run_sampler(
-        app_state.clone(),
-        Arc::downgrade(&history),
-    ));
-    let web = WebOptions {
-        public: config.public_dashboard,
-        web_root: config.web_root.as_ref().map(PathBuf::from),
-    };
-    if let Some(web_root) = &web.web_root {
-        if web_root.join("index.html").is_file() {
-            info!("Serving the frontend in {}", web_root.display());
-        } else {
-            warn!(
-                "web_root {} has no index.html; paths outside the API will be 404",
-                web_root.display()
-            );
-        }
-    }
-    let app = build_router_with_history(app_state, app_config, history, web);
-
-    let listeners = TcpListenerSet::bind(&config.hostname, config.port, "API server").await?;
-    let actual_port = listeners.port();
-    let has_login = config.auth_user.is_some() && config.auth_token.is_some();
-    if !config.public_dashboard {
-        warn_listeners_without_login(&listeners.local_addrs()?, has_login, network);
-    } else if !has_login {
-        info!(
-            "This public node has no login, so its own routes, such as /metrics and /blocked_ips, \
-             answer nobody. To use them, set auth_user and auth_token in [api] (p2poolv2_cli \
-             gen-auth)"
-        );
-    }
-
-    // Where the system sets no limit, as many as a node asks for elsewhere.
-    let connection_limit = connection_limit(open_file_limit().unwrap_or(OPEN_FILES));
-    info!("API server serves up to {connection_limit} connections at once");
-
-    //* Fan the single shutdown signal out to the listeners and every connection.
-    let (stop_sender, stop_receiver) = watch::channel(false);
-    tokio::spawn(async move {
-        let _ = shutdown_rx.await;
-        info!("API server shutdown signal received");
-        sampler.abort();
-        let _ = stop_sender.send(true);
-    });
-
-    tokio::spawn(serve(listeners, app, connection_limit, stop_receiver));
-    Ok((shutdown_tx, actual_port))
+    let server = ApiServer::open(config, network, cash_network, NodeWatch::default()).await?;
+    let port = server.port();
+    let shutdown_tx = server
+        .serve_node(RunningNode {
+            chain_store_handle,
+            metrics_handle,
+            tracker_handle,
+            node_handle,
+            monitoring_event_sender,
+            pplns_window,
+            sv2_port,
+            sv2_pubkey,
+            node_fee_bp,
+            donation_bp,
+            miner_terms: MinerTerms::default(),
+            out_of_band,
+        })
+        .await;
+    Ok((shutdown_tx, port))
 }
 
 /// Whether the API of a node that is not public answers other computers on
@@ -579,16 +725,26 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
     //* most recent blocks for the individual gauges.
     let chain_store_handle = state.chain_store_handle.clone();
     let network = state.app_config.network;
+    let cash_network = state.app_config.cash_network;
     let store_series = run_store_read(&state.store_reads, move || {
         let total_work = chain_store_handle
             .is_current()
             .then(|| chain_store_handle.get_total_work());
         let found_blocks = chain_store_handle
             .get_latest_found_blocks(MAX_FOUND_BLOCK_METRICS, usize::MAX)
-            .map(|blocks| found_blocks_exposition(&blocks.found_blocks, blocks.counted, network));
-        let orphaned_blocks = chain_store_handle
-            .get_orphaned_found_blocks()
-            .map(|orphaned_blocks| orphaned_blocks_exposition(&orphaned_blocks, network));
+            .map(|blocks| {
+                let found_blocks = spell_finders(blocks.found_blocks, cash_network);
+                found_blocks_exposition(&found_blocks, blocks.counted, network)
+            });
+        let orphaned_blocks =
+            chain_store_handle
+                .get_orphaned_found_blocks()
+                .map(|orphaned_blocks| {
+                    orphaned_blocks_exposition(
+                        &spell_finders(orphaned_blocks, cash_network),
+                        network,
+                    )
+                });
         let tip = chain_store_handle.get_chain_tip_header();
         Ok((total_work, found_blocks, orphaned_blocks, tip))
     })
@@ -649,6 +805,11 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
         Err(_) => warn!("Timed out reading P2P health for /metrics"),
     }
 
+    match read_status(&state, false).await {
+        Ok(status) => exposition.push_str(&status.exposition()),
+        Err(error) => warn!("Skipped the node's checks for /metrics: {error}"),
+    }
+
     if let Some(weak_pool_stats) = state.node_handle.weak_pool_stats() {
         exposition.push_str(&weak_pool_stats.exposition());
     }
@@ -690,6 +851,20 @@ fn tip_weak_ratio_and_band_cap_exposition(tip: &ShareHeader) -> String {
     output
 }
 
+/// `blocks` with the payout address of each one's finder spelled for the chain
+/// this node mines, as the workers' series and the pages spell it. The store
+/// keeps it in Bitcoin's spelling.
+fn spell_finders(
+    mut blocks: Vec<FoundBlock>,
+    cash_network: Option<BchShareNetwork>,
+) -> Vec<FoundBlock> {
+    for block in &mut blocks {
+        block.miner_bitcoin_address =
+            dashboard::payout_address_display(cash_network, &block.miner_bitcoin_address);
+    }
+    blocks
+}
+
 /// Exposition for the bitcoin blocks found by the pool. The store
 /// returns the newest blocks first. Emit them in ascending height order.
 ///
@@ -700,11 +875,11 @@ fn tip_weak_ratio_and_band_cap_exposition(tip: &ShareHeader) -> String {
 /// (main, testnet4, signet, regtest). The counter only falls when a block
 /// leaves BCHN's best chain: it then moves to [`orphaned_blocks_exposition`].
 ///
-/// A supplied block whose acceptance kept an effort snapshot also gets a
+/// A supplied block with an effort also gets a
 /// `found_block_effort` line: the work since the previous find over the
 /// difficulty of the header that claimed it, a ratio of about 1.0 at the
-/// expected effort so Grafana multiplies by 100 for a percent. Blocks
-/// accepted before snapshots were kept emit no line at all rather than a
+/// expected effort so Grafana multiplies by 100 for a percent. A block
+/// without one emits no line at all rather than a
 /// zero that would read as no effort spent.
 fn found_blocks_exposition(
     found_blocks: &[FoundBlock],
@@ -720,7 +895,7 @@ fn found_blocks_exposition(
     );
     output.push_str("# TYPE found_block_time_seconds gauge\n");
     output.push_str(
-        "# HELP found_block_effort Pool work since the previous found block over the network difficulty of the header that claimed it, labeled like found_block_time_seconds; a block accepted without a snapshot emits no line\n",
+        "# HELP found_block_effort Pool work since the previous found block over the network difficulty of the header that claimed it, labeled like found_block_time_seconds; a block without a known effort emits no line\n",
     );
     output.push_str("# TYPE found_block_effort gauge\n");
     let network_name = network.to_core_arg();

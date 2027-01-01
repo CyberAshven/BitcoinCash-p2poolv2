@@ -6,8 +6,8 @@ use crate::api::error::ApiError;
 use crate::api::server::{AppState, WebOptions};
 use axum::{
     Extension,
-    extract::{Request, State},
-    http::{HeaderMap, StatusCode, header},
+    extract::{FromRef, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::Next,
     response::Response,
 };
@@ -16,6 +16,35 @@ use p2poolv2_lib::auth::password_to_hmac;
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use tracing::warn;
+
+/// The login `[api]` sets, which the node's own routes ask for. It is one
+/// only with both parts: with either missing the API has no login.
+#[derive(Clone, Debug)]
+pub(crate) struct ApiLogin {
+    /// The user name and the `salt$hmac` token of the password.
+    user_and_token: Option<(String, String)>,
+}
+
+impl ApiLogin {
+    pub(crate) fn new(auth_user: Option<&str>, auth_token: Option<&str>) -> Self {
+        Self {
+            user_and_token: auth_user
+                .zip(auth_token)
+                .map(|(user, token)| (user.to_string(), token.to_string())),
+        }
+    }
+
+    pub(crate) fn is_set(&self) -> bool {
+        self.user_and_token.is_some()
+    }
+}
+
+/// The login of a running node, for [`auth_middleware`].
+impl FromRef<Arc<AppState>> for ApiLogin {
+    fn from_ref(state: &Arc<AppState>) -> Self {
+        ApiLogin::new(state.auth_user.as_deref(), state.auth_token.as_deref())
+    }
+}
 
 /// Decode base64 credentials, parse `user:password`, and validate against
 /// the expected username and stored token. Returns `Ok(())` on success or
@@ -91,10 +120,21 @@ fn validate_password(password: &str, stored_token: &str) -> bool {
 /// login configured no request is. The caller's own address is not
 /// consulted: behind a reverse proxy every visitor arrives from loopback.
 pub(crate) fn is_operator(state: &AppState, web: &WebOptions, headers: &HeaderMap) -> bool {
+    let login = ApiLogin::new(state.auth_user.as_deref(), state.auth_token.as_deref());
+    is_operators_request(&login, web, headers)
+}
+
+/// [`is_operator`] for a node whose login is `login`, also while it is
+/// still starting and has no [`AppState`].
+pub(crate) fn is_operators_request(
+    login: &ApiLogin,
+    web: &WebOptions,
+    headers: &HeaderMap,
+) -> bool {
     if !web.public {
         return true;
     }
-    let (Some(expected_user), Some(expected_token)) = (&state.auth_user, &state.auth_token) else {
+    let Some((expected_user, expected_token)) = &login.user_and_token else {
         return false;
     };
     headers
@@ -108,13 +148,13 @@ pub(crate) fn is_operator(state: &AppState, web: &WebOptions, headers: &HeaderMa
 
 /// Authentication middleware that checks for valid Basic authentication
 pub(crate) async fn auth_middleware(
-    State(state): State<Arc<AppState>>,
+    State(login): State<ApiLogin>,
     headers: HeaderMap,
     request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
     // If no auth is configured, allow all requests
-    let (Some(expected_user), Some(expected_token)) = (&state.auth_user, &state.auth_token) else {
+    let Some((expected_user, expected_token)) = &login.user_and_token else {
         return Ok(next.run(request).await);
     };
 
@@ -155,4 +195,22 @@ pub(crate) async fn operator_middleware(
     Err(ApiError::Forbidden(
         "This public node has no login, so nobody can show that it is theirs. To use this route, its operator sets auth_user and auth_token under [api] (p2poolv2_cli gen-auth), or turns public_dashboard off.".to_string(),
     ))
+}
+
+/// Tells a cache on the way, such as a reverse proxy's, that the answer to a
+/// request with a login is for its sender alone (`Cache-Control: private`).
+/// Not every cache assumes that by itself: one that does not would hand the
+/// operator's pages, with the peers' addresses on them, to the next visitor.
+/// An answer that says itself how long it may be kept, such as a stylesheet,
+/// goes out as it is.
+pub(crate) async fn keep_from_shared_caches(request: Request, next: Next) -> Response {
+    let has_login = request.headers().contains_key(header::AUTHORIZATION);
+    let mut response = next.run(request).await;
+    if has_login {
+        response
+            .headers_mut()
+            .entry(header::CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("private"));
+    }
+    response
 }

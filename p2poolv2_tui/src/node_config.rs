@@ -95,25 +95,12 @@ pub fn from_config(config: &Config) -> Result<NodeConnection, String> {
     };
     Ok(NodeConnection {
         network,
-        api_base: format!(
-            "http://{}:{}",
-            api_host(&config.api.hostname),
-            config.api.port
-        ),
+        api_base: config.api.local_url(),
         api_credentials,
         bchn_url: config.bitcoinrpc.url.clone(),
         bchn_username: config.bitcoinrpc.username.clone(),
         bchn_password: config.bitcoinrpc.password.clone(),
     })
-}
-
-/// The address to reach an API listening on `hostname`: a node bound to
-/// every interface is reached on loopback.
-fn api_host(hostname: &str) -> &str {
-    match hostname {
-        "" | "0.0.0.0" => "127.0.0.1",
-        hostname => hostname,
-    }
 }
 
 fn cash_network(network: BitcoinCashNetwork) -> CashNetwork {

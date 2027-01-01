@@ -29,6 +29,10 @@ its `<body>`, so no dashboard page matches them.
 `.css` file anywhere else in the repository, a class the node's pages, the
 WASM views or the landing page use with no selector in `pico.min.css`,
 `dashboard.css` or `pages.css` (a short list of exceptions is documented
-there), a WASM `index.html` link that does not point here, or a landing page
-link to a local file that is not here. Change `ASSET_VERSION` in
-`../assets.rs` with any file here, so browsers fetch the new copy.
+there), a selector in the last two for a class that none of them uses any
+more, a WASM `index.html` link that does not point here, or a landing page
+link to a local file that is not here.
+
+The node's pages link the stylesheets and the logos by an address that ends in
+a hash of the file, so a browser fetches a changed one at once. A changed font
+may take a day: `dashboard.css` names the fonts without it.

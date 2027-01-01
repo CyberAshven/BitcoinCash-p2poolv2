@@ -22,9 +22,9 @@ percentblockmaxsize=100
   has a peer, on regtest too. On regtest set `allowunconnectedmining=1` (the
   Docker dev stack does, `docker/README.adoc`) or connect a second BCHN.
 - A new regtest chain holds only the 2011 genesis block, so BCHN reports
-  `initialblockdownload` and P2Poolv2 waits (`Bitcoin node still syncing,
-  checking again in 1s`, then after longer waits, up to a minute). Mine one
-  block first: `bitcoin-cli -regtest generatetoaddress 1 <bchreg: address>`.
+  `initialblockdownload` and P2Poolv2 waits (`Waiting for the Bitcoin node to
+  sync`, and "Syncing" on the dashboard). Mine one block first:
+  `bitcoin-cli -regtest generatetoaddress 1 <bchreg: address>`.
 - `percentblockmaxsize=100` is recommended. BCHN fills templates only to
   `-percentblockmaxsize` of the block size limit: 50% on mainnet by
   default, the whole limit on the chipnet preview. When the mempool holds
@@ -115,8 +115,10 @@ without `-listen=1`.
 
 ### Node checks at start
 
-The node refuses to start, saying what it found, unless `[bitcoinrpc]` is a
-BCHN on `bitcoin_cash_network`:
+The node waits, with its mining port closed, until `[bitcoinrpc]` is a BCHN
+on `bitcoin_cash_network` that lets it in and has synced. It asks again every
+10 seconds. The dashboard and the log say what it found, the log again every
+minute, and `/health` answers 503 until the node is up:
 
 - `getblockchaininfo` must report the network's chain name: `main`, `chip`,
   `scale` or `regtest`. Testnet4 (`test4`) has chipnet's genesis and CashAddr
@@ -190,9 +192,10 @@ extended channels, and Job Declaration). The node refuses the Stratum V1
 settings (`port`, `tls_port`) on every network. The identities are in
 [Miner options](miner-options.md#stratum-v2). Without keys, frames are
 unencrypted, which the specification allows only between local roles: keep
-the port on localhost or a trusted LAN. To require Noise, set an authority key
-pair made with an external tool (such as the Stratum V2 reference
-implementation's key utility); miners pin the public key:
+the port on localhost or a trusted LAN. A Bitaxe always encrypts, so it cannot
+mine at a node without keys. To require Noise, set an authority key pair made
+with an external tool (such as the Stratum V2 reference implementation's key
+utility); miners pin the public key:
 
 ```toml
 sv2_authority_public_key = "9b..."
@@ -270,7 +273,12 @@ The provider's operator points an onion service
 at its Template Distribution port. `[bitcoinrpc]` still names a node this
 computer reaches directly.
 
-## 4. Point miners at the node
+## 4. Start the node and point miners at it
+
+Run `p2poolv2 --config config.toml` and open
+<http://127.0.0.1:46884/dashboard>: it says whether the node is in order, and
+what to do when it is not. To see it from another computer, run
+`ssh -L 46884:127.0.0.1:46884 <node>` there and open the same address.
 
 How miners connect, with or without a node of their own, is in
 [connecting-a-miner.md](connecting-a-miner.md), with your P2Pool node as the
@@ -307,7 +315,8 @@ The first run is recorded in
 that reaches BCH peers on port 48333.
 
 1. Run BCHN with `chipnet=1`, `server=1` and `zmqpubhashblock`, and let it
-   sync (`bitcoin-cli -chipnet getblockchaininfo`).
+   sync (`bitcoin-cli -chipnet getblockchaininfo`, or start P2Poolv2 beside it
+   and watch its dashboard: it waits, and shows how far the sync has come).
 2. Start two P2Poolv2 nodes with `bitcoin_cash_network = "chipnet"`, their
    own `store` paths and ports, and the second's `dial_peers` pointing at the
    first's `listen_address`; the first needs `wait_for_chain_sync = false`.

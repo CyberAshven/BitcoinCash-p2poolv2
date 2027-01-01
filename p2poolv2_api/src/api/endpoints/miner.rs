@@ -17,6 +17,7 @@
 //! snapshot alone. A stream of requests, for any addresses, therefore cannot
 //! hold up job creation.
 
+use crate::api::dashboard::history::{POOL_HASHRATE_SHARES, network_hashrate};
 use crate::api::dashboard::pages::{PAGE_SIZE, Paging};
 use crate::api::endpoints::MAX_NUM_SHARES_IN_RESPONSE;
 use crate::api::error::ApiError;
@@ -39,10 +40,7 @@ use p2poolv2_lib::config::PayoutAddress;
 use p2poolv2_lib::config::{BitcoinCashNetwork, Chain, parse_payout_address, parse_share_address};
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
 use p2poolv2_lib::store::writer::StoreError;
-use p2poolv2_lib::stratum::work::band_policy::{
-    MONTH_SECONDS, POOL_HASHRATE_SHARES, pool_blocks_per_second, recent_pool_hashrate,
-};
-use p2poolv2_lib::stratum::work::level_policy::expected_payments_a_month;
+use p2poolv2_lib::stratum::work::band_policy::{MONTH_SECONDS, recent_pool_hashrate};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, RwLock};
 use tokio::sync::Mutex;
@@ -114,8 +112,9 @@ pub(crate) struct PayoutRow {
     /// `payout_fraction` of the template's coinbase value. Null without a
     /// template.
     pub expected_payout_satoshis: Option<f64>,
-    /// Expected satoshis a month, from the pool's recent block rate. Null
-    /// without a template or a pool hashrate.
+    /// Expected satoshis a month, if the payee keeps the hashrate it had in
+    /// the window and the chain its difficulty. Null without a template or a
+    /// pool hashrate.
     pub expected_income_a_month: Option<f64>,
 }
 
@@ -136,7 +135,9 @@ pub struct MinerResponse {
     pub anchor_height: u32,
     /// The window as a whole.
     pub window: WindowSummary,
-    /// Window shares this address mined.
+    /// Window shares that pay this address. On Bitcoin Cash one that is a
+    /// block which lost its race, or was mined more than a block off the
+    /// chain, pays nobody.
     pub share_count: usize,
     /// Uncles this address mined that window shares include.
     pub uncle_count: usize,
@@ -153,6 +154,9 @@ pub struct MinerResponse {
     /// Cash each share's own donation and fee are already taken off its
     /// weight in the window.
     pub payout_fraction: f64,
+    /// The current template's coinbase value in satoshis, or null without a
+    /// template.
+    pub coinbase_value: Option<u64>,
     /// Bitcoin Cash: the payout level `k` of this address's newest credited
     /// entry in the window, the level its slice of the next block is drawn
     /// at when the slice is smaller. A share chain address has the level of
@@ -164,17 +168,19 @@ pub struct MinerResponse {
     pub payout_level_satoshis: Option<u64>,
     /// An estimate of the payments a month this address can expect at
     /// `payout_level`: the pool's blocks a month, from its recent hashrate
-    /// and the current template's target, times the share of a block's draw
-    /// its slice of the template's coinbase value wins on average, at most
-    /// one a block. The coinbase draws the whole slice of a payout address,
+    /// and the chain's difficulty, or below its level the part of them whose
+    /// draw it wins. One win is the level or up to twice it, or all that the
+    /// payees below that level have in the block when that is less than the
+    /// level. The coinbase draws the whole slice of a payout address,
     /// so a share chain address has the payments of the payout address that
     /// gives its level, also when others mine to it. Null without a level, a
     /// template or a pool hashrate.
     pub expected_payments_a_month: Option<f64>,
-    /// An estimate of the satoshis a month this address can expect: its
-    /// slice of the template's coinbase value, `payout_fraction` of it, on
-    /// each of the pool's blocks a month. Null without a template or a pool
-    /// hashrate.
+    /// An estimate of the satoshis a month this address can expect if it
+    /// keeps the hashrate it had in the window: its slice of the template's
+    /// coinbase value on each of the pool's blocks a month, once the pool's
+    /// present hashrate has filled the window. Null without a template or a
+    /// pool hashrate.
     pub expected_income_a_month: Option<f64>,
     /// The miner's hashrate from its accepted stratum submissions in the
     /// trailing ten minutes on this node, in hashes per second. Null before
@@ -185,12 +191,11 @@ pub struct MinerResponse {
     /// over how many seconds. Null with `hashrate`.
     pub recent_window: Option<(usize, u64)>,
     /// An estimate of how far a month's income strays from its mean, as a
-    /// fraction of it: `sqrt(1 / credits a month + 1 / pool blocks a month)`,
-    /// with `1 / payments a month` added under the root when the slice of a
-    /// block that `expected_payments_a_month` goes by is below its payout
-    /// level and the draw pays it. Its credits a month are its shares, uncles
-    /// and weak shares in the window over the window's time span. Null without
-    /// credits, a window span, a template or a pool hashrate.
+    /// fraction of it: `sqrt(1 / credits a month + 1 / payments a month)`,
+    /// with the pool's blocks a month for its payments when it has no payout
+    /// level. Its credits a month are its shares, uncles and weak shares in
+    /// the window over the window's time span. Null without credits, a window
+    /// span, a template or a pool hashrate.
     pub monthly_swing: Option<f64>,
     /// This address's shares and uncles, newest first, at most `limit`.
     pub shares: Vec<MinerShare>,
@@ -202,6 +207,18 @@ pub struct MinerResponse {
 pub(crate) struct PoolBlocks {
     pub coinbase_value: u64,
     pub blocks_per_second: f64,
+    /// The hashrate the pool had in the window over its present one. The
+    /// slice of a miner that keeps its hashrate changes by as much until the
+    /// window holds the present pool alone.
+    pub slice_growth: f64,
+}
+
+impl PoolBlocks {
+    /// The satoshis of a block that `window_fraction` of the window comes to
+    /// once the pool's present hashrate has filled the window.
+    fn amount_per_block(&self, window_fraction: f64) -> f64 {
+        window_fraction * self.slice_growth * self.coinbase_value as f64
+    }
 }
 
 /// The PPLNS window the miner is part of.
@@ -235,7 +252,7 @@ impl WindowSummary {
 }
 
 /// One share or uncle the miner earns weight from.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct MinerShare {
     /// The share or uncle that earned the weight.
     pub blockhash: String,
@@ -249,6 +266,9 @@ pub struct MinerShare {
     pub difficulty: String,
     /// Weight credited.
     pub weight: String,
+    /// `weight` over the window's weight: what the share adds to the address's
+    /// `payout_fraction`.
+    pub payout_fraction: f64,
     /// Payout address the weight is paid to, as named by the share.
     pub payout_address: String,
     /// Weak shares this row's share header says it carries
@@ -286,6 +306,8 @@ struct WindowSnapshot {
     payees: Vec<Payee>,
     /// The pool's hashrate up to the confirmed tip ([`pool_hashrate`]).
     pool_hashrate: Option<f64>,
+    /// The pool's hashrate in the window. `None` without a span.
+    window_hashrate: Option<f64>,
     /// The time the window spans ([`window_span_seconds`]).
     span_seconds: Option<u32>,
 }
@@ -417,15 +439,21 @@ fn build_window_snapshot(
     cash_network: Option<BchShareNetwork>,
 ) -> Result<WindowSnapshot, ApiError> {
     let credits = build_window_credits(window, anchor, chain_store_handle)?;
+    let expected_hashes = window
+        .read()
+        .map_err(|_| ApiError::ServerError("PPLNS window lock poisoned".to_string()))?
+        .expected_hashes(&credits);
     let confirmed_tip = chain_store_handle.get_tip_height().map_err(|error| {
         ApiError::ServerError(format!("Failed to read the confirmed tip: {error}"))
     })?;
+    let span_seconds = confirmed_tip
+        .and_then(|tip_height| window_span_seconds(chain_store_handle, &credits, tip_height));
     Ok(WindowSnapshot {
         anchor,
         pool_hashrate: confirmed_tip
             .and_then(|tip_height| pool_hashrate(chain_store_handle, tip_height)),
-        span_seconds: confirmed_tip
-            .and_then(|tip_height| window_span_seconds(chain_store_handle, &credits, tip_height)),
+        window_hashrate: span_seconds.map(|seconds| expected_hashes / f64::from(seconds)),
+        span_seconds,
         payees: payees_by_weight(&credits, cash_network),
         credits,
     })
@@ -569,7 +597,7 @@ pub(crate) async fn miner_report(
         &snapshot.credits,
         limit,
         &state.app_config,
-        pool_blocks(state, snapshot.pool_hashrate),
+        pool_blocks(state, snapshot.pool_hashrate, snapshot.window_hashrate),
         snapshot.span_seconds,
     );
     // The stratum-session window the dashboards' Hashrate figures read, so
@@ -581,6 +609,7 @@ pub(crate) async fn miner_report(
         .miners
         .get(&response.address)
         .copied();
+    response.coinbase_value = template_coinbase_value(state);
     response.hashrate = rate.map(|stat| stat.hashrate);
     response.recent_window = rate.map(|stat| (stat.count, stat.span_secs));
     Ok(response)
@@ -598,6 +627,15 @@ pub(crate) async fn payouts(
     State(state): State<Arc<AppState>>,
     Query(query): Query<PayoutsQuery>,
 ) -> Result<Json<PayoutsResponse>, ApiError> {
+    Ok(Json(payouts_report(&state, query.page).await?))
+}
+
+/// What `/payouts` answers for `page`. Shared with the dashboard's Payouts card
+/// and page.
+pub(crate) async fn payouts_report(
+    state: &AppState,
+    page: Option<usize>,
+) -> Result<PayoutsResponse, ApiError> {
     let window_source = state.pplns_window.as_ref().ok_or_else(|| {
         ApiError::NotFound("This node does not pay from the share chain PPLNS window".to_string())
     })?;
@@ -618,10 +656,10 @@ pub(crate) async fn payouts(
             state.app_config.cash_network,
         )
         .await?;
-    let coinbase_value = template_coinbase_value(&state);
-    let pool_blocks = pool_blocks(&state, snapshot.pool_hashrate);
+    let coinbase_value = template_coinbase_value(state);
+    let pool_blocks = pool_blocks(state, snapshot.pool_hashrate, snapshot.window_hashrate);
 
-    let paging = Paging::of(query.page, snapshot.payees.len());
+    let paging = Paging::of(page, snapshot.payees.len());
     let rows = paging
         .slice(&snapshot.payees)
         .iter()
@@ -637,7 +675,7 @@ pub(crate) async fn payouts(
                     .map(|coinbase_value| payout_fraction * coinbase_value as f64),
                 expected_income_a_month: pool_blocks.map(|pool_blocks| {
                     expected_income_a_month(
-                        payout_fraction * pool_blocks.coinbase_value as f64,
+                        pool_blocks.amount_per_block(payout_fraction),
                         pool_blocks.blocks_per_second,
                     )
                 }),
@@ -645,7 +683,7 @@ pub(crate) async fn payouts(
         })
         .collect();
 
-    Ok(Json(PayoutsResponse {
+    Ok(PayoutsResponse {
         anchor: anchor.to_string(),
         anchor_height: snapshot.credits.anchor_height,
         window: WindowSummary::of(&snapshot.credits),
@@ -655,11 +693,16 @@ pub(crate) async fn payouts(
         pages: paging.pages,
         page_size: PAGE_SIZE,
         payees: rows,
-    }))
+    })
 }
 
-/// The seconds between the oldest and the newest share of the window up to
-/// `tip_height`, the confirmed tip's, from their header times on the
+/// The height of the first share that was mined. The genesis share below it
+/// has a fixed time, months before the chain starts, so no span of time may
+/// begin with it.
+const FIRST_MINED_SHARE_HEIGHT: u32 = 1;
+
+/// The seconds between the oldest mined and the newest share of the window up
+/// to `tip_height`, the confirmed tip's, from their header times on the
 /// confirmed chain. `None` for a window of one such share, a newest share no
 /// later than the oldest, or a height the confirmed chain does not have.
 fn window_span_seconds(
@@ -667,7 +710,7 @@ fn window_span_seconds(
     window_credits: &WindowCredits,
     tip_height: u32,
 ) -> Option<u32> {
-    let oldest_height = window_credits.oldest_height?;
+    let oldest_height = window_credits.oldest_height?.max(FIRST_MINED_SHARE_HEIGHT);
     let newest_height = window_credits.newest_height?.min(tip_height);
     let header_time = |height: u32| {
         chain_store_handle
@@ -681,36 +724,42 @@ fn window_span_seconds(
 }
 
 /// The pool's hashrate from the newest `POOL_HASHRATE_SHARES` confirmed
-/// shares up to `tip_height`, as the job builder estimates it. `None` when
-/// they give none.
+/// shares up to `tip_height`, as many as behind the one the overview shows,
+/// and without the genesis share like that one. `None` when they give none.
 fn pool_hashrate(chain_store_handle: &ChainStoreHandle, tip_height: u32) -> Option<f64> {
-    let from_height = tip_height.saturating_sub(POOL_HASHRATE_SHARES - 1);
+    let from_height = tip_height
+        .saturating_sub(POOL_HASHRATE_SHARES - 1)
+        .max(FIRST_MINED_SHARE_HEIGHT);
     let headers = chain_store_handle
         .get_confirmed_headers_in_range(from_height, tip_height)
         .ok()?;
     recent_pool_hashrate(&headers)
 }
 
-/// The coinbase value of the template this node mines, in satoshis. `None`
-/// without a template.
+/// The coinbase value of the template this node has for miners, in satoshis,
+/// whether or not one is connected. `None` without a template.
 fn template_coinbase_value(state: &AppState) -> Option<u64> {
-    let job = state
-        .tracker_handle
-        .get_job(state.tracker_handle.get_latest_job_id())?;
-    Some(job.blocktemplate.coinbasevalue)
+    let work = state.node_watch.work.borrow();
+    work.as_ref().map(|work| work.coinbase_value())
 }
 
-/// The coinbase value of the template this node mines and the pool's blocks
-/// a second: `pool_hashrate` against the template's target. `None` without a
-/// template or a hashrate.
-fn pool_blocks(state: &AppState, pool_hashrate: Option<f64>) -> Option<PoolBlocks> {
-    let job = state
-        .tracker_handle
-        .get_job(state.tracker_handle.get_latest_job_id())?;
-    let block_bits = CompactTarget::from_unprefixed_hex(&job.blocktemplate.bits).ok()?;
+/// That coinbase value and the pool's blocks a second: `pool_hashrate` over
+/// the hashes a block takes at the chain's difficulty. The template's own
+/// target is no guide to them on a test network, which now and then lets a
+/// block pass at difficulty 1. Without a `window_hashrate` the slices are
+/// taken to stay as they are. `None` without a template or a hashrate.
+fn pool_blocks(
+    state: &AppState,
+    pool_hashrate: Option<f64>,
+    window_hashrate: Option<f64>,
+) -> Option<PoolBlocks> {
+    let pool_hashrate = pool_hashrate?;
+    let difficulty = state.tracker_handle.get_network_difficulty()?;
+    let block_hashes = network_hashrate(difficulty, 1.0);
     Some(PoolBlocks {
-        coinbase_value: job.blocktemplate.coinbasevalue,
-        blocks_per_second: pool_blocks_per_second(pool_hashrate?, block_bits),
+        coinbase_value: template_coinbase_value(state)?,
+        blocks_per_second: pool_hashrate / block_hashes,
+        slice_growth: window_hashrate.map_or(1.0, |hashrate| hashrate / pool_hashrate),
     })
 }
 
@@ -831,7 +880,13 @@ fn build_response(
         .credits
         .iter()
         .take(limit)
-        .map(|credit| miner_share(credit, app_config.cash_network))
+        .map(|credit| {
+            miner_share(
+                credit,
+                window_credits.window_weight,
+                app_config.cash_network,
+            )
+        })
         .collect();
     let payout_fraction = fraction(miner_credits.weight, window_credits.window_weight);
     let drawn_fraction = fraction(miner_credits.drawn_weight, window_credits.window_weight);
@@ -840,15 +895,11 @@ fn build_response(
             .payout_level
             .zip(pool_blocks)
             .map(|(level, pool_blocks)| {
-                expected_payments_a_month(
-                    drawn_fraction * pool_blocks.coinbase_value as f64,
-                    level,
-                    pool_blocks.blocks_per_second,
-                )
+                expected_payments_a_month(window_credits, drawn_fraction, level, pool_blocks)
             });
     let expected_income_a_month = pool_blocks.map(|pool_blocks| {
         expected_income_a_month(
-            payout_fraction * pool_blocks.coinbase_value as f64,
+            pool_blocks.amount_per_block(payout_fraction),
             pool_blocks.blocks_per_second,
         )
     });
@@ -856,7 +907,12 @@ fn build_response(
         pool_blocks
             .zip(window_span_seconds)
             .and_then(|(pool_blocks, span_seconds)| {
-                miner_monthly_swing(miner_credits, drawn_fraction, pool_blocks, span_seconds)
+                let blocks_a_month = pool_blocks.blocks_per_second * MONTH_SECONDS;
+                miner_monthly_swing(
+                    miner_credits,
+                    expected_payments_a_month.unwrap_or(blocks_a_month),
+                    span_seconds,
+                )
             });
 
     MinerResponse {
@@ -874,6 +930,7 @@ fn build_response(
             window_credits.window_share_count as u128,
         ),
         payout_fraction,
+        coinbase_value: None,
         payout_level: miner_credits.payout_level,
         payout_level_satoshis: miner_credits.payout_level.map(level_amount),
         expected_payments_a_month,
@@ -885,31 +942,55 @@ fn build_response(
     }
 }
 
+/// The payments a month of a payee at `level` with `drawn_fraction` of the
+/// window, on the pool's `pool_blocks`: one a block when its slice reaches the
+/// level, and otherwise the part of the blocks whose draw it wins, its slice
+/// over [`drawn_payment`].
+fn expected_payments_a_month(
+    window_credits: &WindowCredits,
+    drawn_fraction: f64,
+    level: u8,
+    pool_blocks: PoolBlocks,
+) -> f64 {
+    let slice = pool_blocks.amount_per_block(drawn_fraction);
+    let payment = drawn_payment(window_credits, level, pool_blocks);
+    let blocks_a_month = pool_blocks.blocks_per_second * MONTH_SECONDS;
+    if slice >= level_amount(level) as f64 || slice >= payment {
+        blocks_a_month
+    } else {
+        blocks_a_month * slice / payment
+    }
+}
+
+/// What one win in the draw at `level` pays in each of the pool's
+/// `pool_blocks`, in satoshis: the slices below the level of all its payees
+/// make one pot, which `draw_group` pays out in as many parts of at least the
+/// level as it holds, or whole when it holds less than one.
+fn drawn_payment(window_credits: &WindowCredits, level: u8, pool_blocks: PoolBlocks) -> f64 {
+    let level_satoshis = level_amount(level) as f64;
+    let pot: f64 = window_credits
+        .by_payout_address
+        .values()
+        .filter(|payee| payee.payout_level == Some(level))
+        .map(|payee| {
+            pool_blocks.amount_per_block(fraction(payee.weight, window_credits.window_weight))
+        })
+        .filter(|slice| *slice < level_satoshis)
+        .sum();
+    pot / (pot / level_satoshis).floor().max(1.0)
+}
+
 /// The monthly swing of a miner with `miner_credits` of a window spanning
-/// `span_seconds`, on the pool's `pool_blocks`
-/// ([`MinerResponse::monthly_swing`]). The draw adds its own swing only when
-/// the slice of a block that is drawn, `drawn_fraction` of it, is below the
-/// miner's payout level.
+/// `span_seconds`, whom `payments_a_month` blocks a month pay
+/// ([`MinerResponse::monthly_swing`]).
 fn miner_monthly_swing(
     miner_credits: &MinerCredits,
-    drawn_fraction: f64,
-    pool_blocks: PoolBlocks,
+    payments_a_month: f64,
     span_seconds: u32,
 ) -> Option<f64> {
     let credits =
         miner_credits.share_count + miner_credits.uncle_count + miner_credits.weak_share_count;
-    let amount_per_block = drawn_fraction * pool_blocks.coinbase_value as f64;
-    let draw_payments_a_month = miner_credits
-        .payout_level
-        .filter(|level| amount_per_block < level_amount(*level) as f64)
-        .map(|level| {
-            expected_payments_a_month(amount_per_block, level, pool_blocks.blocks_per_second)
-        });
-    monthly_swing(
-        credits_a_month(credits, span_seconds)?,
-        pool_blocks.blocks_per_second * MONTH_SECONDS,
-        draw_payments_a_month,
-    )
+    monthly_swing(credits_a_month(credits, span_seconds)?, payments_a_month)
 }
 
 /// The satoshis a month a payee earning `amount_per_block` of each pool
@@ -925,34 +1006,31 @@ fn credits_a_month(credits: usize, span_seconds: u32) -> Option<f64> {
 }
 
 /// How far a month's income strays from its mean, as a fraction of it:
-/// `sqrt(1 / credits + 1 / blocks)` for a miner's credits and the pool's
-/// blocks a month, plus `1 / payments` under the root for the payments a
-/// month the draw pays it, when its slices are drawn. `None` when any of
-/// them is not positive.
-fn monthly_swing(
-    credits_a_month: f64,
-    blocks_a_month: f64,
-    draw_payments_a_month: Option<f64>,
-) -> Option<f64> {
-    if credits_a_month <= 0.0 || blocks_a_month <= 0.0 {
+/// `sqrt(1 / credits + 1 / payments)` for a miner's credits and the blocks
+/// that pay it a month. The luck of the pool's blocks is in `payments`: a draw
+/// that picks some of the blocks at random leaves blocks that come at random,
+/// only fewer, so counting all of them as well would count that luck twice.
+/// `None` when either is not positive.
+fn monthly_swing(credits_a_month: f64, payments_a_month: f64) -> Option<f64> {
+    if credits_a_month <= 0.0 || payments_a_month <= 0.0 {
         return None;
     }
-    let draw_variance = match draw_payments_a_month {
-        Some(payments) if payments > 0.0 => 1.0 / payments,
-        Some(_) => return None,
-        None => 0.0,
-    };
-    Some((1.0 / credits_a_month + 1.0 / blocks_a_month + draw_variance).sqrt())
+    Some((1.0 / credits_a_month + 1.0 / payments_a_month).sqrt())
 }
 
 /// One credit as the wire shows it.
-fn miner_share(credit: &WindowCredit, cash_network: Option<BchShareNetwork>) -> MinerShare {
+fn miner_share(
+    credit: &WindowCredit,
+    window_weight: u128,
+    cash_network: Option<BchShareNetwork>,
+) -> MinerShare {
     MinerShare {
         blockhash: credit.blockhash.to_string(),
         height: credit.height,
         nephew: credit.nephew.map(|nephew| nephew.to_string()),
         difficulty: credit.difficulty.to_string(),
         weight: credit.weight.to_string(),
+        payout_fraction: fraction(credit.weight, window_weight),
         payout_address: payout_address_string(&credit.payout_address, cash_network),
         weak_count: credit.weak_count,
         weak_shares: credit.weak_shares,
@@ -971,7 +1049,8 @@ fn fraction(part: u128, whole: u128) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::server::{AppConfig, AppState};
+    use crate::api::node_status::NodeWatch;
+    use crate::api::server::{AppConfig, AppState, MinerTerms};
     use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
     use axum::extract::{Query, State};
     use p2poolv2_lib::accounting::payout::payout_levels::MIN_PAYOUT_LEVEL;
@@ -980,6 +1059,7 @@ mod tests {
     use p2poolv2_lib::config::example_donation_cashaddr;
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
     use p2poolv2_lib::node::actor::NodeHandle;
+    use p2poolv2_lib::shares::bch_headers::BchHeaderRules;
     use p2poolv2_lib::shares::share_block::ShareBlock;
     use p2poolv2_lib::shares::share_version::BCH_SHARE_VERSION;
     use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
@@ -996,9 +1076,11 @@ mod tests {
     use p2poolv2_lib::shares::merge_mining::MergeMiningCommitment;
     use p2poolv2_lib::shares::share_commitment::ShareCommitment;
     use p2poolv2_lib::stratum::sv2::preparation::prepare_coinbase;
-    use p2poolv2_lib::test_utils::{test_bch_job_token_and_template, test_share_chain_id};
+    use p2poolv2_lib::test_utils::{
+        test_bch_job_token_and_template, test_bch_prepared, test_share_chain_id,
+    };
     use std::collections::HashMap;
-    use tokio::sync::oneshot;
+    use tokio::sync::{oneshot, watch};
 
     /// Hash of the Bitcoin Cash share owner the BCH test genesis names.
     const CASH_SHARE_HASH: [u8; 20] = [0x22; 20];
@@ -1031,9 +1113,11 @@ mod tests {
             sv2_pubkey: None,
             node_fee_bp: 0,
             donation_bp: 0,
+            miner_terms: MinerTerms::default(),
             pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),
             out_of_band: None,
             store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+            node_watch: NodeWatch::default(),
         });
         (state, temp_dir)
     }
@@ -1338,6 +1422,43 @@ mod tests {
             genesis.block_hash().to_string()
         );
         assert_eq!(response.shares[0].payout_address, cashaddr);
+    }
+
+    /// No block pays the genesis share, so before the first share of a chain
+    /// nobody has a part of the next block. The window is a node's own, with
+    /// the header rules of its network.
+    #[tokio::test]
+    async fn the_genesis_share_alone_has_no_part_of_the_next_block() {
+        let window = Arc::new(RwLock::new(
+            PplnsWindow::new(Network::Signet)
+                .for_chain(Chain::BitcoinCash)
+                .with_bch_header_rules(Some(BchHeaderRules::for_network(
+                    BitcoinCashNetwork::Chipnet,
+                ))),
+        ));
+        let (state, _temp_dir) = build_test_state(
+            BitcoinCashNetwork::Chipnet.legacy_network(),
+            Some(BchShareNetwork::Chipnet),
+            Some(window),
+        )
+        .await;
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(bitcoin_cash_genesis())
+            .await
+            .unwrap();
+        update_window(&state);
+        let cashaddr = example_donation_cashaddr(BitcoinCashNetwork::Chipnet);
+
+        let report = miner(State(Arc::clone(&state)), query(cashaddr));
+        let report = report.await.unwrap().0;
+        let payees = payouts(State(state), Query(PayoutsQuery { page: None }));
+        let payees = payees.await.unwrap().0;
+
+        assert_eq!(report.window.share_count, 1);
+        assert_eq!(report.payout_fraction, 0.0);
+        assert_eq!(payees.window.share_count, 1);
+        assert_eq!(payees.total, 0);
     }
 
     #[tokio::test]
@@ -1785,7 +1906,7 @@ mod tests {
     /// The share this node mines on can be above the confirmed tip. A
     /// snapshot taken there stays until the next share, so its hashrate is
     /// that of the newest `POOL_HASHRATE_SHARES` confirmed shares, here down
-    /// to a genesis a thousand seconds older than the rest.
+    /// to the first mined one, a thousand seconds newer than the genesis.
     #[tokio::test]
     async fn a_snapshot_above_the_confirmed_tip_has_the_hashrate_up_to_that_tip() {
         let window = Arc::new(RwLock::new(PplnsWindow::new(Network::Signet)));
@@ -1797,7 +1918,7 @@ mod tests {
             .await
             .unwrap();
         let mut tip = genesis.clone();
-        for height in 1..POOL_HASHRATE_SHARES {
+        for height in 1..=POOL_HASHRATE_SHARES {
             tip = TestShareBlockBuilder::new()
                 .prev_share_blockhash(tip.block_hash().to_string())
                 .time(1_700_000_000 + height)
@@ -1836,29 +1957,35 @@ mod tests {
 
         let newest_shares = state
             .chain_store_handle
-            .get_confirmed_headers_in_range(0, POOL_HASHRATE_SHARES)
+            .get_confirmed_headers_in_range(1, POOL_HASHRATE_SHARES)
             .unwrap();
         assert_eq!(newest_shares.len(), POOL_HASHRATE_SHARES as usize);
-        assert_eq!(snapshot.credits.anchor_height, POOL_HASHRATE_SHARES);
+        assert_eq!(snapshot.credits.anchor_height, POOL_HASHRATE_SHARES + 1);
         assert_eq!(snapshot.pool_hashrate, recent_pool_hashrate(&newest_shares));
     }
 
     /// While a chain is too short for the maturity skip, its window reaches
     /// up to the share this node mines on. Above the confirmed tip, the
     /// confirmed chain has no time for that share, so the span ends at the
-    /// tip instead of being unknown until the next share.
+    /// tip instead of being unknown until the next share. It begins with the
+    /// first mined share: the genesis share's time is months older.
     #[tokio::test]
     async fn a_snapshot_above_the_confirmed_tip_has_a_span_up_to_that_tip() {
         let window = Arc::new(RwLock::new(PplnsWindow::new(Network::Signet)));
         let (state, _temp_dir) = build_test_state(Network::Signet, None, Some(window)).await;
-        let genesis = TestShareBlockBuilder::new().time(1_700_000_000).build();
+        let genesis = TestShareBlockBuilder::new().time(1_690_000_000).build();
         state
             .chain_store_handle
             .init_or_setup_genesis(genesis.clone())
             .await
             .unwrap();
-        let tip = TestShareBlockBuilder::new()
+        let first_mined = TestShareBlockBuilder::new()
             .prev_share_blockhash(genesis.block_hash().to_string())
+            .time(1_700_000_000)
+            .build();
+        confirm_share(&state, &first_mined).await;
+        let tip = TestShareBlockBuilder::new()
+            .prev_share_blockhash(first_mined.block_hash().to_string())
             .time(1_700_001_000)
             .build();
         confirm_share(&state, &tip).await;
@@ -1887,8 +2014,45 @@ mod tests {
             .unwrap();
 
         assert_eq!(snapshot.credits.oldest_height, Some(0));
-        assert_eq!(snapshot.credits.newest_height, Some(2));
+        assert_eq!(snapshot.credits.newest_height, Some(3));
         assert_eq!(snapshot.span_seconds, Some(1_000));
+        let mined = state
+            .chain_store_handle
+            .get_confirmed_headers_in_range(1, 2)
+            .unwrap();
+        assert_eq!(mined.len(), 2);
+        assert_eq!(snapshot.pool_hashrate, recent_pool_hashrate(&mined));
+    }
+
+    /// Nobody mines here, so there is no job, and the template takes blocks at
+    /// next to no difficulty while the chain's own is 1,000: a pool of 1,000
+    /// times 2^32 hashes a second finds one block a second. It had three times
+    /// that in the window, so a slice of the window will be worth three times
+    /// as much of a block once this pool has filled it.
+    #[tokio::test]
+    async fn the_pools_blocks_need_no_miner_here_and_follow_the_chains_difficulty() {
+        let (mut state, _temp_dir) = build_test_state(Network::Signet, None, None).await;
+        assert_eq!(pool_blocks(&state, Some(1.0), Some(1.0)), None);
+        let work = test_bch_prepared();
+        let coinbase_value = work.coinbase_value();
+        Arc::get_mut(&mut state).unwrap().node_watch.work = watch::channel(Some(work)).1;
+        state
+            .tracker_handle
+            .set_network_difficulty(CompactTarget::from_consensus(0x207f_ffff), Some(1_000.0));
+
+        assert_eq!(
+            pool_blocks(
+                &state,
+                Some(network_hashrate(1_000.0, 1.0)),
+                Some(network_hashrate(3_000.0, 1.0))
+            ),
+            Some(PoolBlocks {
+                coinbase_value,
+                blocks_per_second: 1.0,
+                slice_growth: 3.0
+            })
+        );
+        assert_eq!(pool_blocks(&state, None, Some(1.0)), None);
     }
 
     /// A pool finding a block a day finds 30 a month.
@@ -1899,6 +2063,21 @@ mod tests {
         let income = expected_income_a_month(1_000.0, ONE_BLOCK_A_DAY);
 
         assert!((income - 30_000.0).abs() < 1e-6, "{income}");
+    }
+
+    /// Nine tenths of the pool left. Those who stayed find a block a day in
+    /// place of ten, and a tenth of the window as it was will be all of it.
+    #[test]
+    fn a_slice_grows_as_the_pool_around_it_shrinks() {
+        let pool_blocks = PoolBlocks {
+            coinbase_value: 1_000_000,
+            blocks_per_second: ONE_BLOCK_A_DAY,
+            slice_growth: 10.0,
+        };
+
+        let amount = pool_blocks.amount_per_block(0.1);
+
+        assert!((amount - 1_000_000.0).abs() < 1e-3, "{amount}");
     }
 
     #[test]
@@ -1915,29 +2094,25 @@ mod tests {
 
     /// 1/100 + 1/25 = 0.05.
     #[test]
-    fn the_swing_of_a_miner_paid_every_block_counts_its_credits_and_the_pools_blocks() {
-        let swing = monthly_swing(100.0, 25.0, None).unwrap();
+    fn the_swing_counts_a_miners_credits_and_the_blocks_that_pay_it() {
+        let swing = monthly_swing(100.0, 25.0).unwrap();
 
         assert!((swing - 0.05_f64.sqrt()).abs() < 1e-12, "{swing}");
     }
 
-    /// 1/100 + 1/25 + 1/4 = 0.3.
     #[test]
-    fn the_draw_adds_its_payments_to_the_swing() {
-        let swing = monthly_swing(100.0, 25.0, Some(4.0)).unwrap();
-
-        assert!((swing - 0.3_f64.sqrt()).abs() < 1e-12, "{swing}");
+    fn a_miner_without_credits_has_no_swing() {
+        assert_eq!(monthly_swing(0.0, 25.0), None);
     }
 
     #[test]
-    fn a_miner_without_credits_has_no_swing() {
-        assert_eq!(monthly_swing(0.0, 25.0, None), None);
+    fn a_miner_no_block_pays_has_no_swing() {
+        assert_eq!(monthly_swing(100.0, 0.0), None);
     }
 
     /// A tenth of the window's weight of 1,000,000-satosh blocks, one a day:
     /// 100,000 satoshis a block, above level 5's 17,472, so every block pays
-    /// it and the draw adds no swing. Its 10 credits in a day-long window
-    /// are 300 a month.
+    /// it. Its 10 credits in a day-long window are 300 a month.
     #[test]
     fn a_miner_above_its_level_is_paid_every_block_and_swings_with_its_credits_and_blocks() {
         let payout = PayoutAddress::from(Address::p2pkh(
@@ -1980,6 +2155,7 @@ mod tests {
             Some(PoolBlocks {
                 coinbase_value: 1_000_000,
                 blocks_per_second: ONE_BLOCK_A_DAY,
+                slice_growth: 1.0,
             }),
             Some(86_400),
         );
@@ -1994,12 +2170,17 @@ mod tests {
     }
 
     /// A hundredth of the window's weight: 10,000 satoshis a block, below
-    /// level 5's 17,472, so the draw pays it about 17.2 times a month and
-    /// adds `1 / payments` to the swing.
+    /// level 5's 17,472, and another payee has as much. Their pot of 20,000
+    /// holds the level once, so half of the pool's 30 blocks a month pay each.
+    /// Its swing is that of those 15, which have the luck of all 30 in them.
     #[test]
-    fn a_miner_below_its_level_swings_with_the_draw_too() {
+    fn a_miner_below_its_level_swings_with_the_blocks_that_pay_it() {
         let payout = PayoutAddress::from(Address::p2pkh(
             PubkeyHash::from_byte_array([0x55; 20]),
+            Network::Regtest,
+        ));
+        let another = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x66; 20]),
             Network::Regtest,
         ));
         let window_credits = WindowCredits {
@@ -2008,18 +2189,28 @@ mod tests {
             oldest_height: Some(0),
             window_share_count: 101,
             window_weight: 100,
-            by_payout_address: HashMap::from([(
-                payout.clone(),
-                MinerCredits {
-                    share_count: 2,
-                    uncle_count: 1,
-                    weak_share_count: 7,
-                    weight: 1,
-                    credits: Vec::new(),
-                    payout_level: Some(5),
-                    drawn_weight: 1,
-                },
-            )]),
+            by_payout_address: HashMap::from([
+                (
+                    payout.clone(),
+                    MinerCredits {
+                        share_count: 2,
+                        uncle_count: 1,
+                        weak_share_count: 7,
+                        weight: 1,
+                        credits: Vec::new(),
+                        payout_level: Some(5),
+                        drawn_weight: 1,
+                    },
+                ),
+                (
+                    another,
+                    MinerCredits {
+                        weight: 1,
+                        payout_level: Some(5),
+                        ..MinerCredits::default()
+                    },
+                ),
+            ]),
             weight_scale: 1,
             by_share_owner: HashMap::new(),
         };
@@ -2038,6 +2229,7 @@ mod tests {
             Some(PoolBlocks {
                 coinbase_value: 1_000_000,
                 blocks_per_second: ONE_BLOCK_A_DAY,
+                slice_growth: 1.0,
             }),
             Some(86_400),
         );
@@ -2045,15 +2237,144 @@ mod tests {
         let income = response.expected_income_a_month.unwrap();
         assert!((income - 300_000.0).abs() < 1e-3, "{income}");
         let payments = response.expected_payments_a_month.unwrap();
-        assert!((payments - 300_000.0 / 17_472.0).abs() < 1e-9, "{payments}");
+        assert!((payments - 15.0).abs() < 1e-9, "{payments}");
         let swing = response.monthly_swing.unwrap();
-        let expected_swing = (1.0 / 300.0 + 1.0 / 30.0 + 17_472.0 / 300_000.0_f64).sqrt();
+        let expected_swing = (1.0 / 300.0 + 1.0 / 15.0_f64).sqrt();
         assert!((swing - expected_swing).abs() < 1e-12, "{swing}");
     }
 
+    /// 10,000 satoshis a block, below level 5's 17,472, and nobody else is
+    /// drawn at that level: the pot is its own slice, and every block pays it
+    /// whole.
+    #[test]
+    fn a_miner_alone_below_its_level_is_paid_by_every_block() {
+        let window_credits = WindowCredits {
+            anchor_height: 200,
+            newest_height: Some(100),
+            oldest_height: Some(0),
+            window_share_count: 101,
+            window_weight: 100,
+            weight_scale: 1,
+            by_payout_address: HashMap::from([(
+                PayoutAddress::from(Address::p2pkh(
+                    PubkeyHash::from_byte_array([0x55; 20]),
+                    Network::Regtest,
+                )),
+                MinerCredits {
+                    weight: 1,
+                    payout_level: Some(5),
+                    ..MinerCredits::default()
+                },
+            )]),
+            by_share_owner: HashMap::new(),
+        };
+        let pool_blocks = PoolBlocks {
+            coinbase_value: 1_000_000,
+            blocks_per_second: ONE_BLOCK_A_DAY,
+            slice_growth: 1.0,
+        };
+
+        let payments = expected_payments_a_month(&window_credits, 0.01, 5, pool_blocks);
+
+        assert!((payments - 30.0).abs() < 1e-9, "{payments}");
+    }
+
+    /// Slices of 30,000 and 24,000 satoshis at level 6, 34,944, and one of
+    /// 40,000 above it, which is not in the pot of 54,000: it holds the level
+    /// once, and the payees at level 5 have a pot of their own.
+    #[test]
+    fn a_win_in_the_draw_pays_an_equal_part_of_the_pot_of_its_level() {
+        let window_credits = WindowCredits {
+            anchor_height: 200,
+            newest_height: Some(100),
+            oldest_height: Some(0),
+            window_share_count: 101,
+            window_weight: 1_000_000,
+            weight_scale: 1,
+            by_payout_address: [
+                (0x51, 30_000, 6),
+                (0x52, 24_000, 6),
+                (0x53, 40_000, 6),
+                (0x54, 17_000, 5),
+                (0x55, 17_000, 5),
+                (0x56, 17_000, 5),
+            ]
+            .into_iter()
+            .map(|(key_hash_byte, weight, payout_level)| {
+                (
+                    PayoutAddress::from(Address::p2pkh(
+                        PubkeyHash::from_byte_array([key_hash_byte; 20]),
+                        Network::Regtest,
+                    )),
+                    MinerCredits {
+                        weight,
+                        payout_level: Some(payout_level),
+                        ..MinerCredits::default()
+                    },
+                )
+            })
+            .collect(),
+            by_share_owner: HashMap::new(),
+        };
+
+        let pool_blocks = PoolBlocks {
+            coinbase_value: 1_000_000,
+            blocks_per_second: ONE_BLOCK_A_DAY,
+            slice_growth: 1.0,
+        };
+
+        let at_level_6 = drawn_payment(&window_credits, 6, pool_blocks);
+        assert!((at_level_6 - 54_000.0).abs() < 1e-6, "{at_level_6}");
+        let at_level_5 = drawn_payment(&window_credits, 5, pool_blocks);
+        assert!((at_level_5 - 25_500.0).abs() < 1e-6, "{at_level_5}");
+    }
+
+    /// What two miners at level 7, 69,888 satoshis, had in the blocks of a
+    /// small pool on regtest: their pot does not reach the level, and one of
+    /// the two won all of it in every block.
+    #[test]
+    fn a_pot_below_the_level_is_paid_whole() {
+        let window_credits = WindowCredits {
+            anchor_height: 200,
+            newest_height: Some(100),
+            oldest_height: Some(0),
+            window_share_count: 101,
+            window_weight: 305_175,
+            weight_scale: 1,
+            by_payout_address: [(0x51, 3_606), (0x52, 3_518)]
+                .into_iter()
+                .map(|(key_hash_byte, weight)| {
+                    (
+                        PayoutAddress::from(Address::p2pkh(
+                            PubkeyHash::from_byte_array([key_hash_byte; 20]),
+                            Network::Regtest,
+                        )),
+                        MinerCredits {
+                            weight,
+                            payout_level: Some(7),
+                            ..MinerCredits::default()
+                        },
+                    )
+                })
+                .collect(),
+            by_share_owner: HashMap::new(),
+        };
+
+        let pool_blocks = PoolBlocks {
+            coinbase_value: 305_175,
+            blocks_per_second: ONE_BLOCK_A_DAY,
+            slice_growth: 1.0,
+        };
+
+        let payment = drawn_payment(&window_credits, 7, pool_blocks);
+
+        assert!((payment - 7_124.0).abs() < 1e-6, "{payment}");
+    }
+
     /// 5,000 satoshis a block of its own on a payout address that is drawn
-    /// with 10,000: the income is the owner's, the draw's payments and swing
-    /// are those of the payout address.
+    /// with 10,000, against another with as much: the income is the owner's,
+    /// the payments of every other block and the swing are those of the payout
+    /// address.
     #[test]
     fn a_share_address_has_the_payments_of_the_payout_address_it_shares() {
         let owner = ShareOwner::CashP2pkh([0x55; 20]);
@@ -2064,7 +2385,30 @@ mod tests {
             window_share_count: 101,
             window_weight: 1_000_000,
             weight_scale: 1,
-            by_payout_address: HashMap::new(),
+            by_payout_address: HashMap::from([
+                (
+                    PayoutAddress::from(Address::p2pkh(
+                        PubkeyHash::from_byte_array([0x55; 20]),
+                        Network::Regtest,
+                    )),
+                    MinerCredits {
+                        weight: 10_000,
+                        payout_level: Some(5),
+                        ..MinerCredits::default()
+                    },
+                ),
+                (
+                    PayoutAddress::from(Address::p2pkh(
+                        PubkeyHash::from_byte_array([0x66; 20]),
+                        Network::Regtest,
+                    )),
+                    MinerCredits {
+                        weight: 10_000,
+                        payout_level: Some(5),
+                        ..MinerCredits::default()
+                    },
+                ),
+            ]),
             by_share_owner: HashMap::from([(
                 owner,
                 MinerCredits {
@@ -2093,6 +2437,7 @@ mod tests {
             Some(PoolBlocks {
                 coinbase_value: 1_000_000,
                 blocks_per_second: ONE_BLOCK_A_DAY,
+                slice_growth: 1.0,
             }),
             Some(86_400),
         );
@@ -2101,9 +2446,9 @@ mod tests {
         let income = response.expected_income_a_month.unwrap();
         assert!((income - 150_000.0).abs() < 1e-3, "{income}");
         let payments = response.expected_payments_a_month.unwrap();
-        assert!((payments - 300_000.0 / 17_472.0).abs() < 1e-9, "{payments}");
+        assert!((payments - 15.0).abs() < 1e-9, "{payments}");
         let swing = response.monthly_swing.unwrap();
-        let expected_swing = (1.0 / 300.0 + 1.0 / 30.0 + 17_472.0 / 300_000.0_f64).sqrt();
+        let expected_swing = (1.0 / 300.0 + 1.0 / 15.0_f64).sqrt();
         assert!((swing - expected_swing).abs() < 1e-12, "{swing}");
     }
 
@@ -2117,7 +2462,30 @@ mod tests {
             window_share_count: 101,
             window_weight: 1_000_000,
             weight_scale: 1,
-            by_payout_address: HashMap::new(),
+            by_payout_address: HashMap::from([
+                (
+                    PayoutAddress::from(Address::p2pkh(
+                        PubkeyHash::from_byte_array([0x55; 20]),
+                        Network::Regtest,
+                    )),
+                    MinerCredits {
+                        weight: 17_471,
+                        payout_level: Some(5),
+                        ..MinerCredits::default()
+                    },
+                ),
+                (
+                    PayoutAddress::from(Address::p2pkh(
+                        PubkeyHash::from_byte_array([0x66; 20]),
+                        Network::Regtest,
+                    )),
+                    MinerCredits {
+                        weight: 17_471,
+                        payout_level: Some(5),
+                        ..MinerCredits::default()
+                    },
+                ),
+            ]),
             by_share_owner: HashMap::from([(
                 owner,
                 MinerCredits {
@@ -2146,17 +2514,15 @@ mod tests {
             Some(PoolBlocks {
                 coinbase_value: 1_000_000,
                 blocks_per_second: ONE_BLOCK_A_DAY,
+                slice_growth: 1.0,
             }),
             Some(86_400),
         );
 
         let payments = response.expected_payments_a_month.unwrap();
-        assert!(
-            (payments - 30.0 * 17_471.0 / 17_472.0).abs() < 1e-9,
-            "{payments}"
-        );
+        assert!((payments - 15.0).abs() < 1e-9, "{payments}");
         let swing = response.monthly_swing.unwrap();
-        let expected_swing = (1.0 / 300.0 + 1.0 / 30.0 + 17_472.0 / (30.0 * 17_471.0_f64)).sqrt();
+        let expected_swing = (1.0 / 300.0 + 1.0 / 15.0_f64).sqrt();
         assert!((swing - expected_swing).abs() < 1e-12, "{swing}");
     }
 
@@ -2199,6 +2565,7 @@ mod tests {
             Some(PoolBlocks {
                 coinbase_value: 1_000_000,
                 blocks_per_second: ONE_BLOCK_A_DAY,
+                slice_growth: 1.0,
             }),
             Some(86_400),
         );
@@ -2249,6 +2616,7 @@ mod tests {
             Some(PoolBlocks {
                 coinbase_value: 1_000_000,
                 blocks_per_second: ONE_BLOCK_A_DAY,
+                slice_growth: 1.0,
             }),
             Some(86_400),
         );
@@ -2302,6 +2670,7 @@ mod tests {
             Some(PoolBlocks {
                 coinbase_value: 1_000_000,
                 blocks_per_second: ONE_BLOCK_A_DAY,
+                slice_growth: 1.0,
             }),
             None,
         );
@@ -2375,7 +2744,7 @@ mod tests {
     #[tokio::test]
     async fn payouts_reports_the_template_coinbase_and_expected_payout() {
         let window = Arc::new(RwLock::new(PplnsWindow::new(Network::Signet)));
-        let (state, _temp_dir) = build_test_state(Network::Signet, None, Some(window)).await;
+        let (mut state, _temp_dir) = build_test_state(Network::Signet, None, Some(window)).await;
         let genesis = genesis_for_tests();
         state
             .chain_store_handle
@@ -2383,28 +2752,21 @@ mod tests {
             .await
             .unwrap();
         update_window(&state);
-        let (_token, template) = test_bch_job_token_and_template();
-        state.tracker_handle.insert_job(
-            Arc::clone(&template),
-            String::new(),
-            String::new(),
-            None,
-            0,
-            vec![],
-            state.tracker_handle.get_latest_job_id(),
-        );
+        let work = test_bch_prepared();
+        let coinbase_value = work.coinbase_value();
+        Arc::get_mut(&mut state).unwrap().node_watch.work = watch::channel(Some(work)).1;
 
         let response = payouts(State(state), Query(PayoutsQuery { page: None }))
             .await
             .unwrap()
             .0;
 
-        assert_eq!(response.coinbase_value, Some(template.coinbasevalue));
+        assert_eq!(response.coinbase_value, Some(coinbase_value));
         assert_eq!(response.total, 1);
         assert_eq!(response.payees.len(), 1);
         assert_eq!(response.payees[0].payout_fraction, 1.0);
         let expected = response.payees[0].expected_payout_satoshis.unwrap();
-        assert!((expected - template.coinbasevalue as f64).abs() < 1e-6);
+        assert!((expected - coinbase_value as f64).abs() < 1e-6);
     }
 
     #[tokio::test]
@@ -2466,7 +2828,7 @@ mod tests {
                 .for_chain(Chain::BitcoinCash)
                 .with_weak_ceiling(genesis.header.bits),
         ));
-        let (state, _temp_dir) = build_test_state(
+        let (mut state, _temp_dir) = build_test_state(
             BitcoinCashNetwork::Chipnet.legacy_network(),
             Some(BchShareNetwork::Chipnet),
             Some(window),
@@ -2479,7 +2841,7 @@ mod tests {
             .unwrap();
         let share_payout = PayoutAddress::from(Address::p2pkh(
             PubkeyHash::from_byte_array([0x55; 20]),
-            Network::Bitcoin,
+            BitcoinCashNetwork::Chipnet.legacy_network(),
         ));
         let donation = PayoutAddress::from(Address::p2pkh(
             PubkeyHash::from_byte_array([0x66; 20]),
@@ -2498,21 +2860,17 @@ mod tests {
             .build();
         confirm_share(&state, &share).await;
         update_window(&state);
-        let (_token, template) = test_bch_job_token_and_template();
-        state.tracker_handle.insert_job(
-            Arc::clone(&template),
-            String::new(),
-            String::new(),
-            None,
-            0,
-            vec![],
-            state.tracker_handle.get_latest_job_id(),
-        );
+        let work = test_bch_prepared();
+        let coinbase_value = work.coinbase_value();
+        Arc::get_mut(&mut state).unwrap().node_watch.work = watch::channel(Some(work)).1;
 
-        let response = payouts(State(state), Query(PayoutsQuery { page: None }))
-            .await
-            .unwrap()
-            .0;
+        let response = payouts(
+            State(Arc::clone(&state)),
+            Query(PayoutsQuery { page: None }),
+        )
+        .await
+        .unwrap()
+        .0;
 
         let share_address = payout_address_string(&share_payout, Some(BchShareNetwork::Chipnet));
         let donation_address = payout_address_string(&donation, Some(BchShareNetwork::Chipnet));
@@ -2545,20 +2903,20 @@ mod tests {
         let total_fraction: f64 = response.payees.iter().map(|row| row.payout_fraction).sum();
         assert!((total_fraction - 1.0).abs() < 1e-12);
         let share_expected = share_row.expected_payout_satoshis.unwrap();
-        assert!(
-            (share_expected - share_row.payout_fraction * template.coinbasevalue as f64).abs()
-                < 1e-6
-        );
+        assert!((share_expected - share_row.payout_fraction * coinbase_value as f64).abs() < 1e-6);
         let donation_expected = donation_row.expected_payout_satoshis.unwrap();
         assert!(
-            (donation_expected - donation_row.payout_fraction * template.coinbasevalue as f64)
-                .abs()
-                < 1e-6
+            (donation_expected - donation_row.payout_fraction * coinbase_value as f64).abs() < 1e-6
         );
         let fee_expected = fee_row.expected_payout_satoshis.unwrap();
-        assert!(
-            (fee_expected - fee_row.payout_fraction * template.coinbasevalue as f64).abs() < 1e-6
-        );
+        assert!((fee_expected - fee_row.payout_fraction * coinbase_value as f64).abs() < 1e-6);
+
+        //* The share is half the window. Its miner sees what the donation of
+        //* 10 % and then the fee of 5 % leave of that.
+        let report = miner(State(state), query(&share_address)).await.unwrap().0;
+        assert!((report.payout_fraction - 0.5 * 0.9 * 0.95).abs() < 1e-12);
+        assert_eq!(report.shares[0].payout_fraction, report.payout_fraction);
+        assert_eq!(report.coinbase_value, Some(coinbase_value));
     }
 
     #[tokio::test]

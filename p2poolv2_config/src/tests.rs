@@ -2215,6 +2215,18 @@ fn sample_api_config(
 }
 
 #[test]
+fn api_local_url_is_one_this_computer_can_open() {
+    let mut api = sample_api_config(None, None, None);
+    assert_eq!(api.local_url(), "http://127.0.0.1:46884");
+    api.hostname = "0.0.0.0".to_string();
+    assert_eq!(api.local_url(), "http://127.0.0.1:46884");
+    api.hostname = "::1".to_string();
+    assert_eq!(api.local_url(), "http://[::1]:46884");
+    api.hostname = "node.example.org".to_string();
+    assert_eq!(api.local_url(), "http://node.example.org:46884");
+}
+
+#[test]
 fn api_auth_allows_both_absent() {
     let api = sample_api_config(None, None, None);
     assert!(api.validate_server_auth().is_ok());

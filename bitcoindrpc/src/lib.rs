@@ -4,7 +4,7 @@
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bitcoin::consensus::encode::serialize_hex;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
@@ -113,24 +113,24 @@ fn with_causes(error: &dyn Error) -> String {
 /// Build the error for a non-success HTTP reply.
 ///
 /// A body holding a JSON-RPC error object becomes `RpcError` with the node's
-/// code and message, so callers can tell RPC failures apart. Any other body,
-/// such as a 401 from bad credentials, becomes `HttpError`.
+/// code and message, so callers can tell RPC failures apart. Any other body
+/// becomes `HttpError`, and so does every refusal of the caller: a 401 for its
+/// login or a 403 for its address says so by the status alone, and Knuth puts
+/// a JSON-RPC error beside the 401.
 fn error_from_failed_response(status_code: u16, body: String) -> BitcoindRpcError {
     match serde_json::from_str::<JsonRpcErrorResponse>(&body) {
+        Ok(response) if matches!(status_code, 401 | 403) => BitcoindRpcError::HttpError {
+            status_code,
+            message: response.error.message,
+        },
         Ok(response) => BitcoindRpcError::RpcError {
             code: response.error.code,
             message: response.error.message,
         },
-        Err(_) => {
-            error!(
-                "Error reaching bitcoin node with status={:?}. Message={:?}",
-                status_code, body
-            );
-            BitcoindRpcError::HttpError {
-                status_code,
-                message: body,
-            }
-        }
+        Err(_) => BitcoindRpcError::HttpError {
+            status_code,
+            message: body,
+        },
     }
 }
 
@@ -176,7 +176,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Error type for the BitcoindRpcClient
 #[derive(Debug)]
 pub enum BitcoindRpcError {
-    /// The node answered with an HTTP error status and no JSON-RPC error.
+    /// The node answered with an HTTP error status and no JSON-RPC error, or it
+    /// refused the caller's login (401) or address (403).
     HttpError {
         status_code: u16,
         message: String,
@@ -214,9 +215,15 @@ impl BitcoindRpcError {
         match self {
             BitcoindRpcError::Transport { .. } | BitcoindRpcError::ParseError { .. } => true,
             BitcoindRpcError::HttpError { status_code, .. } => *status_code >= 500,
-            BitcoindRpcError::RpcError { code, .. } => *code == RPC_IN_WARMUP,
+            BitcoindRpcError::RpcError { .. } => self.is_warming_up(),
             BitcoindRpcError::ProposalRejected { .. } | BitcoindRpcError::Other(_) => false,
         }
+    }
+
+    /// Whether the node answered that it is still starting (`RPC_IN_WARMUP`),
+    /// as one does while it loads its blocks.
+    pub fn is_warming_up(&self) -> bool {
+        matches!(self, BitcoindRpcError::RpcError { code, .. } if *code == RPC_IN_WARMUP)
     }
 
     /// Whether the node answered that it has no RPC of that name, as a node
@@ -355,7 +362,7 @@ const RPC_CLIENT_NOT_CONNECTED: i32 = -9;
 /// chain, so it gives no template.
 const RPC_CLIENT_IN_INITIAL_DOWNLOAD: i32 = -10;
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Deserialize, PartialEq)]
 pub struct GetBlockchainInfo {
     /// Whether the node is still in initial block download. `None` when the
     /// node does not report it, as BCHD does not.
@@ -369,6 +376,37 @@ pub struct GetBlockchainInfo {
     /// report one.
     #[serde(default)]
     pub blocks: Option<u64>,
+    /// Height of the best header the node knows, at or past `blocks`. `None`
+    /// when the node does not report one.
+    #[serde(default)]
+    pub headers: Option<u64>,
+    /// The node's estimate of how much of the chain it has checked, from 0
+    /// to 1. `None` when the node does not report one.
+    #[serde(rename = "verificationprogress", default)]
+    pub verification_progress: Option<f64>,
+    /// What the node warns its operator about, empty when it warns of
+    /// nothing or does not report warnings.
+    #[serde(default, deserialize_with = "warning_texts")]
+    pub warnings: Vec<String>,
+}
+
+/// The `warnings` of a node's answer, without the empty ones. BCHN sends one
+/// text, empty when there is nothing to warn of; Bitcoin Core sends a list
+/// since version 28.
+fn warning_texts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Warnings {
+        One(String),
+        Many(Vec<String>),
+    }
+    let mut texts = match Option::<Warnings>::deserialize(deserializer)? {
+        Some(Warnings::One(text)) => vec![text],
+        Some(Warnings::Many(texts)) => texts,
+        None => Vec::new(),
+    };
+    texts.retain(|text| !text.trim().is_empty());
+    Ok(texts)
 }
 
 /// The field of `getmininginfo` that is read.
@@ -381,14 +419,45 @@ pub struct GetMiningInfo {
     pub mining_block_size_limit: Option<u64>,
 }
 
-/// The field of `getnetworkinfo` that is read.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+/// The fields of `getnetworkinfo` that are read.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct GetNetworkInfo {
     /// The user agent the node announces to its peers (BIP 14), such as
     /// `/Bitcoin Cash Node:29.2.1(EB32.0)/` on BCHN, `/bchd:0.22.4/` on BCHD
     /// or `/Knuth:1.7.0/`. `None` when the node does not report one.
     #[serde(default)]
     pub subversion: Option<String>,
+    /// How many peers the node is connected to. `None` when the node does
+    /// not report it.
+    #[serde(default)]
+    pub connections: Option<u64>,
+    /// How many seconds the clocks of the node's peers are ahead of its own,
+    /// their median. `None` when the node does not report it. BCHD gives the
+    /// age of its newest block here while it syncs, then 0, and the median in
+    /// [`GetInfo`].
+    #[serde(rename = "timeoffset", default)]
+    pub time_offset_secs: Option<i64>,
+    /// What the node warns its operator about, as in
+    /// [`GetBlockchainInfo::warnings`].
+    #[serde(default, deserialize_with = "warning_texts")]
+    pub warnings: Vec<String>,
+}
+
+/// The field of `getinfo` that is read.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct GetInfo {
+    /// How many seconds the clocks of the node's peers are ahead of its own.
+    #[serde(rename = "timeoffset", default)]
+    pub time_offset_secs: Option<i64>,
+}
+
+/// The field of `getnettotals` that is read.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct GetNetTotals {
+    /// The node's clock when it answered, in milliseconds since the epoch.
+    /// `None` when the node does not report it.
+    #[serde(rename = "timemillis", default)]
+    pub time_millis: Option<u64>,
 }
 
 /// The fields of a verbose `getblockheader` result that are read.
@@ -442,6 +511,9 @@ pub struct BitcoindRpcClient {
     client: reqwest::Client,
     url: String,
     request_id: Arc<AtomicU64>,
+    /// Whether a request that gets no usable answer is logged here as an
+    /// error, besides being returned.
+    logs_failures: bool,
 }
 
 impl BitcoindRpcClient {
@@ -479,7 +551,15 @@ impl BitcoindRpcClient {
             client,
             url: url.to_string(),
             request_id: Arc::new(AtomicU64::new(0)),
+            logs_failures: true,
         })
+    }
+
+    /// Leave it to the caller to log a request that fails, for a caller that
+    /// asks every few seconds and says once that the answers stopped.
+    pub fn without_failure_logs(mut self) -> Self {
+        self.logs_failures = false;
+        self
     }
 
     /// Post `request`, and post it once more on a new connection when the
@@ -521,11 +601,19 @@ impl BitcoindRpcClient {
             Err(e) => {
                 let status_code = e.status().map(|s| s.as_u16());
                 let message = with_causes(&e);
-                error!(
-                    "HTTP request failed to bitcoin node: method={method}, status={:?}, error={message}",
-                    status_code
-                );
-                return Err(BitcoindRpcError::Transport { message });
+                if self.logs_failures {
+                    error!(
+                        "HTTP request failed to bitcoin node: method={method}, status={:?}, error={message}",
+                        status_code
+                    );
+                }
+                //* A request that cannot be put together, as with a `url` that
+                //* lacks its http://, fails the same way every time.
+                return Err(if e.is_builder() {
+                    BitcoindRpcError::Other(message)
+                } else {
+                    BitcoindRpcError::Transport { message }
+                });
             }
         };
 
@@ -540,7 +628,16 @@ impl BitcoindRpcClient {
                 .text()
                 .await
                 .unwrap_or_else(|_| "Failed to read error body".to_string());
-            return Err(error_from_failed_response(status_code, error_body));
+            let error = error_from_failed_response(status_code, error_body);
+            if self.logs_failures
+                && let BitcoindRpcError::HttpError { message, .. } = &error
+            {
+                error!(
+                    "Error reaching bitcoin node with status={:?}. Message={:?}",
+                    status_code, message
+                );
+            }
+            return Err(error);
         }
 
         let rpc_response: JsonRpcResponse =
@@ -616,11 +713,26 @@ impl BitcoindRpcClient {
     }
 
     /// The node software and version, from the `subversion` of
-    /// `getnetworkinfo`.
+    /// `getnetworkinfo`, and how the node stands with its peers.
     /// A node without the RPC answers `RPC_METHOD_NOT_FOUND`
     /// ([`BitcoindRpcError::is_method_not_found`]).
     pub async fn getnetworkinfo(&self) -> Result<GetNetworkInfo, BitcoindRpcError> {
         self.request("getnetworkinfo", vec![]).await
+    }
+
+    /// What the peers of a BCHD say about its clock. BCHN and Knuth have no
+    /// such RPC and answer `RPC_METHOD_NOT_FOUND`
+    /// ([`BitcoindRpcError::is_method_not_found`]): BCHN's
+    /// [`GetNetworkInfo::time_offset_secs`] has it.
+    pub async fn getinfo(&self) -> Result<GetInfo, BitcoindRpcError> {
+        self.request("getinfo", vec![]).await
+    }
+
+    /// The node's own clock, from the `timemillis` of `getnettotals`.
+    /// A node without the RPC answers `RPC_METHOD_NOT_FOUND`
+    /// ([`BitcoindRpcError::is_method_not_found`]).
+    pub async fn getnettotals(&self) -> Result<GetNetTotals, BitcoindRpcError> {
+        self.request("getnettotals", vec![]).await
     }
 
     /// Hash, as hex, of the tip of the node's best chain.

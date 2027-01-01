@@ -183,7 +183,7 @@ async fn the_operator_gets_the_form_on_the_page_of_a_public_node() {
         .map(|(name, value)| (*name, value.as_str()));
     let (status, body, _) = get_with_headers(&state, PAGE, public(), &headers).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains(r#"action="/dashboard/transaction/send""#));
+    assert!(body.contains(r##"action="/dashboard/transaction/send#answer""##));
     assert!(body.contains("Waiting for a block"));
 }
 

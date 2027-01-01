@@ -13,6 +13,8 @@
 //! - a `.css` file appears anywhere else in the repository;
 //! - a class the node's pages render, or the WASM app's views name, has no
 //!   selector in the three stylesheets and is not in [`UNSTYLED_CLASSES`];
+//! - `dashboard.css` or `pages.css` has a selector for a class that no page of
+//!   the node, no view of the app and no line of the landing page names any more;
 //! - the WASM views style an element some other way: a computed `class=`,
 //!   a `style` attribute or raw HTML;
 //! - the WASM `index.html` links anything outside `assets/`, or carries a
@@ -34,20 +36,33 @@
 use super::assets;
 use super::chart::ChartBlock;
 use super::history::Sample;
+use super::miner_settings::Choices;
 use super::pages::out_of_band::tests::{extra_fees, transaction_pages};
+use super::pages::payments::PaidView;
 use super::pages::{
     self, BlockView, BlocksView, FoundBlockRow, MinerRow, MinerView, MinersView, Overview, Paging,
-    ShareRow, ShareView, SharesView, Site, WorkerRow,
+    PeersView, ShareRow, ShareView, SharesView, Site, WorkerRow,
 };
-use crate::api::endpoints::miner::{MinerResponse, MinerShare, WindowSummary};
+use super::reload::{Loading, Reload};
+use crate::api::block_effort::EffortAverages;
+use crate::api::endpoints::miner::{
+    MinerResponse, MinerShare, PayoutRow, PayoutsResponse, WindowSummary,
+};
 use crate::api::endpoints::share::{BitcoinHeaderOutput, ShareLookupOutput, WeakShareOutput};
-use bitcoin::BlockHash;
+use crate::api::node_status::{Check, Finding, Level, NodeStatus, NodeWatch};
+use crate::api::server::{AppConfig, MinerTerms};
+use axum::http::{HeaderMap, Uri};
 use bitcoin::hashes::Hash;
+use bitcoin::{BlockHash, Txid};
+use p2poolv2_chart::{NetworkBlocks, block_distribution};
+use p2poolv2_lib::accounting::payout::payout_levels::level_amount;
+use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
 use p2poolv2_lib::node::trusted_share::{
     DeepSplitStage, DeepSplitStatus, ShareToCopy, SplitBranchTip,
 };
-use p2poolv2_lib::store::found_block::EffortSnapshot;
+use p2poolv2_lib::store::block_tx_metadata::{ChainMembership, Status};
+use p2poolv2_lib::store::found_block::{EffortSnapshot, FoundBlock};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -376,16 +391,28 @@ fn site() -> Site {
         badge: "chipnet".to_string(),
         auth: true,
         sv2_port: Some(3336),
-        sv2_pubkey: None,
+        ..Site::default()
     }
 }
 
+/// The site of a node whose operator set who owns the shares mined there.
+fn site_with_share_owner() -> Site {
+    Site {
+        miner_terms: MinerTerms {
+            share_owner: Some("tp2pool:qowner".to_string()),
+            ..MinerTerms::default()
+        },
+        ..site()
+    }
+}
+
+/// Found in the last minute, as `now` is 1,000 on the pages: a new one lights up.
 fn found_block() -> FoundBlockRow {
     FoundBlockRow {
         height: 100,
         block_hash: BlockHash::all_zeros(),
         share_hash: BlockHash::all_zeros(),
-        time: 900,
+        time: 950,
         payout_address: "bchtest:qpayout".to_string(),
         effort: Some(EffortSnapshot {
             work: 900_000.0,
@@ -394,9 +421,18 @@ fn found_block() -> FoundBlockRow {
     }
 }
 
+fn effort_averages() -> EffortAverages {
+    EffortAverages {
+        newest_10: Some(1.5),
+        newest_50: None,
+        newest_100: Some(1.2),
+        all: Some(1.1),
+    }
+}
+
 fn worker(active: bool) -> WorkerRow {
     WorkerRow {
-        name: "rig".to_string(),
+        name: "<worker>".to_string(),
         active,
         accepted_work: 10,
         best_share: 5,
@@ -422,17 +458,17 @@ fn share_row(is_uncle: bool) -> ShareRow {
     }
 }
 
-fn overview(samples: Vec<Sample>, shares: Vec<ShareRow>, blocks: Vec<FoundBlockRow>) -> String {
+fn peers() -> Vec<PeerInfoResponse> {
     // Two peers: one with every observation in, one straight after its
     // connection opened (no IP, version or ping yet).
-    let peers = vec![
+    vec![
         PeerInfoResponse {
             peer_id: "12D3KooWExample".to_string(),
             ip: Some("127.0.0.1".to_string()),
             address: "/ip4/127.0.0.1/tcp/6884".to_string(),
             direction: ConnectionDirection::Inbound,
             connected_secs: 1_337,
-            version: Some("p2poolv2/0.0.1-alpha".to_string()),
+            version: Some("p2poolv2/<version>".to_string()),
             latency_ms: Some(0.914),
         },
         PeerInfoResponse {
@@ -444,7 +480,15 @@ fn overview(samples: Vec<Sample>, shares: Vec<ShareRow>, blocks: Vec<FoundBlockR
             version: None,
             latency_ms: None,
         },
-    ];
+    ]
+}
+
+fn overview(
+    samples: Vec<Sample>,
+    shares: Vec<ShareRow>,
+    blocks: Vec<FoundBlockRow>,
+    chart_key: &'static str,
+) -> String {
     let chart_blocks: Vec<ChartBlock> = blocks
         .iter()
         .map(|block| ChartBlock {
@@ -455,6 +499,7 @@ fn overview(samples: Vec<Sample>, shares: Vec<ShareRow>, blocks: Vec<FoundBlockR
     pages::overview(&Overview {
         site: site(),
         now: 1_000,
+        node_status: node_status(),
         extra_fees: Some(extra_fees()),
         tip_height: (!shares.is_empty()).then_some(30),
         pool_hashrate: Some(1e12),
@@ -468,18 +513,30 @@ fn overview(samples: Vec<Sample>, shares: Vec<ShareRow>, blocks: Vec<FoundBlockR
         accepted_shares_total: 10,
         rejected_shares_total: 3,
         samples,
-        blocks_found: blocks.len(),
-        blocks,
+        blocks_found: Some(blocks.len()),
+        effort_averages: effort_averages(),
         shares,
-        peers,
-        auto: pages::Auto::On,
-        range_key: pages::normalize_range(None),
+        payouts: Some(payouts(None)),
+        peers: peers(),
+        auto: pages::Auto::from_query((chart_key == "blocks").then_some("off")),
+        loading: Loading::renewing(
+            chart_key != "blocks",
+            &Uri::from_static("/dashboard"),
+            &HeaderMap::new(),
+        ),
+        window: pages::ChartWindow::from_query(None, None, 0),
         pool_on: true,
         node_on: false,
         network_on: false,
         blocks_on: true,
         chart_blocks,
-        chart_key: "hashrate",
+        block_finders: (!blocks.is_empty()).then(|| {
+            block_distribution(
+                [(Some("P2Poolv2 | <finder> | BCHN 29.0.0"), 1)],
+                NetworkBlocks::Counted(6),
+            )
+        }),
+        chart_key,
         height_on: true,
         dmin_on: true,
         dmax_on: true,
@@ -488,6 +545,7 @@ fn overview(samples: Vec<Sample>, shares: Vec<ShareRow>, blocks: Vec<FoundBlockR
         miners_on: false,
         workers_on: false,
         share_series: Vec::new(),
+        blocks,
         share_to_copy: Some(ShareToCopy {
             height: 73_044,
             hash: "5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff".to_string(),
@@ -501,6 +559,87 @@ fn overview(samples: Vec<Sample>, shares: Vec<ShareRow>, blocks: Vec<FoundBlockR
         }),
     })
     .into_string()
+}
+
+/// One page of three with two payees, one of them never drawn.
+fn payouts(coinbase_value: Option<u64>) -> PayoutsResponse {
+    let payee = |payout_level: Option<u8>| PayoutRow {
+        address: "bchtest:qpayout".to_string(),
+        weight: "7200".to_string(),
+        payout_fraction: 0.5,
+        payout_level,
+        payout_level_satoshis: payout_level.map(level_amount),
+        expected_payout_satoshis: coinbase_value.map(|value| value as f64 / 2.0),
+        expected_income_a_month: coinbase_value.map(|value| value as f64 * 7.0),
+    };
+    PayoutsResponse {
+        anchor: "00".repeat(32),
+        anchor_height: 200,
+        window: WindowSummary {
+            newest_height: Some(100),
+            oldest_height: Some(1),
+            share_count: 100,
+            weight: "14400".to_string(),
+            weight_scale: 1,
+        },
+        coinbase_value,
+        total: 60,
+        page: 2,
+        pages: 3,
+        page_size: 25,
+        payees: vec![payee(Some(5)), payee(None)],
+    }
+}
+
+/// How a page is told to load again after `seconds`.
+fn look_again(seconds: u32) -> Reload {
+    Reload::in_place(seconds, &Uri::from_static("/dashboard"), &HeaderMap::new())
+}
+
+/// A status with a check at each level, one of them syncing.
+fn node_status() -> NodeStatus {
+    let app_config = AppConfig {
+        network: bitcoin::Network::Testnet4,
+        cash_network: Some(BchShareNetwork::Chipnet),
+        cors_allowed: false,
+    };
+    let mut status = NodeWatch::default().status(&app_config, true, None);
+    status.checks = vec![
+        Check {
+            name: "bitcoin_node",
+            label: "BCH node",
+            finding: Finding {
+                level: Level::Notice,
+                value: "Syncing, 25.0%".to_string(),
+                detail: "block 1 of 4".to_string(),
+                message: Some("Miners wait.".to_string()),
+                progress: Some(0.25),
+            },
+        },
+        Check {
+            name: "peers",
+            label: "P2Pool peers",
+            finding: Finding {
+                level: Level::Urgent,
+                value: "None".to_string(),
+                detail: String::new(),
+                message: Some("Nobody is connected.".to_string()),
+                progress: None,
+            },
+        },
+        Check {
+            name: "mining",
+            label: "Mining",
+            finding: Finding {
+                level: Level::Good,
+                value: "Ready".to_string(),
+                detail: "for block 5".to_string(),
+                message: None,
+                progress: None,
+            },
+        },
+    ];
+    status
 }
 
 fn miner_report(shares: Vec<MinerShare>) -> MinerResponse {
@@ -522,6 +661,7 @@ fn miner_report(shares: Vec<MinerShare>) -> MinerResponse {
         weight: "20".to_string(),
         share_fraction: 0.1,
         payout_fraction: 0.2,
+        coinbase_value: Some(312_500_000),
         payout_level: Some(5),
         payout_level_satoshis: Some(17_472),
         expected_payments_a_month: Some(4.5),
@@ -542,6 +682,7 @@ fn miner_share(nephew: Option<String>) -> MinerShare {
         nephew,
         difficulty: "4".to_string(),
         weight: "10".to_string(),
+        payout_fraction: 0.01,
         payout_address: "bchtest:qpayout".to_string(),
         weak_count: u16::from(carries_weak),
         weak_shares: 0,
@@ -552,8 +693,8 @@ fn share_output(uncles: Vec<String>) -> ShareLookupOutput {
     ShareLookupOutput {
         blockhash: "ab".repeat(32),
         height: Some(1),
-        validation_status: "valid".to_string(),
-        chain: "confirmed".to_string(),
+        validation_status: Status::BlockValid.to_string(),
+        chain: ChainMembership::Confirmed.to_string(),
         parent: "00".repeat(32),
         uncles,
         miner_bitcoin_address: "bchtest:qpayout".to_string(),
@@ -614,7 +755,7 @@ fn pruned_share_output() -> ShareLookupOutput {
 fn every_page() -> String {
     let samples = vec![
         Sample {
-            time: 0,
+            time: 60,
             pool: Some(1e12),
             local: Some(1e9),
             network: Some(1e15),
@@ -622,7 +763,7 @@ fn every_page() -> String {
             workers: Some(1),
         },
         Sample {
-            time: 60,
+            time: 120,
             pool: Some(2e12),
             local: Some(2e9),
             network: Some(1e15),
@@ -632,7 +773,7 @@ fn every_page() -> String {
     ];
     let miners = vec![
         MinerRow {
-            address: "bchtest:qpayout".to_string(),
+            address: "<miner>".to_string(),
             workers: vec![worker(true), worker(false)],
             accepted_work: 10,
             best_share: 5,
@@ -655,14 +796,19 @@ fn every_page() -> String {
             samples,
             vec![share_row(false), share_row(true)],
             vec![found_block()],
+            "hashrate",
         ),
-        overview(Vec::new(), Vec::new(), Vec::new()),
+        overview(Vec::new(), Vec::new(), Vec::new(), "hashrate"),
+        overview(Vec::new(), Vec::new(), Vec::new(), "sharechain"),
+        overview(Vec::new(), Vec::new(), vec![found_block()], "blocks"),
+        overview(Vec::new(), Vec::new(), Vec::new(), "blocks"),
         pages::shares(&SharesView {
             site: site(),
             now: 1_000,
             tip_height: Some(30),
             shares: vec![share_row(false), share_row(true)],
             paging: Paging { page: 2, pages: 3 },
+            loading: Loading::default(),
         })
         .into_string(),
         pages::shares(&SharesView {
@@ -671,6 +817,7 @@ fn every_page() -> String {
             tip_height: None,
             shares: Vec::new(),
             paging: Paging { page: 1, pages: 1 },
+            loading: Loading::default(),
         })
         .into_string(),
         pages::blocks(&BlocksView {
@@ -678,7 +825,9 @@ fn every_page() -> String {
             now: 1_000,
             blocks_found: 30,
             blocks: vec![found_block()],
+            effort_averages: effort_averages(),
             paging: Paging { page: 2, pages: 3 },
+            loading: Loading::default(),
         })
         .into_string(),
         pages::blocks(&BlocksView {
@@ -686,13 +835,34 @@ fn every_page() -> String {
             now: 1_000,
             blocks_found: 0,
             blocks: Vec::new(),
+            effort_averages: EffortAverages::default(),
             paging: Paging { page: 1, pages: 1 },
+            loading: Loading::default(),
         })
         .into_string(),
         pages::block(&BlockView {
             site: site(),
             now: 1_000,
             block: found_block(),
+            lost_race: false,
+            coinbase_tag: Some("<tag>".to_string()),
+            paid: Some(PaidView {
+                coinbase_txid: Txid::all_zeros(),
+                total: 312_500_000,
+                payees: 26,
+                through_tree: 1,
+                rows: vec![("bchtest:qpayout".to_string(), 312_000_000)],
+                paging: Paging { page: 1, pages: 2 },
+            }),
+        })
+        .into_string(),
+        pages::block(&BlockView {
+            site: site(),
+            now: 1_000,
+            block: found_block(),
+            lost_race: false,
+            coinbase_tag: None,
+            paid: None,
         })
         .into_string(),
         pages::miners(&MinersView {
@@ -713,48 +883,88 @@ fn every_page() -> String {
             site: site(),
             now: 1_000,
             report: miner_report(vec![miner_share(None), miner_share(Some("aa".repeat(32)))]),
+            is_old: false,
             hashrate: Some(1e9),
             recent_window: Some((500, 600)),
             workers: vec![worker(true)],
+            received: vec![(
+                FoundBlock {
+                    bitcoin_height: 100,
+                    bitcoin_blockhash: BlockHash::all_zeros(),
+                    share_blockhash: BlockHash::all_zeros(),
+                    bitcoin_time: 900,
+                    miner_bitcoin_address: "miner".to_string(),
+                    effort: None,
+                },
+                0,
+            )],
             paging: Paging { page: 1, pages: 1 },
+            loading: Loading::default(),
         })
         .into_string(),
         pages::miner(&MinerView {
             site: site(),
             now: 1_000,
             report: miner_report(Vec::new()),
+            is_old: false,
             hashrate: None,
             recent_window: None,
             workers: Vec::new(),
+            received: Vec::new(),
             paging: Paging { page: 1, pages: 1 },
+            loading: Loading::default(),
         })
+        .into_string(),
+        pages::payouts::payouts(
+            &site(),
+            &payouts(Some(312_500_000)),
+            true,
+            &Loading::default(),
+        )
         .into_string(),
         pages::share(&ShareView {
             site: site(),
             share: share_output(vec!["aa".repeat(32)]),
             is_block: true,
+            nephew: None,
         })
         .into_string(),
         pages::share(&ShareView {
             site: site(),
             share: share_output(Vec::new()),
             is_block: false,
+            nephew: Some("cd".repeat(32)),
         })
         .into_string(),
         pages::share(&ShareView {
             site: site(),
             share: carrying_share_output(),
             is_block: false,
+            nephew: None,
         })
         .into_string(),
         pages::share(&ShareView {
             site: site(),
             share: pruned_share_output(),
             is_block: false,
+            nephew: None,
         })
         .into_string(),
         transaction_pages().concat(),
         pages::help(&site(), "pool.example.org", None).into_string(),
+        pages::help(&site_with_share_owner(), "pool.example.org", None).into_string(),
+        pages::help_with_settings(
+            &site(),
+            &Loading::default(),
+            "pool.example.org",
+            None,
+            &Choices {
+                share_owner: "bchtest:qr7fzmep8g7h7ymfxy74lgc0v950j3r295pdnvy3hr".to_string(),
+                payout: "mistyped".to_string(),
+                ..Choices::default()
+            },
+        )
+        .into_string(),
         pages::trusted_share_banner(
             None,
             Some(&DeepSplitStatus {
@@ -813,8 +1023,16 @@ fn every_page() -> String {
         )
         .unwrap()
         .into_string(),
+        pages::peers(&PeersView {
+            site: site(),
+            peers: peers(),
+            loading: Loading::default(),
+        })
+        .into_string(),
+        pages::search(&site()).into_string(),
         pages::signin(&site()).into_string(),
-        pages::error(&site(), "Not here", None).into_string(),
+        pages::error(&site(), "<message>", &Loading::default()).into_string(),
+        pages::node_status::starting(&site(), &node_status(), look_again(5)).into_string(),
     ]
     .concat()
 }
@@ -853,12 +1071,125 @@ fn the_blocks_donut_centres_whether_or_not_the_nest_ring_draws() {
     let css = without_comments(&read(&assets_dir().join("pages.css")));
     assert!(
         css.contains(
-            ".chart-wrap.donut-row:not(:has(> .node-donut)) > .chart:first-child {\n  \
-             margin-inline: auto;\n}"
+            ".chart-wrap.donut-row > .chart:first-child {\n  \
+             width: calc(100cqw - 120px);\n  margin-inline: auto;\n}"
         ),
-        "pages.css must centre the Blocks donut whenever no miniature sits beside it, \
-         so a window with no find puts the plain donut where the nested one was"
+        "pages.css must centre the Blocks donut, so a window with no find puts the \
+         plain donut where the nested one was"
     );
+}
+
+/// The chart's strips are the children 2 to 81 of its figure, as the zone
+/// numbers of its marks count them, and the stylesheet places them by that.
+#[test]
+fn the_stylesheet_places_every_strip_of_the_chart() {
+    let css = read(&assets_dir().join("pages.css"));
+    assert_eq!(css.matches("{ --strip: ").count(), 80);
+    assert!(css.contains(".chart-hit:nth-child(2) { --strip: 0; }"));
+    assert!(css.contains(".chart-hit:nth-child(81) { --strip: 79; }"));
+    let page = every_page();
+    assert!(page.contains("data-zone=\"2\"") && page.contains("data-zone=\"81\""));
+    assert!(!page.contains("data-zone=\"1\"") && !page.contains("data-zone=\"82\""));
+}
+
+/// A strip lights up its marks with a rule that looks forward, so they come
+/// after it, in both dashboards. A rule for each strip that looks back through
+/// `:has()` makes Firefox stand still for seconds when it paints a page it is
+/// still reading.
+#[test]
+fn a_strip_of_the_chart_reaches_its_marks_without_looking_back() {
+    let web_chart = read(&web_dir().join("src/chart.rs"));
+    let strips_and_marks: Vec<&str> = attribute_values(&web_chart, "class")
+        .into_iter()
+        .filter(|class| matches!(*class, "chart-hit" | "chart-marks"))
+        .collect();
+    assert_eq!(
+        strips_and_marks,
+        ["chart-hit", "chart-marks", "chart-hit", "chart-marks"]
+    );
+    let css = read(&assets_dir().join("pages.css"));
+    assert_eq!(css.matches(":hover ~ svg .tracer[data-zone=").count(), 80);
+    assert_eq!(css.matches(":hover ~ svg .cube[data-zone~=").count(), 80);
+    assert!(!css.contains(":has(.chart-hit"));
+}
+
+/// An address may break anywhere, so that a long one fits its box. One that a
+/// table shortens is shortened to fit, and stays on its line.
+#[test]
+fn a_shortened_address_in_a_table_never_breaks() {
+    let css = read(&assets_dir().join("pages.css"));
+    assert!(css.contains(
+        ".stacked :is(.addr, .ago, .badge-block, .badge-weak, .short-hash) {\n  white-space: nowrap;\n}"
+    ));
+}
+
+/// A list without its narrow form hides its last columns on a phone. Two are
+/// narrow as they are: the uncles of a share and the least fees.
+#[test]
+fn every_list_has_a_narrow_form() {
+    let html = every_page();
+    let first_columns: BTreeSet<&str> = html
+        .split("<table class=\"table\">")
+        .skip(1)
+        .filter_map(|table| table.split("<th>").nth(1)?.split('<').next())
+        .collect();
+    assert_eq!(first_columns, BTreeSet::from(["Size", "Uncle"]));
+    let miners_grids: BTreeSet<&str> = attribute_values(&html, "class")
+        .into_iter()
+        .filter(|classes| classes.contains("miners-grid"))
+        .collect();
+    assert_eq!(
+        miners_grids,
+        BTreeSet::from([
+            "grid-table miners-grid hashrate-col stacked",
+            "grid-table miners-grid stacked"
+        ])
+    );
+}
+
+/// In the narrow form the heads of the columns are out of sight.
+#[test]
+fn a_miner_and_a_worker_name_their_figures() {
+    let html = every_page();
+    assert!(html.contains(concat!(
+        "<span data-label=\"Workers\">1 / 2</span>",
+        "<span data-label=\"Hashrate\">7.59 MH/s</span>",
+        "<span data-label=\"Work\">10.0</span>",
+        "<span data-label=\"Window\">20.00%</span>",
+        "<span data-label=\"Best\">5.00</span>",
+        "<span data-label=\"Seen\""
+    )));
+    assert!(html.contains(concat!(
+        "<span>online</span>",
+        "<span data-label=\"Work\">10.0</span>",
+        "<span></span>",
+        "<span data-label=\"Best\">5.00</span>",
+        "<span data-label=\"Seen\""
+    )));
+}
+
+/// A screen reader reads a heading and the note in it as one text.
+#[test]
+fn every_heading_stands_apart_from_its_note() {
+    let page = every_page();
+    assert!(page.contains("Blocks <span class=\"panel-note\">"));
+    assert_eq!(
+        page.matches("<span class=\"panel-note\">").count(),
+        page.matches(" <span class=\"panel-note\">").count()
+    );
+}
+
+/// A screen reader's user goes from heading to heading, and takes a level left
+/// out for a part of the page they missed.
+#[test]
+fn no_page_leaves_out_a_level_of_headings() {
+    let page = every_page();
+    let levels: Vec<u32> = page
+        .split("<h")
+        .filter_map(|heading| heading.chars().next()?.to_digit(10))
+        .collect();
+    assert_eq!(levels.first(), Some(&1));
+    assert!(levels.windows(2).all(|pair| pair[1] <= pair[0] + 1));
 }
 
 #[test]
@@ -935,6 +1266,128 @@ fn the_pages_style_only_through_the_stylesheets() {
     assert!(!html.contains("<script"));
 }
 
+/// Whether each `element` of `html` has its closing tag.
+fn closes_every(html: &str, element: &str) -> bool {
+    let opened = html.matches(&format!("<{element} ")).count();
+    let closed = html.matches(&format!("</{element}>")).count();
+    opened == closed
+}
+
+/// Browsers put whatever follows an open SVG shape inside it, where nothing
+/// is drawn. maud leaves `path;` open; `path {}` closes it.
+#[test]
+fn the_pages_close_every_svg_shape() {
+    let html = every_page();
+    assert!(closes_every(&html, "path"));
+    assert!(closes_every(&html, "polyline"));
+    assert!(closes_every(&html, "line"));
+    assert!(closes_every(&html, "rect"));
+    assert!(closes_every(&html, "circle"));
+    assert!(closes_every(&html, "text"));
+}
+
+/// The elements at which a browser ends an open paragraph, as far as the
+/// pages use them.
+const BLOCKS: [&str; 19] = [
+    "details", "div", "dl", "fieldset", "figure", "footer", "form", "h1", "h2", "h3", "header",
+    "main", "nav", "ol", "p", "pre", "section", "table", "ul",
+];
+
+/// The blocks that begin inside a paragraph of `html`.
+fn blocks_in_paragraphs(html: &str) -> Vec<&str> {
+    let mut is_in_paragraph = false;
+    html.split('<')
+        .filter_map(|tag| {
+            let name = identifier(tag);
+            let is_block = BLOCKS.contains(&name);
+            let is_misplaced = is_in_paragraph && is_block;
+            is_in_paragraph =
+                name == "p" || (is_in_paragraph && !is_block && !tag.starts_with("/p>"));
+            is_misplaced.then_some(name)
+        })
+        .collect()
+}
+
+/// What was to follow such a block inside the paragraph falls out of its
+/// place.
+#[test]
+fn no_paragraph_of_the_pages_holds_a_block() {
+    assert_eq!(blocks_in_paragraphs(&every_page()), Vec::<&str>::new());
+}
+
+#[test]
+fn a_block_in_a_paragraph_is_found() {
+    assert_eq!(
+        blocks_in_paragraphs("<p>Sign <p>this</p></p><div></div>"),
+        ["p"]
+    );
+    assert_eq!(
+        blocks_in_paragraphs("<p class=\"note\">Sign <b>this</b></p><div><p>Then</p></div>"),
+        Vec::<&str>::new()
+    );
+}
+
+/// The places on its own page that the links of `page` name (`#content`) and
+/// that are not there.
+fn missing_places(page: &str) -> Vec<&str> {
+    let ids: BTreeSet<&str> = attribute_values(page, "id").into_iter().collect();
+    attribute_values(page, "href")
+        .into_iter()
+        .filter_map(|link| link.strip_prefix('#'))
+        .filter(|place| !ids.contains(place))
+        .collect()
+}
+
+#[test]
+fn a_link_within_a_page_leads_to_a_place_on_it() {
+    let html = every_page();
+    let missing: Vec<&str> = html
+        .split("<!DOCTYPE html>")
+        .flat_map(missing_places)
+        .collect();
+    assert_eq!(missing, Vec::<&str>::new());
+}
+
+#[test]
+fn a_link_to_a_missing_place_is_found() {
+    let page = "<p id=\"here\"><a href=\"#here\"></a><a href=\"#gone\"></a><a href=\"/\"></a></p>";
+    assert_eq!(missing_places(page), ["gone"]);
+}
+
+/// A miner names its workers, a peer its version and an operator its blocks,
+/// and an error repeats what a visitor typed.
+#[test]
+fn what_strangers_write_is_escaped() {
+    let html = every_page();
+    assert!(html.contains("&lt;worker&gt;") && !html.contains("<worker>"));
+    assert!(html.contains("&lt;miner&gt;") && !html.contains("<miner>"));
+    assert!(html.contains("&lt;version&gt;") && !html.contains("<version>"));
+    assert!(html.contains("&lt;tag&gt;") && !html.contains("<tag>"));
+    assert!(html.contains("&lt;finder&gt;") && !html.contains("<finder>"));
+    assert!(html.contains("&lt;message&gt;") && !html.contains("<message>"));
+}
+
+/// The pages' own Content-Security-Policy (`page_headers`) would refuse
+/// anything else.
+#[test]
+fn the_pages_load_only_the_shared_assets() {
+    let html = every_page();
+    let sources = attribute_values(&html, "src");
+    let stylesheets = html.matches("<link rel=\"stylesheet\"").count();
+    let shared_stylesheets = html
+        .matches("<link rel=\"stylesheet\" href=\"/dashboard/assets/")
+        .count();
+
+    assert!(!sources.is_empty());
+    assert!(
+        sources
+            .iter()
+            .all(|source| source.starts_with("/dashboard/assets/")),
+        "{sources:?}"
+    );
+    assert_eq!(stylesheets, shared_stylesheets);
+}
+
 #[test]
 fn every_class_the_wasm_views_name_has_a_selector() {
     let used = web_classes();
@@ -982,6 +1435,22 @@ fn every_unstyled_class_is_still_used() {
         .filter(|name| !used.contains(*name))
         .collect();
     assert_eq!(stale, Vec::<&str>::new());
+}
+
+/// A rule leaves the stylesheets with the last page that names its class.
+#[test]
+fn every_styled_class_is_still_used() {
+    let used: BTreeSet<String> = class_attribute_names(&every_page())
+        .into_iter()
+        .chain(web_classes())
+        .chain(class_attribute_names(&landing_page()))
+        .collect();
+    let styled: BTreeSet<String> = STYLESHEETS[1..]
+        .iter()
+        .flat_map(|name| selector_classes(&read(&assets_dir().join(name))))
+        .collect();
+    let unused: Vec<&String> = styled.difference(&used).collect();
+    assert_eq!(unused, Vec::<&String>::new());
 }
 
 #[test]
@@ -1094,6 +1563,7 @@ fn the_landing_page_links_only_what_the_site_publishes() {
     assert!(links.contains(&"../p2poolv2_api/src/api/dashboard/assets/logo-horizontal-wt.svg"));
     assert!(links.contains(&"#run") && links.contains(&LANDING_DOCS_HREF));
     assert!(links.contains(&"#donate") && links.contains(&"donate-bch.svg"));
+    assert!(links.contains(&pages::MAINNET_DONATION_ADDRESS));
     let unpublished: Vec<&str> = links
         .into_iter()
         .filter(|link| !is_publishable_landing_link(link, &ids))
@@ -1199,6 +1669,16 @@ fn the_wasm_app_formats_amounts_as_the_pages_do() {
 }
 
 #[test]
+fn the_wasm_app_formats_the_cuts_as_the_pages_do() {
+    assert_eq!(web_format::fmt_bp(0), pages::fmt_bp(0));
+    assert_eq!(web_format::fmt_bp(7), pages::fmt_bp(7));
+    assert_eq!(web_format::fmt_bp(50), pages::fmt_bp(50));
+    assert_eq!(web_format::fmt_bp(100), pages::fmt_bp(100));
+    assert_eq!(web_format::fmt_bp(125), pages::fmt_bp(125));
+    assert_eq!(web_format::fmt_bp(10_000), pages::fmt_bp(10_000));
+}
+
+#[test]
 fn the_wasm_app_formats_hashrates_as_the_pages_do() {
     assert_eq!(web_format::fmt_hashrate(0.0), pages::fmt_hashrate(0.0));
     assert_eq!(
@@ -1243,13 +1723,10 @@ fn the_wasm_app_formats_weak_ratios_as_the_pages_do() {
 
 #[test]
 fn the_wasm_app_formats_weak_share_difficulties_as_the_pages_do() {
+    let pow_hash = "0000000004e6a35194dc99afa9fd7bdc1c89ff823a3fe98ac2bc3af046e65ca4";
     assert_eq!(
-        web_format::weak_difficulty("0x1c0448d7"),
-        pages::weak_difficulty("0x1c0448d7")
-    );
-    assert_eq!(
-        web_format::weak_difficulty("1d00ffff"),
-        pages::weak_difficulty("1d00ffff")
+        web_format::weak_difficulty(pow_hash),
+        pages::weak_difficulty(pow_hash)
     );
     assert_eq!(
         web_format::weak_difficulty("not hex"),
@@ -1324,6 +1801,8 @@ fn the_wasm_app_shortens_and_links_as_the_pages_do() {
     let hash = "00000000000cb752459c2b08e1955e5f33252b0207b1c7b5b2f069d5254b9025";
     assert_eq!(web_format::short(hash), pages::short(hash));
     assert_eq!(web_format::short("abc"), pages::short("abc"));
+    let address = "bitcoincash:qr95sy3j9xwd2ap32xkykttr4cvcu7as4y0qverfuy";
+    assert_eq!(web_format::short(address), pages::short(address));
     assert_eq!(
         web_format::url_component("bchtest:q r&x"),
         pages::url_component("bchtest:q r&x")

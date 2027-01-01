@@ -16,6 +16,7 @@ use super::{ColumnFamily, Store, writer::StoreError};
 use crate::shares::bch_headers::KnownBchHeader;
 use bitcoin::BlockHash;
 use bitcoin::consensus::encode;
+use std::ops::Range;
 
 /// Key of the best-chain tip height. Heights are 4-byte keys, so this
 /// 3-byte key never collides with one.
@@ -93,6 +94,59 @@ impl Store {
             .transpose()
     }
 
+    /// The heights of the blocks on the best chain dated from `start` up to
+    /// but not including `end`; an `end` of `u32::MAX` takes them up to the
+    /// tip. `None` when the headers this store knows do not reach back to
+    /// `start`.
+    ///
+    /// Block times follow their heights only roughly, so a block dated within
+    /// hours of either end may fall on the wrong side of it.
+    pub fn get_bch_heights_between(
+        &self,
+        start: u32,
+        end: u32,
+    ) -> Result<Option<Range<u32>>, StoreError> {
+        let Some(tip) = self.get_bch_best_tip()? else {
+            return Ok(None);
+        };
+        let first = self.first_bch_height_dated(start, tip)?;
+        let end = self.first_bch_height_dated(end, tip)?;
+        //* The block below the first is known to be older, or there is none below it.
+        let reaches_back = match first.checked_sub(1) {
+            Some(below) => self.bch_best_time(below)?.is_some(),
+            None => true,
+        };
+        Ok(reaches_back.then_some(first..end))
+    }
+
+    /// The height of the first block dated `time` or later on the best chain
+    /// up to `tip`, the height above `tip` when there is none. Heights with no
+    /// known header count as older: they lie below the known ones.
+    fn first_bch_height_dated(&self, time: u32, tip: u32) -> Result<u32, StoreError> {
+        let mut lowest = 0;
+        let mut end = tip.saturating_add(1);
+        while lowest < end {
+            let middle = lowest + (end - lowest) / 2;
+            if self
+                .bch_best_time(middle)?
+                .is_some_and(|dated| dated >= time)
+            {
+                end = middle;
+            } else {
+                lowest = middle + 1;
+            }
+        }
+        Ok(lowest)
+    }
+
+    /// The header time of the block at `height` on the best chain.
+    fn bch_best_time(&self, height: u32) -> Result<Option<u32>, StoreError> {
+        let Some(hash) = self.get_bch_best_hash(height)? else {
+            return Ok(None);
+        };
+        Ok(self.get_bch_header(&hash)?.map(|known| known.header.time))
+    }
+
     /// The known Bitcoin Cash header with hash `block_hash`, if any.
     pub fn get_bch_header(
         &self,
@@ -113,6 +167,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::shares::bch_asert::tests::{MAINNET_PAIRS, header};
+    use crate::test_utils::store_test_bch_chain;
     use bitcoin::hashes::Hash;
     use tempfile::tempdir;
 
@@ -162,5 +217,67 @@ mod tests {
         assert_eq!(store.get_bch_best_hash(10).unwrap(), Some(hash(1)));
         assert_eq!(store.get_bch_best_hash(11).unwrap(), Some(hash(9)));
         assert_eq!(store.get_bch_best_hash(12).unwrap(), None);
+    }
+
+    #[test]
+    fn the_heights_between_two_times_take_the_first_and_leave_the_last() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path().to_str().unwrap().to_string(), false).unwrap();
+        store_test_bch_chain(&store, 100, &[1_000, 2_000, 3_000, 4_000, 5_000]);
+        assert_eq!(
+            store.get_bch_heights_between(2_000, 4_000).unwrap(),
+            Some(101..103)
+        );
+        assert_eq!(
+            store.get_bch_heights_between(2_001, 4_001).unwrap(),
+            Some(102..104)
+        );
+    }
+
+    #[test]
+    fn the_heights_up_to_no_end_reach_the_tip() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path().to_str().unwrap().to_string(), false).unwrap();
+        store_test_bch_chain(&store, 100, &[1_000, 2_000, 3_000]);
+        assert_eq!(
+            store.get_bch_heights_between(1_500, u32::MAX).unwrap(),
+            Some(101..103)
+        );
+    }
+
+    #[test]
+    fn a_time_after_the_tip_has_no_heights() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path().to_str().unwrap().to_string(), false).unwrap();
+        store_test_bch_chain(&store, 100, &[1_000, 2_000, 3_000]);
+        assert_eq!(
+            store.get_bch_heights_between(3_001, u32::MAX).unwrap(),
+            Some(103..103)
+        );
+    }
+
+    /// The block at the lowest known height may not be the first since then.
+    #[test]
+    fn a_time_before_the_known_headers_is_not_answered() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path().to_str().unwrap().to_string(), false).unwrap();
+        store_test_bch_chain(&store, 100, &[1_000, 2_000, 3_000]);
+        assert_eq!(store.get_bch_heights_between(1_000, 3_000).unwrap(), None);
+        assert_eq!(store.get_bch_heights_between(500, 3_000).unwrap(), None);
+    }
+
+    #[test]
+    fn a_time_before_the_first_block_of_all_is_answered() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path().to_str().unwrap().to_string(), false).unwrap();
+        store_test_bch_chain(&store, 0, &[1_000, 2_000, 3_000]);
+        assert_eq!(store.get_bch_heights_between(0, 2_500).unwrap(), Some(0..2));
+    }
+
+    #[test]
+    fn a_store_without_a_best_chain_knows_no_heights() {
+        let directory = tempdir().unwrap();
+        let store = Store::new(directory.path().to_str().unwrap().to_string(), false).unwrap();
+        assert_eq!(store.get_bch_heights_between(0, u32::MAX).unwrap(), None);
     }
 }

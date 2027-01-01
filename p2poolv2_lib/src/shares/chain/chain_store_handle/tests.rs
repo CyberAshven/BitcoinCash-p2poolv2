@@ -898,6 +898,45 @@ fn test_is_tip_current_at_boundary() {
     );
 }
 
+/// A sync has its headers first: they reach the present while the confirmed
+/// chain is still old.
+#[tokio::test]
+async fn headers_can_be_current_before_the_chain_is() {
+    let (chain_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let genesis = genesis_for_tests();
+    chain_handle
+        .init_or_setup_genesis(genesis.clone())
+        .await
+        .unwrap();
+    let old_share = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .time(1_700_000_000)
+        .work(2)
+        .build();
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let recent_share = TestShareBlockBuilder::new()
+        .prev_share_blockhash(old_share.block_hash().to_string())
+        .time(now_secs as u32)
+        .work(2)
+        .build();
+
+    assert!(!chain_handle.are_headers_current().unwrap());
+    chain_handle
+        .organise_header(old_share.header)
+        .await
+        .unwrap();
+    assert!(!chain_handle.are_headers_current().unwrap());
+    chain_handle
+        .organise_header(recent_share.header)
+        .await
+        .unwrap();
+    assert!(chain_handle.are_headers_current().unwrap());
+    assert!(!chain_handle.is_current());
+}
+
 /// When an off-chain block (uncle) exists at the same height as a
 /// chain block, the locator must contain only the chain block. The
 /// locator walks the candidate chain, which has one entry per height,

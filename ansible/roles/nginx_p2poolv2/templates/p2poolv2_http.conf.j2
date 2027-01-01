@@ -32,6 +32,8 @@ server {
         proxy_set_header Connection "upgrade";
     }
 
+{% include 'p2poolv2_away.conf.j2' %}
+
     access_log /var/log/nginx/p2poolv2_access.log;
     error_log /var/log/nginx/p2poolv2_error.log;
 }

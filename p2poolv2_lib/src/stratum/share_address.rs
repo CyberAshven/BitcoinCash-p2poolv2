@@ -95,7 +95,7 @@ pub(crate) fn resolve_cash_share(
     match (configured, supplied_hash) {
         (Some(configured_hash), Some(Ok(supplied_hash))) if supplied_hash != configured_hash => {
             Err(
-                "Share address conflicts with the pool's configured address. Remove p2p= from the password, or set it to the node address."
+                "Share address conflicts with the pool's configured address. Remove p2p= from the user identity, or set it to the node address."
                     .to_string(),
             )
         }
@@ -108,7 +108,7 @@ pub(crate) fn resolve_cash_share(
             "Could not read the p2p= share address ({error})."
         )),
         (None, None) => Err(
-            "This pool needs a Bitcoin Cash share address. Set the stratum password to p2p=<address>."
+            "This pool needs a Bitcoin Cash share address. Add ,p2p=<address> to the user identity."
                 .to_string(),
         ),
     }

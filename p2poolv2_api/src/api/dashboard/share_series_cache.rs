@@ -5,7 +5,7 @@
 //! The sharechain tab's shares, kept in memory between requests.
 //!
 //! Walking the confirmed chain back over a month's window reads about 2,600
-//! pages of 100 shares from the store, and the overview refreshes every 30
+//! pages of 100 shares from the store, and the overview reloads every few
 //! seconds while `/sharechain` answers anyone a public node lets in. The
 //! cache keeps the walk's result and brings it up to the confirmed tip on
 //! each read: nothing to read when the tip has not moved, only the new

@@ -56,9 +56,11 @@ node's own assets from `p2poolv2_api/src/api/dashboard/assets/`:
 the node serves them; the Ubuntu fonts next to them, where `dashboard.css`'s
 `url()`s find them; and the Bitcoin Cash logos. The views use the markup and
 class names of `p2poolv2_api/src/api/dashboard/pages.rs`, and `src/format.rs`
-formats numbers, times and hashes exactly as the pages do. Anything the app
-needs that the pages do not, such as the chart's crosshair and zoom
-selection, goes into `pages.css`, never into a file here.
+formats numbers, times and hashes exactly as the pages do. The Blocks chart
+comes from `p2poolv2_chart`, which counts the blocks and lays out the ring for
+both dashboards; `src/donut.rs` only writes its markup. Anything the app
+needs that the pages do not, such as the chart's zoom selection, goes into
+`pages.css`, never into a file here.
 
 `p2poolv2_api/src/api/dashboard/style_guard.rs` fails the workspace tests
 when the two could drift apart: a `.css` file anywhere else in the

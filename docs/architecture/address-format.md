@@ -447,6 +447,11 @@ p2poolv2_cli bch-share-address --network mainnet bitcoincash:q...
 The command only changes the prefix and checksum. It takes no private key
 and rejects a P2SH address, because a share is owned by a P2PKH script.
 
+The miner names it in its Stratum V2 user,
+`<payout address>.<worker>,p2p=<share address>`
+([Miner options](../miner-options.md#user-identity)). The password described
+above is Stratum V1's, and the node has no Stratum V1 port.
+
 The share owner's key signs share transactions the way a Bitcoin Cash
 wallet does (`SIGHASH_FORKID`, ECDSA or Bitcoin Cash Schnorr), checked by
 this fork's own interpreter (`shares/bch_script.rs`), not `bitcoinconsensus`;

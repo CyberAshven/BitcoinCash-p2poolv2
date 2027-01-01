@@ -1,0 +1,17 @@
+    # While the node restarts, or refuses a visitor who asks too often, a page
+    # says so and loads again by itself. After a form the browser asks for the
+    # form's address, so the form is not sent a second time. The address is
+    # named, because Chromium does not load one again that ends in a part of
+    # the page (#chart), and by its query alone, because a path that starts
+    # with two slashes would lead to another site.
+    # A node that is away is a 503, as while it starts: Cloudflare shows a page
+    # of its own in the place of a 502 or 504, and that one never loads again.
+    error_page 429 @away;
+    error_page 502 504 =503 @away;
+
+    location @away {
+        default_type text/html;
+        add_header Cache-Control no-store always;
+        add_header Refresh "5; url=?$args" always;
+        return 503 '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>P2Pool v2</title><style>body{margin:20vh auto;padding:1rem;max-width:32rem;background:#1b1d1f;color:#d5d9dc;font:1.1rem system-ui,sans-serif}</style></head><body><h1>One moment</h1><p>P2Pool does not answer right now. It may be starting again, or you asked for too many pages at once.</p><p>This page loads again by itself every 5 seconds. If you just sent a form, see whether it went through before you send it again.</p></body></html>';
+    }

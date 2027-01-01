@@ -14,7 +14,6 @@ use crate::api::{
 };
 use crate::app::{Ctx, ctx, flip, polled, polled_soft, polled_when};
 use crate::chart::{HashrateChart, SharechainChart};
-use crate::distribution::block_distribution;
 use crate::donut::distribution_figure;
 use crate::format::{
     UNKNOWN, agent_version, difficulty_from_bits, fmt_ago, fmt_count, fmt_difficulty, fmt_duration,
@@ -23,6 +22,7 @@ use crate::format::{
 use crate::layout::{KpiCard, Tone, ago_cell, loading, miner_link, share_link};
 use crate::route::{Route, Tab};
 use leptos::prelude::*;
+use p2poolv2_chart::{NetworkBlocks, block_distribution};
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
@@ -541,10 +541,15 @@ pub fn OverviewPage() -> impl IntoView {
     let distribution = Memo::new(move |_| {
         let interval = loaded(&kpi, |kpi| kpi.hashrate.block_interval_secs);
         loaded_optional(&chart_summary, |summary| {
-            summary
-                .window
-                .as_ref()
-                .map(|window| block_distribution(&window.tag_counts, window.seconds, interval))
+            summary.window.as_ref().map(|window| {
+                block_distribution(
+                    window
+                        .tag_counts
+                        .iter()
+                        .map(|tag_count| (tag_count.tag.as_deref(), tag_count.count)),
+                    NetworkBlocks::expected(window.seconds, interval),
+                )
+            })
         })
         .flatten()
     });
@@ -593,8 +598,8 @@ pub fn OverviewPage() -> impl IntoView {
     let local_note = Signal::derive(move || {
         let totals = loaded(&kpi, |kpi| {
             format!(
-                "{} rejected of {} shares",
-                kpi.miners.rejected_shares_total, kpi.miners.accepted_shares_total
+                "{} shares accepted, {} rejected",
+                kpi.miners.accepted_shares_total, kpi.miners.rejected_shares_total
             )
         });
         vec![
@@ -605,7 +610,7 @@ pub fn OverviewPage() -> impl IntoView {
                 )
             })
             .unwrap_or_else(|| format!("{UNKNOWN} miners, {UNKNOWN} workers online")),
-            totals.unwrap_or_else(|| format!("{UNKNOWN} rejected of {UNKNOWN} shares")),
+            totals.unwrap_or_else(|| format!("{UNKNOWN} shares accepted, {UNKNOWN} rejected")),
         ]
     });
     // The node's overview shows the newest sample that has this node's
@@ -634,14 +639,14 @@ pub fn OverviewPage() -> impl IntoView {
                 "Difficulty {}",
                 optional(network_difficulty, fmt_difficulty)
             ),
-            "Est. from diff. and block time".to_string(),
+            "Estimated from difficulty".to_string(),
         ]
     });
     // The base note, then this node's payout cuts once `/network`
     // answers: a cut the node does not send is omitted, never printed
     // as 0%, and neither cut means the tile carries only the base note.
     let pool_notes = Signal::derive(move || {
-        let mut notes = vec!["Confirmed shares, last hour".to_string()];
+        let mut notes = vec!["Last 120 shares, ~20 min".to_string()];
         if let Some(cuts) = site.get().as_ref().and_then(Site::cuts_line) {
             notes.push(cuts);
         }
@@ -1119,7 +1124,7 @@ pub fn OverviewPage() -> impl IntoView {
                 >
                     "Blocks"
                 </button>
-                <span class="range-group" aria-label="Chart time range">
+                <span class="range-group" role="group" aria-label="Chart time range">
                     {reset_zoom}
                     {range_buttons}
                 </span>

@@ -75,11 +75,11 @@ under **Bitcoin Cash P2Pool**.
 
 - **P2Pool for Bitcoin Cash** offers to install Bitcoin Cash Node first. BCHN
   then downloads the whole Bitcoin Cash chain, which takes a while. The P2Pool
-  node waits, logging "Bitcoin node still syncing", and opens its Stratum port
-  once BCHN has synced.
+  node waits, shows on its page how far BCHN has come, and opens its Stratum
+  port once BCHN has synced.
 - **P2Pool for Bitcoin Cash (external node)** starts with the placeholder
-  `bchn.example` as its BCHN, so it stops with a lookup error and Umbrel
-  restarts it until you set BCHN's address
+  `bchn.example` as its BCHN, so it waits, and its page says that BCHN gives
+  no answer, until you set BCHN's address
   ([below](#running-on-a-bchn-elsewhere)).
 
 ### 4. Settings
@@ -90,7 +90,7 @@ a value you save overrides the app's default and its `p2pool.toml`.
 
 | Setting | App | What it sets |
 |---|---|---|
-| `P2POOL_STRATUM__MINER_ADDRESS` | both | The share address (`p2pool:q...` on mainnet, `tp2pool:q...` on chipnet) that owns every share this node mines. Make it from a key in your own wallet with `p2poolv2_cli bch-share-address`. Leave it unset when each miner sends `p2p=<share address>` in its Stratum password. |
+| `P2POOL_STRATUM__MINER_ADDRESS` | both | The share address (`p2pool:q...` on mainnet, `tp2pool:q...` on chipnet) that owns every share this node mines. Make it from a key in your own wallet with `p2poolv2_cli bch-share-address`. Leave it unset when each miner adds `,p2p=<share address>` to its user identity. |
 | `P2POOL_NETWORK__EXTERNAL_ADDRESS` | both | `/ip4/<public IP>/tcp/<P2P port>`, the address other nodes should dial, when you forward the P2P port on your router. |
 | `P2POOL_OUT_OF_BAND__PRESET` | both | Earn extra fees from special transactions, which nodes do not pass on: `balanced` (default), `max_earnings`, `careful` or `off`. An image older than this setting ignores it. |
 | `RUST_LOG` | both | Log level: `error`, `warn`, `info` (default), `debug` or `trace`. |
@@ -119,6 +119,13 @@ Stratum V1 port. A device without Stratum V2 firmware mines through a
 Stratum V2 translator such as
 [Pickaxe](https://github.com/CyberAshven/pickaxe-miner).
 
+A Bitaxe and Pickaxe connect only to a node with an authority key, and the
+apps come without one. Make a key pair as
+[bch-quickstart.md](https://github.com/CyberAshven/BitcoinCash-p2poolv2/blob/main/docs/bch-quickstart.md#stratum-v2)
+says, set `sv2_authority_public_key` and `sv2_authority_secret_key` under
+`[stratum]` in `p2pool.toml`, and restart the app. The dashboard's Help page
+then shows the public key.
+
 Every option is in
 [miner-options.md](https://github.com/CyberAshven/BitcoinCash-p2poolv2/blob/main/docs/miner-options.md). The
 dashboard opens from the app's icon on Umbrel's home screen, behind your
@@ -136,7 +143,7 @@ nano ~/umbrel/app-data/bch-p2pool/p2pool.toml           # or bch-p2pool-external
 
 The app's `docker-compose.yml` sets some keys with `P2POOL_*` variables, which
 override the file, so they are not in it: `stratum.chain`, the ports
-(`stratum.port`, `network.listen_address`, `api.port`), and for `bch-p2pool`
+(`stratum.sv2_port`, `network.listen_address`, `api.port`), and for `bch-p2pool`
 also the network and BCHN's RPC and ZMQ. Values on the settings page override
 both.
 
@@ -253,7 +260,7 @@ app hit that range with 46884 and moved to 36884. Inside the
 container the node listens on the same Stratum and P2P ports it publishes;
 its API stays on 46884 and only Umbrel's app proxy reaches it. Forward the
 P2P port on your router (6890 or 6891) and set the external address if other
-nodes should dial yours. Stratum V2 is not published yet.
+nodes should dial yours.
 
 ## Updating the image
 
@@ -296,7 +303,6 @@ browser, finish the setup, and add the store as above.
 - The icon is upstream's P2Poolv2 artwork, unchanged. Umbrel loads it from
   this repository's `main` branch, so it shows once this folder is released
   there.
-- Stratum V2 is not published.
 
 ## Credits and licence
 

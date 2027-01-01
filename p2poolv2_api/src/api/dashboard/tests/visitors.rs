@@ -132,7 +132,7 @@ async fn a_visitor_gets_a_form_of_their_own() {
     let (status, page, headers) = get_with(&node.state, PAGE, public()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-    assert!(page.contains(r#"action="/dashboard/transaction""#));
+    assert!(page.contains(r##"action="/dashboard/transaction#answer""##));
     assert!(page.contains("You mine in this pool: free"));
     assert!(!page.contains("Waiting for a block"));
     assert!(!page.contains("<script"));
@@ -319,6 +319,9 @@ async fn a_cashconnect_connection_shows_its_state_without_script() {
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert!(page.contains("CashConnect wallet"));
     assert!(page.contains("sandboxed key"));
+    assert!(page.contains(
+        "http-equiv=\"refresh\" content=\"2; url=/dashboard/transaction/cashconnect/ccdead\""
+    ));
     assert!(!page.contains("<script"));
 }
 

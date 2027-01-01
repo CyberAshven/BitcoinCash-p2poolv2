@@ -1,7 +1,3 @@
-[x-cloak] {
-  display: none !important;
-}
-
 @font-face {
   font-family: "Ubuntu";
   font-style: normal;
@@ -32,6 +28,9 @@
   --pico-primary-hover: #08a87b;
   --pico-primary-focus: rgba(10, 193, 142, 0.35);
   --pico-primary-inverse: #08241c;
+  --pico-primary-background: #0ac18e;
+  --pico-primary-hover-background: #08a87b;
+  --pico-primary-underline: rgba(10, 193, 142, 0.5);
   --pico-form-element-background-color: #1f2224;
   --pico-form-element-border-color: #3a3d40;
   --pico-form-element-placeholder-color: #7a8085;
@@ -55,11 +54,12 @@ body {
   flex-direction: column;
 }
 
+/* Pico drops a container's side padding above 576px, and 72rem is wider than
+   many laptop screens, so the page keeps the menu bar's 1rem gutter. */
 main.container {
   flex: 1;
   max-width: 72rem;
-  padding-top: 1.25rem;
-  padding-bottom: 2.5rem;
+  padding: 1.25rem 1rem 2.5rem;
 }
 
 header.site-header {
@@ -109,13 +109,6 @@ header .wordmark-link {
 
 main a {
   color: var(--ms-green);
-}
-
-.help-icon {
-  width: 1rem;
-  height: 1rem;
-  vertical-align: -0.15rem;
-  margin-right: 0.3rem;
 }
 
 header .brand img {
@@ -175,9 +168,13 @@ header .header-right {
   box-shadow: 0 0 6px rgba(224, 90, 90, 0.8);
 }
 
+/* The overview's five cards stand in one row where they fit, else in rows of
+   three and two. On a phone they stand in pairs, and the last one has a row to
+   itself. The limits, 1199 and 700px as a rule, are in em: the larger letters
+   some readers set in their browser need wider cards. */
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.8rem;
   margin-bottom: 1rem;
 }
@@ -187,6 +184,24 @@ header .header-right {
   border: 1px solid var(--pico-border-color);
   border-radius: 0.55rem;
   padding: 0.85rem 1rem 0.8rem;
+}
+
+@media (max-width: 74.95em) {
+  .kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 43.75em) {
+  .kpi-grid {
+    grid-template-columns: repeat(auto-fit, minmax(max(9.5rem, 40%), 1fr));
+  }
+  .kpi-card {
+    padding: 0.7rem 0.8rem;
+  }
+  .kpi-card:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
 }
 
 .kpi-label {
@@ -219,31 +234,10 @@ header .header-right {
   color: #8b5cf6;
 }
 
-.kpi-value .unit {
-  font-size: 0.85rem;
-  font-weight: 400;
-  color: var(--ms-green);
-  margin-left: 0.25rem;
-}
-
 .kpi-sub {
   font-size: 0.72rem;
   color: var(--pico-muted-color);
   margin: 0.3rem 0 0;
-}
-
-.kpi-sub-heading {
-  font-size: 0.68rem;
-  font-weight: 700;
-  color: var(--pico-muted-color);
-  margin-top: 0.5rem;
-}
-
-.kpi-p2pool-value {
-  font-size: 1.15rem;
-  font-weight: 700;
-  color: #008de4;
-  margin: 0.1rem 0 0;
 }
 
 .panel {
@@ -290,15 +284,6 @@ header .header-right {
   color: var(--ms-white);
 }
 
-.chart-tip .tip-dot {
-  display: inline-block;
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-  margin-right: 0.35rem;
-  vertical-align: baseline;
-}
-
 .chart-wrap {
   position: relative;
   width: 100%;
@@ -307,73 +292,6 @@ header .header-right {
 .chart-wrap svg {
   display: block;
   width: 100%;
-  height: 11rem;
-}
-
-.chart-empty {
-  color: var(--pico-muted-color);
-  text-align: center;
-  padding: 3rem 0;
-  font-size: 0.85rem;
-}
-
-.chart-axis {
-  font-size: 7px;
-  font-weight: 400;
-  fill: var(--pico-muted-color);
-  font-family: var(--pico-font-family-monospace);
-}
-
-.chart-axis-right {
-  text-anchor: end;
-  fill: var(--ms-white);
-}
-
-.share-dot {
-  cursor: pointer;
-}
-
-.share-hit {
-  cursor: pointer;
-}
-
-.block-dot {
-  cursor: pointer;
-}
-
-.block-hit {
-  cursor: pointer;
-}
-
-.block-dot-hot {
-  r: 4.5;
-}
-
-@keyframes blockGlowPulse {
-  0%,
-  100% {
-    opacity: 0.55;
-  }
-
-  50% {
-    opacity: 1;
-  }
-}
-
-.block-glow {
-  animation: blockGlowPulse 1.2s ease-in-out infinite;
-}
-
-.share-dot-hot {
-  r: 3.5;
-}
-
-.share-glow {
-  animation: blockGlowPulse 1.2s ease-in-out infinite;
-}
-
-.chart-axis-netdiff {
-  fill: var(--ms-green);
 }
 
 .mono {
@@ -405,8 +323,9 @@ table.table th {
   font-weight: 700;
 }
 
+/* The cells of a row stand on one line, whatever their letters. */
 table.table td {
-  vertical-align: middle;
+  vertical-align: baseline;
 }
 
 .empty-state {
@@ -414,55 +333,6 @@ table.table td {
   color: var(--pico-muted-color);
   padding: 2rem 0;
   font-size: 0.85rem;
-}
-
-.login-wrap {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 70vh;
-}
-
-.login-card {
-  width: 100%;
-  max-width: 22rem;
-  background: var(--pico-card-background-color);
-  border: 1px solid var(--pico-border-color);
-  border-radius: 0.7rem;
-  padding: 1.8rem 1.6rem 1.5rem;
-  text-align: center;
-}
-
-.login-card img {
-  height: 2.6rem;
-  margin-bottom: 0.6rem;
-}
-
-.login-card h1 {
-  font-size: 1.25rem;
-  font-weight: 700;
-  color: var(--ms-white);
-  margin: 0 0 0.15rem;
-}
-
-.login-card h1 .accent {
-  color: var(--ms-green);
-}
-
-.login-card .subtitle {
-  color: var(--pico-muted-color);
-  font-size: 0.8rem;
-  margin: 0 0 1.1rem;
-}
-
-.login-card form {
-  text-align: left;
-}
-
-.login-error {
-  color: #e05a5a;
-  font-size: 0.8rem;
-  margin: 0.6rem 0 0;
 }
 
 .hint {
@@ -516,9 +386,11 @@ table.table td {
   flex-wrap: wrap;
 }
 
+/* The field takes the room beside its button. A button that does not fit there
+   goes to the next row and fills that one. */
 .search-row .grow {
-  flex: 1;
-  min-width: 16rem;
+  flex: 999 1 16rem;
+  min-width: 0;
 }
 
 .search-row label {
@@ -539,14 +411,12 @@ table.table td {
   height: calc(
     0.75rem * var(--pico-line-height) + 0.45rem * 2 + var(--pico-border-width) * 2
   );
-  margin-right: 0;
+  flex: 1 0 auto;
+  width: auto;
+  margin: 0;
   text-align: center;
   font-size: 0.75rem;
   padding: 0.45rem 0.7rem;
-}
-
-.miner-error {
-  min-height: 1.3rem;
 }
 
 .stat-list {
@@ -568,22 +438,20 @@ table.table td {
   color: var(--pico-muted-color);
 }
 
+/* Breaks between words, and only a hash or an address in its middle. Safari
+   before 15.4 knows this way to say it, and not "overflow-wrap: anywhere". */
 .stat-item .v {
   font-weight: 700;
   color: var(--ms-white);
   font-size: 0.98rem;
-  word-break: break-all;
-}
-
-.stat-item .v.green {
-  color: var(--ms-green);
+  word-break: break-word;
 }
 
 .help-section {
   margin-bottom: 1.2rem;
 }
 
-.help-section h3 {
+.help-section :is(h2, h3) {
   font-size: 0.85rem;
   font-weight: 700;
   color: var(--ms-green);
@@ -627,8 +495,9 @@ footer.site-footer {
   padding: 0.9rem 1rem;
 }
 
+/* In line with the page's cards: its 72rem less a gutter of 1rem on each side. */
 footer.site-footer .inner {
-  max-width: 72rem;
+  max-width: 70rem;
   margin: 0 auto;
   display: flex;
   justify-content: space-between;
@@ -661,21 +530,13 @@ footer.site-footer a {
   font-size: 0.75rem;
 }
 
-.table-wrap {
-  max-height: 26rem;
-  overflow-x: auto;
-  overflow-y: auto;
-}
-
+.table-wrap,
 .table-x {
   overflow-x: auto;
 }
 
 .table-wrap thead th {
-  position: sticky;
-  top: 0;
   background: var(--pico-card-background-color);
-  z-index: 1;
   box-shadow: inset 0 -1px 0 var(--pico-border-color);
 }
 
@@ -689,6 +550,7 @@ footer.site-footer a {
 
 .more-row {
   display: flex;
+  align-items: center;
   justify-content: center;
   padding-top: 0.7rem;
 }
@@ -697,13 +559,6 @@ footer.site-footer a {
   padding: 0.25rem 0.9rem;
   font-size: 0.78rem;
   margin: 0;
-}
-
-.legend-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  margin: -0.2rem 0 0.6rem;
 }
 
 .legend-chip {
@@ -747,36 +602,6 @@ footer.site-footer a {
   display: inline-block;
 }
 
-.range-btns {
-  display: inline-flex;
-  gap: 0.3rem;
-  margin-left: 0.7rem;
-  vertical-align: middle;
-}
-
-.range-btn {
-  background: none;
-  border: 1px solid var(--pico-border-color);
-  color: var(--pico-muted-color);
-  border-radius: 0.3rem;
-  padding: 0.05rem 0.5rem;
-  font-size: 0.68rem;
-  font-weight: 700;
-  cursor: pointer;
-  margin: 0;
-  line-height: 1.4;
-}
-
-.range-btn:hover {
-  color: var(--ms-white);
-}
-
-.range-btn.active {
-  color: var(--ms-green);
-  border-color: rgba(10, 193, 142, 0.5);
-  background: var(--ms-green-dim);
-}
-
 .header-btn {
   padding: 0.15rem 0.55rem;
   font-size: 0.72rem;
@@ -787,17 +612,6 @@ footer.site-footer a {
 .header-btn.refresh-main {
   min-width: 5.75rem;
   text-align: center;
-}
-
-.header-btn.pause-btn {
-  padding: 0.15rem 0.4rem;
-}
-
-.header-btn.pause-btn svg {
-  width: 0.8rem;
-  height: 0.8rem;
-  fill: currentColor;
-  display: block;
 }
 
 .header-btn.active-nav {
@@ -865,25 +679,6 @@ footer.site-footer a {
   background: rgba(0, 0, 0, 0.15);
 }
 
-.row-toggle {
-  background: none;
-  border: 1px solid var(--pico-border-color);
-  color: var(--pico-muted-color);
-  border-radius: 0.3rem;
-  width: 1.5rem;
-  height: 1.5rem;
-  cursor: pointer;
-  font-weight: 700;
-  line-height: 1;
-  padding: 0;
-  margin: 0;
-}
-
-.row-toggle:hover {
-  color: var(--ms-green);
-  border-color: var(--ms-green);
-}
-
 .worker-list {
   padding-left: 1.2rem;
 }
@@ -896,130 +691,13 @@ footer.site-footer a {
   border-top: 1px solid #2c2f32;
 }
 
-/* Share / uncle modals: dash theme (overrides Pico modal defaults) */
-dialog:not([open]) {
-  display: none;
-}
-
-dialog[open] {
-  background-color: rgba(7.5, 8.5, 10, 0.72);
-}
-
-dialog > article {
-  background: var(--pico-card-background-color);
-  border: 1px solid var(--pico-border-color);
-  border-radius: 0.7rem;
-  box-shadow: none;
-  padding: 0;
-}
-
-dialog > article > header,
-dialog > article > footer {
-  background: #2a2e32;
-  margin-top: 0;
-  margin-bottom: 0;
-  margin-left: 0;
-  margin-right: 0;
-}
-
-dialog > article > header {
-  border-bottom: 1px solid var(--pico-border-color);
-}
-
-dialog > article > footer {
-  border-top: 1px solid var(--pico-border-color);
-}
-
-dialog > article > header h3 {
-  font-size: 0.95rem;
-  font-weight: 700;
-  color: var(--ms-white);
-  margin: 0;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-dialog > article > header :is(a, button)[rel="prev"] {
-  opacity: 0.6;
-  filter: brightness(1.6);
-}
-
-dialog > article > header :is(a, button)[rel="prev"]:hover {
-  opacity: 1;
-  filter: brightness(2);
-}
-
-dialog > article > footer button {
-  --pico-background-color: var(--ms-green);
-  --pico-border-color: var(--ms-green);
-  --pico-color: var(--ms-white);
-  font-weight: 700;
-  box-shadow: none;
-}
-
-dialog > article > footer button:hover {
-  --pico-background-color: var(--pico-primary-hover);
-  --pico-border-color: var(--pico-primary-hover);
-  --pico-color: var(--ms-white);
-  box-shadow: 0 0 14px rgba(10, 193, 142, 0.8);
-}
-
-dialog > article h4 {
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: var(--ms-green);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  margin: 1rem 0 0.5rem;
-}
-
-dialog > article .table-x {
-  padding: 0 1.25rem;
-}
-
-dialog > article > .table-x:first-of-type {
-  padding-top: 1.25rem;
-}
-
-dialog > article table.table th {
-  white-space: nowrap;
-}
-
-dialog > article table.table td,
-dialog > article table.table th {
-  background: transparent;
-}
-
-dialog > article table.table tr:last-child th,
-dialog > article table.table tr:last-child td {
-  border-bottom: 0;
-}
-
-dialog > article code {
-  padding: 0.15rem 0.35rem;
-  font-size: 0.78rem;
-  word-break: break-all;
-}
-
 @media (max-width: 640px) {
-  header.site-header nav {
-    flex-wrap: wrap;
-    row-gap: 0.35rem;
-  }
   header .tabs {
     flex-wrap: wrap;
     row-gap: 0.3rem;
   }
-  header .header-right {
-    flex-wrap: wrap;
-    row-gap: 0.3rem;
-    margin-left: auto;
-  }
   /* The Admin link hides beside the search field on a narrow screen. */
-  header .header-right li:nth-child(2) {
+  header .header-right .wide-only {
     display: none;
-  }
-  .chart-axis {
-    font-size: 9px;
   }
 }

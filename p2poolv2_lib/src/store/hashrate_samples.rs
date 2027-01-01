@@ -24,7 +24,7 @@ pub const RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
 /// The hashrates the dashboard charts at one minute, in hashes per second,
 /// plus the node's online miner and worker counts at that minute.
 /// `None` where the value could not be known at that time.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HashrateSample {
     /// Unix seconds the sample was taken.
     pub time: u64,

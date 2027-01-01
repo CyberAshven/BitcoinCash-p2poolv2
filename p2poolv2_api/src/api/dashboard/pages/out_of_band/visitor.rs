@@ -8,8 +8,8 @@
 //! for them it is free.
 
 use super::{
-    Filled, GUIDE, TransactionView, answer, commit_script, fmt_count, fmt_sats, ids, paste_box,
-    question, sentence, stat, verdict, warning,
+    ANSWER_ID, Filled, GUIDE, TransactionView, answer, commit_script, fmt_count, fmt_sats, ids,
+    paste_box, question, sentence, stat, verdict, wallet_buttons, warning,
 };
 use crate::api::dashboard::out_of_band::visit::Terms;
 use crate::api::dashboard::out_of_band::{FORM, Outcome, PAGE, Unpaid, commit_at};
@@ -39,13 +39,13 @@ pub(super) fn form(view: &TransactionView, terms: Option<&Terms>) -> Html {
         _ => None,
     };
     html! {
-        form.transaction-form method="post" action=(PAGE) {
+        form.transaction-form method="post" action=(format!("{PAGE}#{ANSWER_ID}")) {
             (paste_box(transactions, view.max_inputs))
             @if let Some((signature, until)) = voucher {
                 input type="hidden" name="signature" value=(signature);
                 input type="hidden" name="until" value=(until);
             }
-            button.btn-primary[unpaid.is_none()].outline[unpaid.is_some()] type="submit" { "Send it" }
+            button #(ANSWER_ID) .btn-primary[unpaid.is_none()].outline[unpaid.is_some()] type="submit" { "Send it" }
             @if let Some(outcome) = &view.outcome { (answer(view, outcome)) }
             @if let Some(terms) = terms {
                 (ways(terms, unpaid))
@@ -154,10 +154,10 @@ fn signing(terms: &Terms, payload: &Payload) -> Html {
         label for="signature" { "The signature" }
         input #signature type="text" name="signature" autocomplete="off" autocapitalize="off" spellcheck="false";
         input type="hidden" name="until" value=(until);
-        button.btn-primary type="submit" { "Send it with the signature" }
-        button.outline type="submit" name="wizard" value="1" { "Sign with WizardConnect" }
-        button.outline type="submit" name="walletconnect" value="1" { "Sign with WalletConnect" }
-        button.outline type="submit" name="cashconnect" value="1" { "Sign with CashConnect" }
+        div.sign-with {
+            button.btn-primary type="submit" { "Send it with the signature" }
+            (wallet_buttons("1", true))
+        }
         p.form-note {
             "The signature moves no coins and is good for this transaction only. If the transaction fails its "
             "check, that is one of the misses your shares allow at this node in a week. Without " code { "p2p=" }

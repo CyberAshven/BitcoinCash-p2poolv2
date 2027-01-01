@@ -16,8 +16,9 @@ use serde::Deserialize;
 /// Most BCHN peers kept from one `getpeerinfo`.
 pub const MAX_BCHN_PEERS: usize = 256;
 
-/// Most found blocks kept from one `/found_blocks`.
-pub const MAX_FOUND_BLOCKS: usize = 200;
+/// Most found blocks asked of `/found_blocks` and kept: as many as it gives at
+/// once.
+pub const MAX_FOUND_BLOCKS: usize = 100;
 
 /// Most share chain peers kept, from `/peers` and live events together.
 pub const MAX_SHARE_CHAIN_PEERS: usize = 256;

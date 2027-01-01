@@ -42,6 +42,7 @@ use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 use std::sync::Arc;
+use tokio::net::TcpListener;
 
 /// Helper to build an AppState with the given NodeHandle for endpoint tests.
 async fn build_test_state(node_handle: NodeHandle) -> (Arc<AppState>, tempfile::TempDir) {
@@ -79,9 +80,11 @@ async fn build_test_state_on(
         sv2_pubkey: None,
         node_fee_bp: 0,
         donation_bp: 0,
+        miner_terms: MinerTerms::default(),
         pplns_window: None,
         out_of_band: None,
         store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+        node_watch: NodeWatch::default(),
     })
 }
 
@@ -254,6 +257,28 @@ fn found_block_at(height: u8) -> FoundBlock {
         miner_bitcoin_address: "miner".to_string(),
         effort: None,
     }
+}
+
+/// The workers' series and the pages name this miner `bchtest:qr7f...`, and
+/// the pages find it by no other spelling.
+#[tokio::test]
+async fn metrics_spell_the_finder_of_a_block_as_the_pages_do() {
+    let (mut state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    Arc::get_mut(&mut state).unwrap().app_config.cash_network = Some(BchShareNetwork::Chipnet);
+    let mut found = found_block_at(1);
+    found.miner_bitcoin_address = "n4YQoLK25P4RsJ2wJEpKnT6q2WGxt149rs".to_string();
+    state
+        .chain_store_handle
+        .record_accepted_found_block(found)
+        .await
+        .unwrap();
+
+    let exposition = metrics(State(state)).await;
+
+    assert!(
+        exposition.contains("miner=\"bchtest:qr7fzmep8g7h7ymfxy74lgc0v950j3r295pdnvy3hr\""),
+        "{exposition}"
+    );
 }
 
 #[tokio::test]
@@ -550,9 +575,11 @@ async fn test_metrics_endpoint_exposes_coinbase_split() {
         sv2_pubkey: None,
         node_fee_bp: 0,
         donation_bp: 0,
+        miner_terms: MinerTerms::default(),
         pplns_window: None,
         out_of_band: None,
         store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+        node_watch: NodeWatch::default(),
     });
 
     let response_body = metrics(State(state)).await;
@@ -702,9 +729,11 @@ async fn build_auth_test_state() -> (Arc<AppState>, tempfile::TempDir, String) {
         sv2_pubkey: None,
         node_fee_bp: 0,
         donation_bp: 0,
+        miner_terms: MinerTerms::default(),
         pplns_window: None,
         out_of_band: None,
         store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+        node_watch: NodeWatch::default(),
     });
     (state, temp_dir, base64_credentials)
 }
@@ -1029,9 +1058,11 @@ async fn test_cors_headers_present_when_enabled() {
         sv2_pubkey: None,
         node_fee_bp: 0,
         donation_bp: 0,
+        miner_terms: MinerTerms::default(),
         pplns_window: None,
         out_of_band: None,
         store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+        node_watch: NodeWatch::default(),
     });
 
     let app = build_router(state.clone(), state.app_config.clone());
@@ -1284,6 +1315,47 @@ async fn test_peers_route_without_auth_returns_401_on_private_node() {
 
     let (status, _) = get_json(app, "/peers").await;
     assert_eq!(status, http::StatusCode::UNAUTHORIZED);
+}
+
+/// A cache that everybody shares, such as a reverse proxy's, must not keep
+/// what the operator sees and a visitor does not. A stylesheet says itself how
+/// long it may be kept.
+#[tokio::test]
+async fn answers_to_a_login_are_kept_from_shared_caches() {
+    let (state, _temp_dir, login) = build_auth_test_state().await;
+    let routes = watch::Sender::new(build_router_with_history(
+        state.clone(),
+        state.app_config.clone(),
+        Arc::new(dashboard::history::HashrateHistory::default()),
+        WebOptions {
+            public: true,
+            web_root: None,
+        },
+    ));
+    let app = newest_routes(routes.subscribe());
+
+    let visitors = http::Request::builder()
+        .uri("/peers")
+        .body(http_body_util::Empty::<bytes::Bytes>::new())
+        .unwrap();
+    let response = app.clone().oneshot(visitors).await.unwrap();
+    assert_eq!(response.headers().get("cache-control"), None);
+
+    let operators = http::Request::builder()
+        .uri("/peers")
+        .header("Authorization", format!("Basic {login}"))
+        .body(http_body_util::Empty::<bytes::Bytes>::new())
+        .unwrap();
+    let response = app.clone().oneshot(operators).await.unwrap();
+    assert_eq!(response.headers()["cache-control"], "private");
+
+    let stylesheet = http::Request::builder()
+        .uri("/dashboard/assets/dashboard.css")
+        .header("Authorization", format!("Basic {login}"))
+        .body(http_body_util::Empty::<bytes::Bytes>::new())
+        .unwrap();
+    let response = app.oneshot(stylesheet).await.unwrap();
+    assert_eq!(response.headers()["cache-control"], "public, max-age=86400");
 }
 
 #[tokio::test]
@@ -1848,8 +1920,33 @@ async fn test_found_blocks_empty_store_returns_no_blocks() {
     assert!(body.as_array().unwrap().is_empty());
 }
 
-/// `num` keeps the bare array of the full list, newest first, cut to the
-/// `num` most recent blocks, each with the effort kept for it.
+/// Without `num` a caller gets the newest 100, however old the pool is.
+#[tokio::test]
+async fn test_found_blocks_without_num_returns_the_newest_100() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    for height in 1..=101 {
+        state
+            .chain_store_handle
+            .record_accepted_found_block(found_block_at(height))
+            .await
+            .unwrap();
+    }
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks",
+    )
+    .await;
+
+    assert_eq!(status, http::StatusCode::OK);
+    let blocks = body.as_array().unwrap();
+    assert_eq!(blocks.len(), 100);
+    assert_eq!(blocks[0]["bitcoin_height"], 101);
+    assert_eq!(blocks[99]["bitcoin_height"], 2);
+}
+
+/// `num` cuts the array to the `num` most recent blocks, newest first, each
+/// with the effort kept for it.
 #[tokio::test]
 async fn test_found_blocks_returns_newest_first_limited_by_num() {
     let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
@@ -1909,7 +2006,7 @@ async fn test_found_blocks_returns_newest_first_limited_by_num() {
     assert_eq!(blocks[0]["miner_bitcoin_address"], "miner");
     assert_eq!(blocks[0]["effort"]["work"], serde_json::json!(900_000.0));
 
-    //* Without `num` the full list comes back, as before.
+    //* Without `num` both come back.
     let (status, body) = get_json(
         build_router(state.clone(), state.app_config.clone()),
         "/found_blocks",
@@ -2658,4 +2755,114 @@ async fn test_start_api_server_refuses_token_without_user() {
     .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert!(error.to_string().contains("auth_user"), "{error}");
+}
+
+/// The API answers from the start: with how far the start is, then, on the
+/// same port and connection, with everything.
+#[tokio::test]
+async fn the_api_serves_the_start_and_then_the_node_on_one_connection() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let config = ApiConfig {
+        hostname: "127.0.0.1".to_string(),
+        port: 0,
+        auth_user: None,
+        auth_token: None,
+        auth_password: None,
+        cors_allowed: false,
+        public_dashboard: false,
+        web_root: None,
+    };
+    let server = ApiServer::open(config, Network::Regtest, None, NodeWatch::default())
+        .await
+        .unwrap();
+    let address = format!("http://127.0.0.1:{}", server.port());
+    let client = reqwest::Client::new();
+
+    let health = client
+        .get(format!("{address}/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let page = client
+        .get(format!("{address}/dashboard"))
+        .send()
+        .await
+        .unwrap();
+    assert!(page.text().await.unwrap().contains("This node is starting"));
+
+    let shutdown_tx = server
+        .serve_node(RunningNode {
+            chain_store_handle: state.chain_store_handle.clone(),
+            metrics_handle: state.metrics_handle.clone(),
+            tracker_handle: state.tracker_handle.clone(),
+            node_handle: state.node_handle.clone(),
+            monitoring_event_sender: state.monitoring_event_sender.clone(),
+            pplns_window: None,
+            sv2_port: None,
+            sv2_pubkey: None,
+            node_fee_bp: 0,
+            donation_bp: 0,
+            miner_terms: MinerTerms::default(),
+            out_of_band: None,
+        })
+        .await;
+
+    let health = client
+        .get(format!("{address}/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+    assert_eq!(health.text().await.unwrap(), "OK");
+    let status: serde_json::Value = client
+        .get(format!("{address}/node_status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["stage"], "running");
+    assert!(status["mining"]["work_height"].is_null());
+
+    shutdown_tx.send(()).unwrap();
+    let refused = async {
+        while client.get(format!("{address}/health")).send().await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), refused)
+        .await
+        .expect("the server to stop listening");
+}
+
+/// A start that fails drops the server, which frees its port.
+#[tokio::test]
+async fn an_api_server_dropped_during_the_start_stops_listening() {
+    let config = ApiConfig {
+        hostname: "127.0.0.1".to_string(),
+        port: 0,
+        auth_user: None,
+        auth_token: None,
+        auth_password: None,
+        cors_allowed: false,
+        public_dashboard: false,
+        web_root: None,
+    };
+    let server = ApiServer::open(config, Network::Regtest, None, NodeWatch::default())
+        .await
+        .unwrap();
+    let port = server.port();
+
+    drop(server);
+
+    let freed = async {
+        while TcpListener::bind(("127.0.0.1", port)).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), freed)
+        .await
+        .expect("the port to be free");
 }

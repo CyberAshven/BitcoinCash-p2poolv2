@@ -197,6 +197,17 @@ pub(crate) fn transaction_pages() -> Vec<String> {
     pages
 }
 
+/// The browser goes to the part of the page the form's address names, and
+/// what came of the check starts there.
+#[test]
+fn the_form_leads_to_its_answer() {
+    let page = page(&view(Some(checked(15_200))));
+    assert!(page.contains(r##"action="/dashboard/transaction/send#answer""##));
+    let (_, from_the_button) = page.split_once(r#"id="answer""#).unwrap();
+    assert!(from_the_button.contains("It pays enough."));
+    assert!(!from_the_button.contains("<textarea"));
+}
+
 #[test]
 fn what_pays_the_least_it_must_can_be_sent() {
     let page = page(&view(Some(checked(15_200))));
@@ -397,7 +408,8 @@ fn a_transaction_that_pays_no_miner_sees_what_they_ask() {
     let page = page(&view(Some(checked(15_200))));
     assert!(page.contains(r#"value="paid" disabled>"#));
     assert!(page.contains("It pays none of these yet"));
-    assert!(page.contains("<td>20,000 sats</td><td class=\"mono\">bchtest:qrelayer</td>"));
+    assert!(page.contains("<td>20,000 sats</td><td class=\"mono whole-hash\""));
+    assert!(page.contains(">bchtest:qrelayer</td>"));
 }
 
 #[test]
@@ -502,7 +514,7 @@ fn what_a_miner_was_asked_for_waits_for_another() {
 /// The link to what became of the transaction of [`sent`].
 fn look_again_link() -> String {
     let id = Txid::all_zeros();
-    format!(r#"<a href="/dashboard/transaction/send?id={id}">Look again</a>"#)
+    format!(r##"<a href="/dashboard/transaction/send?id={id}#answer">Look again</a>"##)
 }
 
 #[test]

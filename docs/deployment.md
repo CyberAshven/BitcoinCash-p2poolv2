@@ -38,6 +38,7 @@ For chipnet or mainnet:
   volume, and the node reads it as `P2POOL_BITCOINRPC__PASSWORD`. Nothing
   logs it ("BCHN's RPC password" in docker/README.adoc says how to read, set
   or replace it). Only regtest uses the public `p2pool` / `p2pool` login.
+- The dashboard is at <http://127.0.0.1:46884/dashboard>.
 - The API and dashboard listen on `127.0.0.1` only. Before you serve them
   beyond the host (`[api] hostname = "0.0.0.0"`, or a reverse proxy), set
   `auth_user` and `auth_token` in `[api]` (`p2poolv2_cli gen-auth <user>`
@@ -68,6 +69,63 @@ Secrets (BCHN's RPC login, the API login, the Stratum V2 authority key and
 Grafana's admin password) live in an ansible-vault file that is never
 committed.
 
+## A web server in front
+
+For HTTPS and a name, let nginx or Caddy answer for the node's API port. Say
+in `[api]` first who may see what: `public_dashboard = true` lets anyone read
+the dashboard, a login (`auth_user`, `auth_token`) keeps it to you. With
+neither, the node takes every visitor for its operator.
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name pool.example.org;
+    ssl_certificate /etc/letsencrypt/live/pool.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/pool.example.org/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:46884;
+        proxy_set_header Host $host;
+        # Only a frontend under web_root needs these, for its live feed.
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+    }
+
+    error_page 502 504 =503 @away;
+    location @away {
+        default_type text/plain;
+        add_header Refresh "5; url=?$args" always;
+        return 503 "P2Pool does not answer right now. This page loads again by itself.";
+    }
+}
+```
+
+Caddy gets the certificate by itself:
+
+```
+pool.example.org {
+	reverse_proxy 127.0.0.1:46884
+	handle_errors {
+		header Refresh "5; url=?{query}"
+		respond "P2Pool does not answer right now. This page loads again by itself." 503
+	}
+}
+```
+
+- The second half of each brings an open page back after the node restarts.
+  Without it the visitor is left on an error page.
+- Give the node a host name of its own. Its pages do not work under a path
+  such as `example.org/pool/`.
+- If the node runs on another computer, set its `[api] hostname` to an address
+  the web server reaches inside your own network, since that part of the way is
+  not encrypted. Name that computer in `Host`, because the Help page sends
+  miners there: `proxy_set_header Host node.example.org;`, or
+  `header_up Host node.example.org` inside Caddy's `reverse_proxy`.
+
+The Ansible role above does the same with nginx, and limits how many pages a
+visitor may ask for.
+
 ## Umbrel
 
 `packaging/umbrel` is an Umbrel community app store, ported from upstream's
@@ -88,3 +146,16 @@ Both deployments use the dashboards in `prometheus/grafana/dashboards/`.
 Found blocks link to a Bitcoin Cash explorer for the node's network
 (Blockchair on mainnet, chipnet.imaginary.cash on chipnet), coinbase amounts
 are in BCH, and miners are listed by payout address (CashAddr).
+
+## Alarms
+
+A node that waits for its Bitcoin Cash node, or loses it, goes on running, so
+an alarm on the process alone stays quiet. Watch one of these:
+
+- `curl -sf http://127.0.0.1:46884/node_status | jq -en 'input.level != "urgent"'`
+  succeeds until somebody has to act, and fails when the node does not answer.
+  If the API has a login and is not public, give it to `curl` with
+  `-u name:password`.
+- In Prometheus, `node_check_level` is 2 when somebody has to act, and absent
+  while the node is down or starting
+  ([metrics.md](architecture/metrics.md#node-checks)).

@@ -10,9 +10,12 @@
 //! acceptance and records them separately in AcceptedFoundBlocks. Neither record changes share
 //! confirmation, payout eligibility or any share-chain rule.
 //!
-//! Each acceptance also snapshots the block effort metric (work since the
-//! previous find and the network difficulty at that moment) into the
-//! AcceptedBlockEffort column family, keyed by the accepted blockhash.
+//! The effort of an accepted block, the pool's work since the previous find,
+//! is read from the share chain together with the block, so every node tells
+//! the same. The node that submitted the block also snapshots its block
+//! effort metric into the AcceptedBlockEffort column family, keyed by the
+//! accepted blockhash: the effort of a block whose share, or that of the find
+//! before it, never enters the share chain.
 //!
 //! An accepted block that later leaves BCHN's best chain, orphaned by a
 //! Bitcoin Cash reorganisation, moves to the OrphanedFoundBlocks column
@@ -25,15 +28,21 @@
 //! check it again.
 
 use super::{ColumnFamily, Store, writer::StoreError};
-use crate::shares::share_block::{ShareHeader, coinbase_tag_of};
-use bitcoin::BlockHash;
+use crate::shares::share_block::ShareHeader;
 use bitcoin::consensus::encode::{self, Decodable, Encodable};
+use bitcoin::{BlockHash, Work};
 use serde::{Deserialize, Serialize};
-use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::ops::Range;
 
 /// Size of the big endian bitcoin height prefix in a block record key.
 const HEIGHT_KEY_PREFIX_LENGTH: usize = 8;
+
+/// How far a block's header time may run behind that of a block below it, as
+/// [`Store::get_found_blocks_since`] allows for it: records are ordered by
+/// height, and header times follow that order only roughly. The Bitcoin Cash
+/// header rules (at most two hours ahead of the clock, past the median of
+/// the last eleven blocks) keep it to hours, so a day leaves nothing out.
+const HEADER_TIME_DISORDER_SECS: u32 = 24 * 3600;
 
 /// A Bitcoin Cash block candidate, accepted only after BCHN verification.
 ///
@@ -53,9 +62,9 @@ pub struct FoundBlock {
     pub bitcoin_time: u32,
     /// Bitcoin address of the miner that found the block
     pub miner_bitcoin_address: String,
-    /// The block effort metric at acceptance, from AcceptedBlockEffort.
-    /// Always `None` for candidates, and for an accepted block recorded
-    /// before its snapshot arrived or without one.
+    /// The work the pool did for the block, from the share chain, or from
+    /// AcceptedBlockEffort when the share chain cannot tell it. Always `None`
+    /// for candidates, and for an accepted block with neither.
     pub effort: Option<EffortSnapshot>,
 }
 
@@ -72,39 +81,6 @@ pub struct LatestFoundBlocks {
     pub scan_limit_reached: bool,
 }
 
-/// A compact chart point for one accepted block: its Bitcoin Cash height
-/// and header time, without the rest of the found-block record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FoundBlockChartPoint {
-    pub bitcoin_height: u64,
-    pub bitcoin_time: u32,
-}
-
-/// One exact coinbase tag's count of accepted blocks in a summary window.
-/// `tag` is `None` for finds whose share coinbase carries no tag (or whose
-/// body was pruned).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FoundBlockTagCount {
-    pub tag: Option<String>,
-    pub count: u64,
-}
-
-/// The data behind the found-block summary: every accepted block newest
-/// first with its effort snapshot, plus the optional window aggregates.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FoundBlockSummary {
-    /// Number of accepted found blocks.
-    pub total: usize,
-    /// Every accepted block, highest bitcoin height first.
-    pub blocks: Vec<FoundBlock>,
-    /// Compact points of accepted blocks inside the requested window,
-    /// highest bitcoin height first.
-    pub chart_blocks: Vec<FoundBlockChartPoint>,
-    /// Exact coinbase tags inside the requested window, in newest-find
-    /// order, including the untagged group.
-    pub tag_counts: Vec<FoundBlockTagCount>,
-}
-
 /// Where BCHN's best chain stood on an accepted pool block when it was last
 /// checked, as returned by
 /// `Store::get_latest_accepted_and_orphaned_found_blocks`.
@@ -117,41 +93,40 @@ pub enum FoundBlockStatus {
     Orphaned,
 }
 
-/// The block effort metric captured when a find resets it: the confirmed
-/// sharechain work since the previous find (the numerator of the effort
-/// ratio) and the network difficulty of the block's header at that moment.
-/// Kept per accepted block so the effort percent stays reproducible after
-/// the difficulty moves on.
+/// The effort behind a found block: the confirmed sharechain work since the
+/// previous find (the numerator of the effort ratio) and the network
+/// difficulty of the block's header. Read from the share chain; kept in
+/// AcceptedBlockEffort for when that cannot tell it.
 ///
-/// The stored `network_difficulty` is the found block's own nBits, which
+/// The `network_difficulty` is the found block's own nBits, which
 /// can be the proof-of-work limit on a test network that allows
 /// minimum-difficulty blocks. Dashboards therefore re-derive the effort
 /// denominator from the chain at read time (`ChainStoreHandle::effort_inputs`)
 /// rather than using this value as the denominator.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct EffortSnapshot {
-    /// Confirmed sharechain pool difficulty accumulated since the previous
-    /// find: the value the metrics actor's counter reset to zero at.
+    /// Confirmed sharechain pool difficulty from the previous find up to
+    /// this one's own share, that share included.
     pub work: f64,
     /// Network difficulty from the found block header's own nBits, the same
     /// mainnet-relative units as the live `network_difficulty` gauge.
-    /// `None` when the header could not be read at acceptance.
+    /// `None` in a snapshot of a header that could not be read.
     pub network_difficulty: Option<f64>,
 }
 
 /// A found block's effort inputs, derived at read time from the store:
-/// the round's work from its snapshot and the difficulty the chain
-/// required of a block at that height
-/// (`ChainStoreHandle::effort_inputs`).
+/// the round's work and the difficulty the chain required of a block at
+/// that height (`ChainStoreHandle::effort_inputs`).
 ///
-/// Every field is `Option` because each degrades on its own: an old block
-/// has no snapshot, and a node that cannot determine the chain (Bitcoin,
-/// scalenet, a pruned header) no chain difficulty. Callers compose the
-/// response from what is known rather than failing the read.
+/// Every field is `Option` because each degrades on its own: a block whose
+/// share is not in the share chain may have no work, and a node that cannot
+/// determine the chain (Bitcoin, scalenet, a pruned header) no chain
+/// difficulty. Callers compose the response from what is known rather than
+/// failing the read.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EffortInputs {
-    /// The round's work from the found block's effort snapshot, `None`
-    /// when the block was accepted without one.
+    /// The round's work from the found block's effort, `None` when it has
+    /// none.
     pub work: Option<f64>,
     /// The difficulty Bitcoin Cash required of a block at this height: the
     /// found block's bitcoin prev's nBits under the network's rules,
@@ -439,10 +414,12 @@ impl Store {
         Ok(true)
     }
 
-    /// Keep the effort snapshot taken when a find reset the block effort
-    /// metric, written right after [`Self::record_accepted_found_block`]
-    /// inserts the accepted block. The snapshot is an annotation: if it
-    /// cannot be written the accepted block still stands, without effort.
+    /// Keep the effort snapshot taken when this node's own find reset the
+    /// block effort metric, written right after
+    /// [`Self::record_accepted_found_block`] inserts the accepted block. It
+    /// is read only while the share chain cannot tell the effort, and is an
+    /// annotation: if it cannot be written the accepted block still stands,
+    /// without effort.
     pub(crate) fn set_accepted_found_block_effort(
         &self,
         bitcoin_blockhash: &BlockHash,
@@ -462,10 +439,10 @@ impl Store {
         Ok(())
     }
 
-    /// The effort snapshot kept for an accepted block, `None` when the
-    /// block was accepted before snapshots were kept or its snapshot failed
-    /// to write. Read-write and read-only opens both open the effort column
-    /// family; a store without one reads as having no snapshots.
+    /// The effort snapshot kept for an accepted block, `None` when another
+    /// node submitted the block or its snapshot failed to write. Read-write
+    /// and read-only opens both open the effort column family; a store
+    /// without one reads as having no snapshots.
     pub fn get_accepted_found_block_effort(
         &self,
         bitcoin_blockhash: &BlockHash,
@@ -482,6 +459,111 @@ impl Store {
         }
     }
 
+    /// The effort behind `found_block`: the work the share chain gained from
+    /// the pool block before it to this one's share.
+    ///
+    /// Read from the share chain, so a node that was off or syncing when the
+    /// block was found tells the same as the others. Only after an orphaned
+    /// block can they differ: a node that never saw that one accepted counts
+    /// from the block before. When its share, or that of the pool block before
+    /// it, is not in the share chain, the snapshot kept at its acceptance
+    /// stands, if any.
+    fn found_block_effort(
+        &self,
+        found_block: &FoundBlock,
+    ) -> Result<Option<EffortSnapshot>, StoreError> {
+        if let Some(header) = self.get_share_header(&found_block.share_blockhash)?
+            && let Some(chain_work) = self.share_chain_work(&found_block.share_blockhash)?
+            && let Some(work_before) =
+                self.chain_work_at_find(found_block.bitcoin_height, |work| work < chain_work)?
+        {
+            Ok(Some(EffortSnapshot {
+                work: difficulty_gained(work_before, chain_work),
+                network_difficulty: Some(header.bitcoin_network_difficulty()),
+            }))
+        } else {
+            self.get_accepted_found_block_effort(&found_block.bitcoin_blockhash)
+        }
+    }
+
+    /// The work the share chain gained since the last pool block, or since the
+    /// genesis share when there is none: the numerator of the live block
+    /// effort. On Bitcoin the chain's work has its uncles' in it
+    /// (`ChainWorkRule`).
+    ///
+    /// An error when the share of the last pool block is not in the share
+    /// chain: the caller decides whether to start at zero or to go on with
+    /// what it has counted.
+    pub fn work_since_last_block(&self) -> Result<f64, StoreError> {
+        let work_before = self
+            .chain_work_at_find(u64::MAX, |_| true)?
+            .ok_or_else(|| {
+                StoreError::NotFound("share of the last pool block or genesis share".to_string())
+            })?;
+        Ok(difficulty_gained(work_before, self.get_total_work()?))
+    }
+
+    /// The share chain's work at the newest pool block up to `bitcoin_height`
+    /// whose work `counts`, or at the genesis share when there is none.
+    ///
+    /// An orphaned block counts too: the pool found it, and its work for the
+    /// next one began there. A block has no share in the share chain when its
+    /// hash met a minimum-difficulty target and was too weak for one. When
+    /// such a block may be the newest, `None`: counting from the one before
+    /// it would overstate the work since. Two blocks at one height do not say
+    /// which came first.
+    fn chain_work_at_find(
+        &self,
+        bitcoin_height: u64,
+        counts: impl Fn(Work) -> bool,
+    ) -> Result<Option<Work>, StoreError> {
+        let families = [
+            ColumnFamily::AcceptedFoundBlocks,
+            ColumnFamily::OrphanedFoundBlocks,
+        ];
+        let mut iterators = Vec::with_capacity(families.len());
+        for column_family in families.iter().filter_map(|name| self.db.cf_handle(name)) {
+            let mut iterator = self.db.raw_iterator_cf(&column_family);
+            //* A key is its height and more, so this lands on the last one at the height or below.
+            iterator.seek_for_prev(bitcoin_height.saturating_add(1).to_be_bytes());
+            iterators.push(iterator);
+        }
+        //* From the newest block down, to the end of the first height that has one that counts.
+        let mut newest: Option<(u64, Work)> = None;
+        while let Some(iterator) = iterators
+            .iter_mut()
+            .max_by(|left, right| left.key().cmp(&right.key()))
+            && let (Some(key), Some(value)) = (iterator.key(), iterator.value())
+            && newest.is_none_or(|(height, _)| key.starts_with(&height.to_be_bytes()))
+        {
+            let found_block = decode_found_block(key, value)?;
+            let Some(work) = self.share_chain_work(&found_block.share_blockhash)? else {
+                return Ok(None);
+            };
+            if counts(work) {
+                newest = newest.max(Some((found_block.bitcoin_height, work)));
+            }
+            iterator.prev();
+        }
+        for iterator in &iterators {
+            iterator.status()?;
+        }
+        match (newest, self.get_genesis_blockhash()) {
+            (None, Some(genesis)) => self.share_chain_work(&genesis),
+            (newest, _) => Ok(newest.map(|(_, work)| work)),
+        }
+    }
+
+    /// The work of the share chain up to the share `share_blockhash`, `None`
+    /// when this node does not have the share.
+    fn share_chain_work(&self, share_blockhash: &BlockHash) -> Result<Option<Work>, StoreError> {
+        match self.get_block_metadata(share_blockhash) {
+            Ok(metadata) => Ok(Some(metadata.chain_work)),
+            Err(StoreError::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Return BCHN-accepted pool blocks, ordered by Bitcoin Cash height.
     pub fn get_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError> {
         let column_family = self
@@ -495,16 +577,18 @@ impl Store {
         {
             let (key, value) = item?;
             let mut found_block = decode_found_block(&key, &value)?;
-            found_block.effort =
-                self.get_accepted_found_block_effort(&found_block.bitcoin_blockhash)?;
+            found_block.effort = self.found_block_effort(&found_block)?;
             found_blocks.push(found_block);
         }
         Ok(found_blocks)
     }
 
-    /// Return the BCHN-accepted pool block with `bitcoin_blockhash`, if
-    /// any, with its effort snapshot. Only keys are compared while scanning
-    /// the accepted column family; only the matching row is decoded.
+    /// Return the BCHN-accepted pool block with hash `bitcoin_blockhash` and
+    /// its effort, `None` when the pool has no such block.
+    ///
+    /// A record's key starts with the block's height, which the caller does
+    /// not know, so this walks the keys from the highest one. Only the value
+    /// of the block found is read.
     pub fn get_accepted_found_block_by_blockhash(
         &self,
         bitcoin_blockhash: &BlockHash,
@@ -515,21 +599,22 @@ impl Store {
             .unwrap();
         let wanted = encode::serialize(bitcoin_blockhash);
         let mut iterator = self.db.raw_iterator_cf(&column_family);
-        iterator.seek_to_first();
-        while let (Some(key), Some(value)) = (iterator.key(), iterator.value()) {
-            if key.len() == HEIGHT_KEY_PREFIX_LENGTH + wanted.len()
-                && &key[HEIGHT_KEY_PREFIX_LENGTH..] == wanted.as_slice()
-            {
-                let mut found_block = decode_found_block(key, value)?;
-                found_block.effort =
-                    self.get_accepted_found_block_effort(&found_block.bitcoin_blockhash)?;
-                iterator.status()?;
-                return Ok(Some(found_block));
-            }
-            iterator.next();
+        iterator.seek_to_last();
+        while let Some(key) = iterator.key()
+            && !key.ends_with(&wanted)
+        {
+            iterator.prev();
         }
+        let found_block = match (iterator.key(), iterator.value()) {
+            (Some(key), Some(value)) => {
+                let mut found_block = decode_found_block(key, value)?;
+                found_block.effort = self.found_block_effort(&found_block)?;
+                Some(found_block)
+            }
+            _ => None,
+        };
         iterator.status()?;
-        Ok(None)
+        Ok(found_block)
     }
 
     /// Return the subset of `share_hashes`, in input order, whose share
@@ -551,55 +636,6 @@ impl Store {
             }
         }
         Ok(accepted)
-    }
-
-    /// Read the data for the found-block summary: every accepted block
-    /// newest first with its effort snapshot, plus compact chart points and
-    /// exact coinbase-tag counts of the last `window_seconds` before `now`.
-    /// Without a window no coinbase tags are read and both window lists are
-    /// empty.
-    pub fn get_found_block_summary(
-        &self,
-        window_seconds: Option<u64>,
-        now: u64,
-    ) -> Result<FoundBlockSummary, StoreError> {
-        let mut blocks = self.get_found_blocks()?;
-        blocks.sort_by_key(|block| Reverse(block.bitcoin_height));
-        let total = blocks.len();
-        let mut chart_blocks = Vec::new();
-        let mut tag_counts: Vec<FoundBlockTagCount> = Vec::new();
-        if let Some(window_seconds) = window_seconds {
-            let window_start = now.saturating_sub(window_seconds);
-            let mut tag_index: HashMap<Option<String>, usize> =
-                HashMap::with_capacity(blocks.len().min(64));
-            for block in &blocks {
-                let time = u64::from(block.bitcoin_time);
-                if time >= window_start && time <= now {
-                    chart_blocks.push(FoundBlockChartPoint {
-                        bitcoin_height: block.bitcoin_height,
-                        bitcoin_time: block.bitcoin_time,
-                    });
-                    let tag = self
-                        .get_bitcoin_coinbase(&block.share_blockhash)
-                        .ok()
-                        .flatten()
-                        .and_then(|coinbase| coinbase_tag_of(&coinbase));
-                    if let Some(&position) = tag_index.get(&tag) {
-                        tag_counts[position].count += 1;
-                    } else {
-                        let position = tag_counts.len();
-                        tag_index.insert(tag.clone(), position);
-                        tag_counts.push(FoundBlockTagCount { tag, count: 1 });
-                    }
-                }
-            }
-        }
-        Ok(FoundBlockSummary {
-            total,
-            blocks,
-            chart_blocks,
-            tag_counts,
-        })
     }
 
     /// Whether a block at `bitcoin_height` is a pool block BCHN accepted and
@@ -691,7 +727,7 @@ impl Store {
     /// `scan_limit`.
     ///
     /// Walks the keys from the end so only the returned entries are
-    /// decoded and joined to their effort snapshots; the rest are counted
+    /// decoded and joined to their effort; the rest are counted
     /// without reading their values. The walk stops after `scan_limit`
     /// keys, so the cost of a call is bounded however many blocks have
     /// been found.
@@ -718,8 +754,7 @@ impl Store {
                     StoreError::Serialization(format!("Found block value missing for {key:?}"))
                 })?;
                 let mut found_block = decode_found_block(key, value)?;
-                found_block.effort =
-                    self.get_accepted_found_block_effort(&found_block.bitcoin_blockhash)?;
+                found_block.effort = self.found_block_effort(&found_block)?;
                 found_blocks.push(found_block);
             }
             counted += 1;
@@ -733,8 +768,99 @@ impl Store {
         })
     }
 
+    /// Return one page of the BCHN-accepted pool blocks, highest bitcoin
+    /// height first: the `limit` blocks below the `skip` highest, with their
+    /// effort.
+    ///
+    /// The skipped entries are stepped over without reading their values,
+    /// so a page deep in the list costs little more than the first one.
+    pub fn get_found_blocks_page(
+        &self,
+        skip: usize,
+        limit: usize,
+    ) -> Result<Vec<FoundBlock>, StoreError> {
+        let column_family = self
+            .db
+            .cf_handle(&ColumnFamily::AcceptedFoundBlocks)
+            .unwrap();
+        let mut iterator = self.db.raw_iterator_cf(&column_family);
+        // Not pre-sized from `limit`, for the reason given in
+        // `get_latest_found_blocks`.
+        let mut found_blocks = Vec::new();
+        let mut stepped_over = 0;
+        iterator.seek_to_last();
+        while stepped_over < skip && iterator.valid() {
+            stepped_over += 1;
+            iterator.prev();
+        }
+        while found_blocks.len() < limit
+            && let (Some(key), Some(value)) = (iterator.key(), iterator.value())
+        {
+            let mut found_block = decode_found_block(key, value)?;
+            found_block.effort = self.found_block_effort(&found_block)?;
+            found_blocks.push(found_block);
+            iterator.prev();
+        }
+        iterator.status()?;
+        Ok(found_blocks)
+    }
+
+    /// Return the BCHN-accepted pool blocks whose header time is
+    /// `oldest_time` or later, highest bitcoin height first, without their
+    /// effort.
+    ///
+    /// The walk starts at the highest block and ends at the first one more
+    /// than [`HEADER_TIME_DISORDER_SECS`] older than `oldest_time`, so its
+    /// cost follows the time asked for, not the number of blocks ever found.
+    pub fn get_found_blocks_since(&self, oldest_time: u32) -> Result<Vec<FoundBlock>, StoreError> {
+        let column_family = self
+            .db
+            .cf_handle(&ColumnFamily::AcceptedFoundBlocks)
+            .unwrap();
+        let stop_before = oldest_time.saturating_sub(HEADER_TIME_DISORDER_SECS);
+        let mut iterator = self.db.raw_iterator_cf(&column_family);
+        let mut found_blocks = Vec::new();
+        let mut reached_older_blocks = false;
+        iterator.seek_to_last();
+        while !reached_older_blocks
+            && let (Some(key), Some(value)) = (iterator.key(), iterator.value())
+        {
+            let found_block = decode_found_block(key, value)?;
+            reached_older_blocks = found_block.bitcoin_time < stop_before;
+            if found_block.bitcoin_time >= oldest_time {
+                found_blocks.push(found_block);
+            }
+            iterator.prev();
+        }
+        iterator.status()?;
+        Ok(found_blocks)
+    }
+
+    /// Return the BCHN-accepted pool blocks at the bitcoin `heights`, highest
+    /// first, without their effort.
+    pub fn get_found_blocks_at(&self, heights: Range<u32>) -> Result<Vec<FoundBlock>, StoreError> {
+        let column_family = self
+            .db
+            .cf_handle(&ColumnFamily::AcceptedFoundBlocks)
+            .unwrap();
+        let first_key = u64::from(heights.start).to_be_bytes();
+        let mut iterator = self.db.raw_iterator_cf(&column_family);
+        let mut found_blocks = Vec::new();
+        //* A key is its height and more, so it sorts above the bare height: this lands on
+        //* the highest block below the end.
+        iterator.seek_for_prev(u64::from(heights.end).to_be_bytes());
+        while let (Some(key), Some(value)) = (iterator.key(), iterator.value())
+            && key >= first_key.as_slice()
+        {
+            found_blocks.push(decode_found_block(key, value)?);
+            iterator.prev();
+        }
+        iterator.status()?;
+        Ok(found_blocks)
+    }
+
     /// Return pool blocks BCHN accepted and that have since left its best
-    /// chain, ordered by Bitcoin Cash height, with their effort snapshots.
+    /// chain, ordered by Bitcoin Cash height, with their effort.
     /// A store opened read-only from before orphans were kept has none.
     pub fn get_orphaned_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError> {
         let Some(column_family) = self.db.cf_handle(&ColumnFamily::OrphanedFoundBlocks) else {
@@ -747,8 +873,7 @@ impl Store {
         {
             let (key, value) = item?;
             let mut orphaned_block = decode_found_block(&key, &value)?;
-            orphaned_block.effort =
-                self.get_accepted_found_block_effort(&orphaned_block.bitcoin_blockhash)?;
+            orphaned_block.effort = self.found_block_effort(&orphaned_block)?;
             orphaned_blocks.push(orphaned_block);
         }
         Ok(orphaned_blocks)
@@ -757,7 +882,7 @@ impl Store {
     /// Return up to `limit` accepted and up to `limit` orphaned pool blocks,
     /// the highest Bitcoin Cash heights of each, merged highest first and cut
     /// to `limit`, each with where BCHN's best chain stood on it when last
-    /// checked. Only keys and values are read, no effort snapshots, so the
+    /// checked. Only keys and values are read, no effort, so the
     /// cost is bounded by `limit` however many blocks have been found.
     pub fn get_latest_accepted_and_orphaned_found_blocks(
         &self,
@@ -779,7 +904,7 @@ impl Store {
     }
 
     /// The `limit` entries of `column_family` with the highest Bitcoin Cash
-    /// heights, highest first, without effort snapshots. A column family the
+    /// heights, highest first, without their effort. A column family the
     /// store does not have reads as empty.
     fn latest_entries(
         &self,
@@ -837,6 +962,16 @@ impl Store {
             }
         }
         Ok(found_blocks)
+    }
+}
+
+/// The work the share chain gained from `before` to `after`, in units of
+/// difficulty; zero when it gained none.
+fn difficulty_gained(before: Work, after: Work) -> f64 {
+    if after > before {
+        (after - before).to_target().difficulty_float()
+    } else {
+        0.0
     }
 }
 

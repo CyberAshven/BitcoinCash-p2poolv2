@@ -473,6 +473,16 @@ impl PreparedNotifyParams {
         self.share_chain_id
     }
 
+    /// Height of the Bitcoin Cash block a job on these params can find.
+    pub fn bitcoin_height(&self) -> u32 {
+        self.template.height
+    }
+
+    /// What that block pays in all, in satoshis.
+    pub fn coinbase_value(&self) -> u64 {
+        self.template.coinbasevalue
+    }
+
     /// Template whose share-chain payout snapshot this job commits to.
     pub(crate) fn template(&self) -> &Arc<BlockTemplate> {
         &self.template

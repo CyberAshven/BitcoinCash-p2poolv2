@@ -131,7 +131,7 @@ fn share_view(share: ShareDetail, is_block: bool) -> impl IntoView {
                             <td class="mono">{weak.pow_hash.clone()}</td>
                             <td>{miner_link(&weak.miner_bitcoin_address)}</td>
                             <td>{weak.time.clone()}</td>
-                            <td class="mono">{weak_difficulty(&weak.bits)}</td>
+                            <td class="mono">{weak_difficulty(&weak.pow_hash)}</td>
                         </tr>
                     }
                 })
@@ -144,7 +144,7 @@ fn share_view(share: ShareDetail, is_block: bool) -> impl IntoView {
                                 <th>"PoW hash"</th>
                                 <th>"Miner"</th>
                                 <th>"Time"</th>
-                                <th>"Difficulty"</th>
+                                <th>"Difficulty reached"</th>
                             </tr>
                         </thead>
                         <tbody>{rows}</tbody>

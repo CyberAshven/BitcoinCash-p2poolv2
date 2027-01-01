@@ -1929,7 +1929,16 @@ impl PplnsWindow {
         chain_store_handle: &ChainStoreHandle,
         max_credits: usize,
     ) -> Result<WindowCredits, WindowError> {
-        let resolved = self.resolve_window(start_hash, paying_block, chain_store_handle)?;
+        let mut resolved = self.resolve_window(start_hash, paying_block, chain_store_handle)?;
+        if self.bch_rules.is_some() && paying_block.bch_prev == Some(BlockHash::all_zeros()) {
+            //* Only the genesis share's own header names no block, so the
+            //* window is that share alone, which no block pays.
+            resolved.paid_bch_prevs = Some(PaidBchPrevs {
+                paying_prev: BlockHash::all_zeros(),
+                paid: HashSet::new(),
+                unpaid_finders: HashSet::new(),
+            });
+        }
 
         let mut by_payout_key = vec![MinerCredits::default(); self.address_keys.len()];
         let mut by_owner_key = vec![MinerCredits::default(); self.owner_keys.len()];
@@ -2467,6 +2476,16 @@ impl PplnsWindow {
             WeightUnit::IntegerDifficulty => 1,
             WeightUnit::ExactWork => difficulty_one_work(self.network),
         }
+    }
+
+    /// The hashes the pool took on average for the weight that `credits` of
+    /// this window sum up, uncles and weak shares included.
+    pub fn expected_hashes(&self, credits: &WindowCredits) -> f64 {
+        let weight_of_one_difficulty = self.weight_of_one_difficulty() as f64
+            * DIFFICULTY_SCALE as f64
+            * credits.weight_scale as f64;
+        credits.window_weight as f64 / weight_of_one_difficulty
+            * difficulty_one_work(self.network) as f64
     }
 
     /// A share's base weight: its integer difficulty on Bitcoin, its exact
@@ -5861,6 +5880,13 @@ mod tests {
             window_credits.window_weight,
             distribution.values().sum::<u128>()
         );
+        let difficulties = nephew_header.get_difficulty(TEST_NETWORK)
+            + uncle_header.get_difficulty(TEST_NETWORK)
+            + header_one.get_difficulty(TEST_NETWORK);
+        assert_eq!(
+            window.expected_hashes(&window_credits),
+            (difficulties * difficulty_one_work(TEST_NETWORK)) as f64
+        );
         assert_eq!(window_credits.anchor_height, 1);
         assert_eq!(window_credits.window_share_count, 2);
         assert_eq!(window_credits.newest_height, Some(1));
@@ -8268,6 +8294,15 @@ mod tests {
         assert_eq!(
             distribution[&headers[0].miner_bitcoin_address],
             window.base_weight(&headers[0]) * DIFFICULTY_SCALE
+        );
+        let paid_work: u128 = [0, 1, 3]
+            .iter()
+            .map(|index| work_to_u128(headers[*index].get_work()))
+            .sum();
+        let hashes_over_paid_work = window.expected_hashes(&credits) / paid_work as f64;
+        assert!(
+            (hashes_over_paid_work - 1.0).abs() < 1e-12,
+            "{hashes_over_paid_work}"
         );
         assert_eq!(credits.window_share_count, 5);
         assert_eq!(credits.by_payout_address.len(), 3);

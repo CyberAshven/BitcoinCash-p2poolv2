@@ -9,11 +9,12 @@
 //! "relayer".
 
 use super::{
-    Crumb, Site, Tab, block_href, dashboard_crumb, fmt_count, fmt_duration, fmt_sats, kpi_card,
-    layout, short, stat,
+    Crumb, Site, Tab, block_href, count_of, dashboard_crumb, fmt_count, fmt_duration, fmt_sats,
+    kpi_card, layout, short, stat,
 };
 use crate::api::dashboard::out_of_band::visit::Terms;
 use crate::api::dashboard::out_of_band::{Checked, FORM, Outcome, PAGE, Way};
+use crate::api::dashboard::reload::Loading;
 use bitcoin::Txid;
 use maud::{Html, html};
 use p2poolv2_lib::config::BitcoinCashNetwork;
@@ -31,6 +32,11 @@ use p2poolv2_lib::store::mined_payload::PoolIncome;
 mod visitor;
 
 pub(crate) const TITLE: &str = "Get a transaction mined";
+
+/// Where a pressed button and "Look again" lead: to the button, with the
+/// answer below it. From the top of the page the answer is out of sight on a
+/// phone.
+const ANSWER_ID: &str = "answer";
 
 /// The guide the page's answers are the short form of.
 const GUIDE: &str =
@@ -142,10 +148,7 @@ pub(crate) fn transaction(view: &TransactionView) -> Html {
         TITLE,
         Tab::None,
         &[dashboard_crumb(), Crumb::here(TITLE)],
-        None,
-        None,
-        None,
-        "",
+        &Loading::default(),
         body,
     )
 }
@@ -157,7 +160,7 @@ pub(crate) fn overview_panel(extra_fees: &ExtraFees) -> Html {
     } = extra_fees;
     html! {
         div.panel {
-            h2 { "Extra fees" span.panel-note { "from transactions that nodes do not pass on" } }
+            h2 { "Extra fees " span.panel-note { "from transactions that nodes do not pass on" } }
             div.stat-list {
                 (stat("Earned by the pool", html! { (fmt_sats(income.fees)) }))
                 (stat("Transactions mined", html! { (fmt_count(income.payloads)) }))
@@ -217,12 +220,6 @@ fn tiles(view: &TransactionView, extra_fees: &ExtraFees) -> Html {
     }
 }
 
-/// "1 transaction", "2 transactions".
-fn count_of(count: u64, thing: &str) -> String {
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{} {thing}{plural}", fmt_count(count))
-}
-
 fn service_off() -> Html {
     html! {
         p {
@@ -241,9 +238,9 @@ fn form(view: &TransactionView) -> Html {
         Some(Outcome::Checked(_) | Outcome::BadSignature { .. })
     );
     html! {
-        form.transaction-form method="post" action=(FORM) {
+        form.transaction-form method="post" action=(format!("{FORM}#{ANSWER_ID}")) {
             (paste_box(&view.filled.transactions, view.max_inputs))
-            button.btn-primary[!is_checked].outline[is_checked] type="submit" {
+            button #(ANSWER_ID) .btn-primary[!is_checked].outline[is_checked] type="submit" {
                 @if is_checked { "Check it again" } @else { "Check it" }
             }
             @if let Some(outcome) = &view.outcome { (answer(view, outcome)) }
@@ -310,7 +307,7 @@ fn look_again(view: &TransactionView, id: &Txid) -> Html {
         Reader::Operator { .. } => FORM,
         Reader::Visitor(_) => PAGE,
     };
-    html! { a href=(format!("{page}?id={id}")) { "Look again" } }
+    html! { a href=(format!("{page}?id={id}#{ANSWER_ID}")) { "Look again" } }
 }
 
 /// One line that says how it went, and what follows from it.
@@ -390,41 +387,17 @@ fn ways(notes: &NotesStatus, checked: &Checked, view: &TransactionView) -> Html 
             @if !swaps {
                 (warning("No miner connected to this node does so right now. Try again later."))
             }
-            @if let Some(line) = &private_line {
-                p.form-note { "The line to sign:" span.mono { (line) } }
-                label for="signature_private" { "The signature" }
-                input #signature_private type="text" name="signature_private" autocomplete="off"
-                    autocapitalize="off" spellcheck="false" value=(view.filled.private_signature);
-                button.outline type="submit" name="wizard" value="private" disabled[!can_sign || !swaps] {
-                    "Sign with WizardConnect"
-                }
-                button.outline type="submit" name="walletconnect" value="private" disabled[!can_sign || !swaps] {
-                    "Sign with WalletConnect"
-                }
-                button.outline type="submit" name="cashconnect" value="private" disabled[!can_sign || !swaps] {
-                    "Sign with CashConnect"
-                }
-            }
         }))
+        @if let Some(line) = &private_line {
+            (signature(Way::Private, line, &view.filled.private_signature, swaps))
+        }
         (way(Way::Fast, "Send it fast", can_sign, html! {
             "Free. Sign this line in your wallet with the address that owns your shares; this node announces "
             "it at once with your signature, so every node of the pool sees which miner sent it."
-            @if let Some(line) = &fast_line {
-                p.form-note { "The line to sign:" span.mono { (line) } }
-                label for="signature_fast" { "The signature" }
-                input #signature_fast type="text" name="signature_fast" autocomplete="off"
-                    autocapitalize="off" spellcheck="false" value=(view.filled.fast_signature);
-                button.outline type="submit" name="wizard" value="fast" disabled[!can_sign] {
-                    "Sign with WizardConnect"
-                }
-                button.outline type="submit" name="walletconnect" value="fast" disabled[!can_sign] {
-                    "Sign with WalletConnect"
-                }
-                button.outline type="submit" name="cashconnect" value="fast" disabled[!can_sign] {
-                    "Sign with CashConnect"
-                }
-            }
         }))
+        @if let Some(line) = &fast_line {
+            (signature(Way::Fast, line, &view.filled.fast_signature, true))
+        }
         @if claim.is_none() {
             (warning("This node has no template yet, so it cannot show a line to sign."))
         }
@@ -460,21 +433,47 @@ fn warning(text: &str) -> Html {
     html! { " " span.badge-warn { (text) } }
 }
 
-/// A button that sends, and what it does, or why it cannot now.
-fn way(way: Way, label: &str, is_open: bool, text: Html) -> Html {
-    let value = match way {
+/// What the form calls `way`.
+fn form_name(way: Way) -> &'static str {
+    match way {
         Way::Private => "private",
         Way::Fast => "fast",
         Way::Paid => "paid",
         Way::Envelope => "envelope",
         Way::Local => "local",
-    };
+    }
+}
+
+/// A button that sends, and what it does, or why it cannot now.
+fn way(way: Way, label: &str, is_open: bool, text: Html) -> Html {
     html! {
         div.way {
             button.btn-primary[way == Way::Private].outline[way != Way::Private] type="submit"
-                name="way" value=(value) disabled[!is_open] { (label) }
+                name="way" value=(form_name(way)) disabled[!is_open] { (label) }
             p { (text) }
         }
+    }
+}
+
+/// The `line` a wallet signs for `way`, the field for its signature, and the
+/// buttons that ask a wallet for it.
+fn signature(way: Way, line: &str, filled: &str, is_open: bool) -> Html {
+    let field = format!("signature_{}", form_name(way));
+    html! {
+        p.form-note { "The line to sign" br; span.mono { (line) } }
+        label for=(field) { "The signature" }
+        input #(field) type="text" name=(field) autocomplete="off" autocapitalize="off"
+            spellcheck="false" value=(filled);
+        div.sign-with { (wallet_buttons(form_name(way), is_open)) }
+    }
+}
+
+/// A button for each way to reach a wallet. `value` says what it is to sign.
+fn wallet_buttons(value: &str, is_open: bool) -> Html {
+    html! {
+        button.outline type="submit" name="wizard" value=(value) disabled[!is_open] { "Sign with WizardConnect" }
+        button.outline type="submit" name="walletconnect" value=(value) disabled[!is_open] { "Sign with WalletConnect" }
+        button.outline type="submit" name="cashconnect" value=(value) disabled[!is_open] { "Sign with CashConnect" }
     }
 }
 
@@ -529,11 +528,14 @@ fn pay_a_miner(relayers: &[RelayerStatus], is_paid: bool) -> Html {
         }))
         @if !priced.is_empty() {
             div.table-x {
-                table.table {
+                table.table.stacked {
                     thead { tr { th { "Price" } th { "Pay it to" } } }
                     tbody {
                         @for (address, sats) in priced {
-                            tr { td { (fmt_sats(sats)) } td.mono { (address) } }
+                            tr {
+                                td { (fmt_sats(sats)) }
+                                td.mono.whole-hash data-label="Pay it to" { (address) }
+                            }
                         }
                     }
                 }
@@ -743,15 +745,15 @@ fn sent_through_others(errands: &[ErrandStatus]) -> Html {
             div.panel {
                 h2 { "Sent through other miners" }
                 div.table-x {
-                    table.table {
+                    table.table.stacked {
                         thead { tr { th { "Transaction" } th.how-far { "How far it is" } th { "Fee" } th { "Size" } } }
                         tbody {
                             @for errand in errands {
                                 tr {
-                                    td.mono title=(errand.id) { (short(&errand.id.to_string())) }
+                                    td.mono.short-hash title=(errand.id) { (short(&errand.id.to_string())) }
                                     td { (how_far(errand)) }
-                                    td { (errand.fee.map_or_else(|| "—".to_string(), fmt_sats)) }
-                                    td { (fmt_count(errand.size)) " bytes" }
+                                    td data-label="Fee" { (errand.fee.map_or_else(|| "—".to_string(), fmt_sats)) }
+                                    td data-label="Size" { (fmt_count(errand.size)) " bytes" }
                                 }
                             }
                         }
@@ -782,18 +784,18 @@ fn mined_by_the_pool(income: &PoolIncome) -> Html {
     html! {
         @if !income.latest.is_empty() {
             div.panel {
-                h2 { "Mined by the pool" span.panel-note { "newest first" } }
+                h2 { "Mined by the pool " span.panel-note { "newest first" } }
                 div.table-x {
-                    table.table {
+                    table.table.stacked {
                         thead { tr { th { "Transaction" } th { "Block" } th { "Extra fee" } th { "Size" } th { "Pool blocks it took" } } }
                         tbody {
                             @for earned in &income.latest {
                                 tr {
-                                    td.mono title=(earned.mined.id) { (short(&earned.mined.id.to_string())) }
-                                    td { a href=(block_href(&earned.mined.block.to_string())) { (earned.mined.mined_at) } }
-                                    td { (fmt_sats(earned.mined.fee)) }
-                                    td { (fmt_count(earned.mined.size)) " bytes" }
-                                    td { (fmt_count(earned.pool_blocks)) }
+                                    td.mono.short-hash title=(earned.mined.id) { (short(&earned.mined.id.to_string())) }
+                                    td data-label="Block" { a href=(block_href(&earned.mined.block.to_string())) { (earned.mined.mined_at) } }
+                                    td data-label="Extra fee" { (fmt_sats(earned.mined.fee)) }
+                                    td data-label="Size" { (fmt_count(earned.mined.size)) " bytes" }
+                                    td data-label="Pool blocks it took" { (fmt_count(earned.pool_blocks)) }
                                 }
                             }
                         }
@@ -804,7 +806,7 @@ fn mined_by_the_pool(income: &PoolIncome) -> Html {
     }
 }
 
-fn question(question: &str, answer: Html) -> Html {
+pub(super) fn question(question: &str, answer: Html) -> Html {
     html! { details { summary { (question) } p { (answer) } } }
 }
 

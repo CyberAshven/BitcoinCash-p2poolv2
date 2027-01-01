@@ -63,8 +63,8 @@ minimum_difficulty = 100
 
 # Share address owning every share this node mines: a p2pool: address made
 # from a P2PKH key in your own wallet with `p2poolv2_cli bch-share-address`.
-# Leave it unset when every miner sends its own p2p=<share address> in the
-# Stratum password. There is deliberately no default.
+# Leave it unset when every miner adds its own ,p2p=<share address> to its
+# user identity. There is deliberately no default.
 # miner_address = "p2pool:q..."
 
 # Required to parse, but a share chain node never pays it. This is the

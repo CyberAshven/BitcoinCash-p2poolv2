@@ -6,9 +6,10 @@
 //! connectors. The browser only polls this page; each connector task talks to
 //! its relay and updates the job in memory.
 
+use crate::api::dashboard::reload::{Loading, Reload};
 use crate::api::dashboard::{DashboardState, error_page, html, site};
 use crate::api::error::ApiError;
-use axum::http::header;
+use axum::http::{HeaderMap, Uri, header};
 use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
 use p2poolv2_lib::config::BitcoinCashNetwork;
@@ -54,6 +55,9 @@ pub(super) fn unix_now() -> u64 {
 pub(super) fn token() -> String {
     hex::encode(random_bytes::<16>())
 }
+
+/// Seconds between two looks of the status page at a session that is live.
+const LOOK_AGAIN_SECONDS: u32 = 2;
 
 /// How long a finished or stale session stays in memory.
 pub(super) const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 60);
@@ -198,15 +202,23 @@ impl Sessions {
     }
 }
 
-/// The status page body for a connector session.
-pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> Html {
+/// The status page body for a connector session. It loads again with
+/// `look_again` while the session is live.
+pub(crate) fn job_page(
+    site: &crate::api::dashboard::pages::Site,
+    job: &Job,
+    look_again: &Reload,
+) -> Html {
     let body = html! {
         div.panel.transaction {
             h2 { "Wallet connection" }
             @match job.status() {
                 JobStatus::Pairing { uri, qr } => {
                     p { (job.connector.pairing_hint()) }
-                    p { a href=(uri) { (uri) } }
+                    //* A click that leads away from a page ends its reloads in Chromium and WebKit,
+                    //* also when all it opens is a wallet. So it leads into a frame.
+                    p { a href=(uri) target="wallet" { (uri) } }
+                    iframe name="wallet" hidden {}
                     div { (Html::from_already_escaped(qr.clone())) }
                     p.form-note { "Waiting for the wallet to connect..." }
                 }
@@ -256,19 +268,22 @@ pub(crate) fn job_page(site: &crate::api::dashboard::pages::Site, job: &Job) -> 
                 href: None,
             },
         ],
-        job.is_live().then_some(2),
-        None,
-        None,
-        "",
+        &Loading {
+            reload: job.is_live().then(|| look_again.clone()),
+            ..Loading::default()
+        },
         body,
     )
 }
 
-/// The status page for a connector session token.
+/// The status page for a connector session token, which `uri` and `headers`
+/// asked for.
 pub(super) async fn status_page_for(
     state: &Arc<DashboardState>,
     sessions: Option<&Sessions>,
     token: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
 ) -> Response {
     let app = &state.app;
     let job = match sessions {
@@ -277,7 +292,8 @@ pub(super) async fn status_page_for(
     };
     match job {
         Some(job) => {
-            let page = job_page(&site(app), &job);
+            let look_again = Reload::in_place(LOOK_AGAIN_SECONDS, uri, headers);
+            let page = job_page(&site(app), &job, &look_again);
             let mut response = html(page).into_response();
             response
                 .headers_mut()

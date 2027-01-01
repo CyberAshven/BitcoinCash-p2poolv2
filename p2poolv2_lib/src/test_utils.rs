@@ -27,6 +27,8 @@ use tracing::subscriber::DefaultGuard;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::pool_difficulty::PoolDifficulty;
 #[cfg(any(test, feature = "test-utils"))]
+use crate::shares::bch_headers::KnownBchHeader;
+#[cfg(any(test, feature = "test-utils"))]
 use crate::shares::coinbase_proof::CoinbaseProof;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::shares::share_block::{
@@ -1783,6 +1785,35 @@ pub fn confirm_test_headers(
             .unwrap();
     }
     store.commit_batch(batch).unwrap();
+}
+
+/// Store a best chain of Bitcoin Cash headers from height `lowest` up, dated
+/// `times`. Nothing else in them is real, and none names its parent.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn store_test_bch_chain(store: &Store, lowest: u32, times: &[u32]) {
+    let chain: Vec<KnownBchHeader> = (lowest..)
+        .zip(times)
+        .map(|(height, time)| KnownBchHeader {
+            height,
+            header: Header {
+                version: bitcoin::block::Version::TWO,
+                prev_blockhash: BlockHash::all_zeros(),
+                merkle_root: TxMerkleNode::all_zeros(),
+                time: *time,
+                bits: CompactTarget::from_consensus(0x1d00ffff),
+                nonce: height,
+            },
+            ticks: 0,
+            next_interval: 600,
+        })
+        .collect();
+    let index: Vec<(u32, BlockHash)> = chain
+        .iter()
+        .map(|known| (known.height, known.block_hash()))
+        .collect();
+    let tip = chain.last().unwrap().height;
+    store.add_bch_headers(&chain).unwrap();
+    store.set_bch_best_chain(&index, tip).unwrap();
 }
 
 #[cfg(any(test, feature = "test-utils"))]

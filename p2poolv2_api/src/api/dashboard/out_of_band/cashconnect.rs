@@ -33,6 +33,7 @@ use crate::api::endpoints::out_of_band::OutOfBand;
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, KeyInit};
 use axum::extract::{Path, State};
+use axum::http::{HeaderMap, Uri};
 use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -1073,13 +1074,15 @@ async fn run_session_with_relay<P: wizard::Pool>(
 pub(crate) async fn status_page(
     State(dashboard): State<Arc<DashboardState>>,
     Path(token): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
 ) -> Response {
     let sessions = dashboard
         .app
         .out_of_band
         .as_ref()
         .map(|out| out.cashconnect.jobs());
-    status_page_for(&dashboard, sessions, &token).await
+    status_page_for(&dashboard, sessions, &token, &uri, &headers).await
 }
 
 #[cfg(test)]

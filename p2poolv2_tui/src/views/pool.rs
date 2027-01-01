@@ -456,7 +456,7 @@ fn render_blocks(frame: &mut Frame, area: Rect, screen: &PoolScreen) {
         .iter()
         .map(|block| block_row(block, screen.now))
         .collect();
-    let title = format!(" Blocks found by the pool ({}) ", blocks.len());
+    let title = format!(" Newest blocks found by the pool ({}) ", blocks.len());
     let widths = [
         Constraint::Length(9),
         Constraint::Length(22),

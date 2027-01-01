@@ -19,7 +19,7 @@ use tracing::{debug, error, info, instrument, warn};
 /// answers miners "lost contact with bitcoind". Past it, the latest template
 /// may no longer build on the node's tip. Polls come every 10 seconds, so
 /// this is six failed fetches in a row.
-pub(crate) const LOST_CONTACT_AFTER: Duration = Duration::from_secs(60);
+pub const LOST_CONTACT_AFTER: Duration = Duration::from_secs(60);
 
 /// First wait before asking the node for a block template again after a
 /// failed fetch. Doubles on each consecutive failure (`500 ms`, `1 s`, `2 s`,

@@ -151,10 +151,10 @@ given. Networks are `mainnet` (or `main`), `chipnet`, `scalenet` and
 `p2pool:`, `tp2pool:`, `sp2pool:` or `rp2pool:`, respectively. It keeps
 the same P2PKH key hash and recomputes the checksum.
 
-Use the result as `[stratum] miner_address`, or as the Stratum password
-`p2p=<share-address>`. This address owns share-chain outputs, so its key
-must be able to sign share spends. Select it separately from the BCH
-payout address used in the Stratum username.
+Use the result as `[stratum] miner_address`, or add it to a miner's user
+identity as `,p2p=<share-address>`. This address owns share-chain outputs,
+so its key must be able to sign share spends. Select it separately from the
+BCH payout address used in the Stratum username.
 
 BCH payouts accept P2PKH, P2SH20 and P2SH32 CashAddr, including their
 token-aware forms. Share ownership accepts only P2PKH; `bch-share-address` rejects

@@ -176,7 +176,7 @@ pub(crate) fn form_route() -> Router<Arc<DashboardState>> {
         .layer(CsrfLayer::new().with_rejection_response(refuse_other_site))
 }
 
-fn refuse_other_site(_error: ProtectionError) -> Response {
+pub(crate) fn refuse_other_site(_error: ProtectionError) -> Response {
     (
         StatusCode::FORBIDDEN,
         "This form was not sent from this node's own page. Open the dashboard and send it from there. Behind a reverse proxy, the proxy has to pass on the Host header.",

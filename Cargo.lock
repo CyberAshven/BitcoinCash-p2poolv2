@@ -4509,6 +4509,7 @@ dependencies = [
  "hyper-util",
  "maud",
  "nostr",
+ "p2poolv2_chart",
  "p2poolv2_lib",
  "qrcodegen",
  "reqwest",
@@ -4529,6 +4530,10 @@ dependencies = [
  "tracing-subscriber",
  "x25519-dalek",
 ]
+
+[[package]]
+name = "p2poolv2_chart"
+version = "0.0.1-alpha"
 
 [[package]]
 name = "p2poolv2_cli"
@@ -4851,6 +4856,7 @@ dependencies = [
  "gloo-net",
  "gloo-timers 0.3.0",
  "leptos",
+ "p2poolv2_chart",
  "p2poolv2_wallet",
  "serde",
  "serde_json",

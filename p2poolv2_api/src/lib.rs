@@ -5,4 +5,5 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
-pub use api::server::start_api_server;
+pub use api::node_status::{NodeStage, NodeWatch, ShareChainProgress, StartStage};
+pub use api::server::{ApiServer, MinerTerms, RunningNode, start_api_server};

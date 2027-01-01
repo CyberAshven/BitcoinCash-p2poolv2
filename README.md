@@ -53,8 +53,9 @@ the node depends on what they speak and who builds the block template:
 The Help page of a P2Pool node's dashboard has a settings generator: pick
 what your device speaks and who builds the block template (that node, your
 Knuth, or your BCHN or BCHD), type your addresses, and it prints the
-settings with the node's host, port and authority key filled in, each with
-a Copy button. Nothing typed there leaves your browser.
+settings with the node's host, port and authority key filled in, each block
+one click away from being copied. The node keeps nothing of what is typed
+there.
 
 The same settings by hand, from
 [docs/connecting-a-miner.md](docs/connecting-a-miner.md):
@@ -191,8 +192,10 @@ hardware, disk and ports are in
     once ([Private networking](docs/private-networking.md)).
     `config-bitcoin.sample.toml` is upstream's Bitcoin sample.
 
-4.  Run `p2poolv2 --config config.toml` and point miners at its
-    Stratum V2 port, 3336.
+4.  Run `p2poolv2 --config config.toml` and open
+    <http://127.0.0.1:46884/dashboard>, which says from the first second
+    whether the node is in order. Point miners at its Stratum V2 port,
+    3336.
 
 ## Install a release
 
@@ -289,8 +292,10 @@ is in [docs/small-miners.md](docs/small-miners.md).
 
 - **Built-in dashboard:** every node serves
   `http://<api hostname>:<api port>/dashboard`,
-  rendered in Rust with no scripts: pool, node and network hashrate,
-  found blocks, the newest shares, per-miner pages
+  rendered in Rust with no scripts: whether the node is in order and
+  how far its sync has come, from the first second it runs, then pool,
+  node and network hashrate, found blocks, the newest shares, per-miner
+  pages
   (`/dashboard/miner?address=` takes a payout or share address), and
   "Get a transaction mined" for transactions that nodes do not pass on
   ([docs/out-of-band](docs/out-of-band/README.md)). With

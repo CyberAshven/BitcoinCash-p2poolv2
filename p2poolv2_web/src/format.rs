@@ -206,13 +206,19 @@ pub fn agent_version(agent: Option<&str>) -> String {
     }
 }
 
-/// A long hash or address cut to its ends.
+/// A long hash or address cut to its ends. An address keeps its prefix and two
+/// letters more, or on mainnet every one would begin with `bitcoincas`.
 pub fn short(hash: &str) -> String {
     let length = hash.chars().count();
     if length <= 20 {
         return hash.to_string();
     }
-    let head: String = hash.chars().take(10).collect();
+    let kept = hash
+        .chars()
+        .take("bitcoincash:".len())
+        .position(|character| character == ':')
+        .map_or(10, |colon| colon + 3);
+    let head: String = hash.chars().take(kept).collect();
     let tail: String = hash.chars().skip(length - 6).collect();
     format!("{head}\u{2026}{tail}")
 }
@@ -327,13 +333,18 @@ pub fn difficulty_from_bits(bits: u32) -> f64 {
     f64::from(0xffff_u32) / mantissa * 256_f64.powi(0x1d - exponent)
 }
 
-/// A weak share's difficulty from its compact target, hex the way the
-/// share lookup spells it (`0x1c0448d7`). Bits that do not parse render
-/// as the dash, as a list row with no difficulty does.
-pub fn weak_difficulty(bits: &str) -> String {
-    let difficulty = u32::from_str_radix(bits.trim_start_matches("0x"), 16)
-        .ok()
-        .map(difficulty_from_bits);
+/// The difficulty a weak share reached, which its hash tells: the target of
+/// difficulty 1, `0xffff << 208`, over the hash as a number. Its header's bits
+/// are those of a whole share, which it fell short of. A hash that does not
+/// parse renders as the dash, as a list row with no difficulty does.
+pub fn weak_difficulty(pow_hash: &str) -> String {
+    let number = pow_hash
+        .chars()
+        .try_fold(0.0, |number, digit| {
+            Some(number * 16.0 + f64::from(digit.to_digit(16)?))
+        })
+        .filter(|_| pow_hash.len() == 64);
+    let difficulty = number.map(|number| f64::from(0xffff_u32) * 2_f64.powi(208) / number);
     optional(difficulty, fmt_difficulty)
 }
 
@@ -472,6 +483,12 @@ mod tests {
     }
 
     #[test]
+    fn test_a_shortened_address_keeps_its_prefix() {
+        let mainnet = "bitcoincash:qr95sy3j9xwd2ap32xkykttr4cvcu7as4y0qverfuy";
+        assert_eq!(short(mainnet), "bitcoincash:qr\u{2026}verfuy");
+    }
+
+    #[test]
     fn test_url_components_round_trip() {
         assert_eq!(url_component("bchtest:qr3rryn6"), "bchtest:qr3rryn6");
         assert_eq!(url_component("a&b=c d"), "a%26b%3Dc%20d");
@@ -496,9 +513,10 @@ mod tests {
     }
 
     #[test]
-    fn test_weak_difficulty_reads_hex_bits_with_or_without_the_prefix() {
-        assert_eq!(weak_difficulty("0x1c0448d7"), "59.7");
-        assert_eq!(weak_difficulty("1d00ffff"), "1.00");
+    fn test_weak_difficulty_is_what_the_hash_reached() {
+        let pow_hash = "0000000004e6a35194dc99afa9fd7bdc1c89ff823a3fe98ac2bc3af046e65ca4";
+        assert_eq!(weak_difficulty(pow_hash), "52.2");
+        assert_eq!(weak_difficulty("04e6a351"), UNKNOWN);
         assert_eq!(weak_difficulty("not hex"), UNKNOWN);
     }
 }

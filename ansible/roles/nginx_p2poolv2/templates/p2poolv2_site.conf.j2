@@ -2,6 +2,16 @@
 
 limit_req_zone $binary_remote_addr zone=p2poolv2_api:10m rate={{ p2poolv2_nginx_rate_limit }};
 
+# Where the overview is kept for a second. The node draws it a little
+# differently for each kind of browser
+# (p2poolv2_api/src/api/dashboard/reload.rs).
+proxy_cache_path /var/lib/nginx/p2poolv2 keys_zone=p2poolv2_pages:1m max_size=50m inactive=10s use_temp_path=off;
+map $http_user_agent $p2poolv2_browser {
+    default other;
+    ~Firefox/ firefox;
+    ~Chrome/ chromium;
+}
+
 # --- P2Poolv2 API and dashboard ---
 
 server {
@@ -31,7 +41,23 @@ server {
         # WebSocket support
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
+
+        # Every open overview loads again every ten seconds. The node draws a URL
+        # once a second at most for each kind of browser, however many visitors
+        # ask for it. Whoever is signed in gets their own.
+        location = /dashboard {
+            proxy_pass http://127.0.0.1:{{ p2poolv2_api_port }};
+            proxy_cache p2poolv2_pages;
+            proxy_cache_key "$request_uri $p2poolv2_browser $http_accept_encoding";
+            proxy_cache_valid 200 1s;
+            proxy_cache_lock on;
+            proxy_cache_use_stale updating;
+            proxy_cache_bypass $http_authorization;
+            proxy_no_cache $http_authorization;
+        }
     }
+
+{% include 'p2poolv2_away.conf.j2' %}
 
     listen [::]:443 ssl ipv6only=on;
     listen 443 ssl;
