@@ -449,6 +449,7 @@ async fn an_sv2_block_a_second_past_the_mark_with_asert_bits_is_refused_and_not_
 #[cfg(not(feature = "sim"))]
 #[tokio::test]
 async fn sv2_extended_keeps_a_found_tree_before_share_pipeline_failure() {
+    let (log, _guard) = crate::test_utils::TestLog::capture();
     let (server, _) = setup_mock_bitcoin_rpc().await;
     mock_submit_block_with_any_body(&server).await;
     let (ctx, emissions, _directories) = test_bch_stratum_context(&server.uri()).await;
@@ -488,6 +489,11 @@ async fn sv2_extended_keeps_a_found_tree_before_share_pipeline_failure() {
         .await
         .unwrap_err();
     assert!(error.contains("Failed to send share to store"));
+    let lost = format!(
+        "is lost, this node stores no more: {}",
+        found.header.block_hash()
+    );
+    assert!(log.text().contains(&lost), "{}", log.text());
     let stored = store
         .get_payout_tree(&found.coinbase.compute_txid())
         .unwrap()

@@ -45,13 +45,22 @@ loop: the handshake on connection, the sync-retry locator, and
 `Command::GetPplnsShares`. They are infrequent, so the read is accepted; if
 profiling ever shows loop stalls, move them to `spawn_blocking` or a worker.
 
-**Shutdown.** Every exit breaks the loop with a `StopReason` and runs one
-teardown, `shut_down`: it stops the per-peer services and then all workers,
-and only then answers `Command::Shutdown`, or, for a fatal stop (worker
-failure, closed command channel), signals `stopping_tx`, which the node binary
-treats as an error exit. Workers are cancelled at their current await point;
-durable effects go through the StoreWriter's atomic batches and in-memory
-state is rebuilt on restart, so there is nothing to clean up.
+**Shutdown.** The miners go first. `NodeRunner::run` stops the Stratum server
+and waits until their connections have ended, each after the share it has
+handed in, for up to 5s (`let_connections_end`). Only then it sends
+`Command::Shutdown`.
+
+Every exit breaks the loop with a `StopReason` and runs one teardown,
+`shut_down`: it stops the per-peer services, lets the EmissionWorker store the
+shares that are still in its channel, for up to 5s (`store_last_shares`), stops
+all workers, and only then answers `Command::Shutdown`, or, for a fatal stop
+(worker failure, closed command channel), signals `stopping_tx`, which the node
+binary treats as an error exit. A share that is only stored is checked at the
+next start if it is on the candidate chain (`seed_revalidation`). A sibling of
+it stays unchecked, so no share names it as an uncle. The other workers are
+cancelled at their current await point; durable effects go through the
+StoreWriter's atomic batches and in-memory state is rebuilt on restart, so
+there is nothing to clean up.
 
 A worker that is computing goes on to its next await point, and a send to a
 worker that is gone fails at once. So each one ends before those it sends to:

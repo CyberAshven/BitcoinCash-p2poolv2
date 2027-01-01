@@ -2,7 +2,7 @@ use super::*;
 use crate::accounting::payout::simple_pplns::SimplePplnsShare;
 use crate::command::GetPplnsShareQuery;
 use crate::shares::weak_pool::MAX_POOL_WEAK_SHARES;
-use crate::test_utils::test_weak_share_on;
+use crate::test_utils::{TestLog, test_weak_share_on};
 use bitcoin::hashes::Hash;
 use std::str::FromStr;
 use tokio::sync::mpsc;
@@ -136,6 +136,33 @@ async fn a_worker_that_fails_during_the_stop_is_reported() {
     let exits = stop_while_one_is_busy(&mut workers, &[], go_on_tx).await;
 
     assert!(matches!(exits.as_slice(), [Ok((_, Err(failure)))] if failure == "store gone"));
+}
+
+/// The emission worker has five seconds for the last shares.
+#[tokio::test(start_paused = true)]
+async fn a_stop_waits_for_the_last_shares_but_not_without_end() {
+    let (log, _guard) = TestLog::capture();
+    let mut workers = JoinSet::new();
+    let almost_late = LAST_SHARES_WAIT - Duration::from_millis(1);
+    let slow = workers.spawn(async move {
+        tokio::time::sleep(almost_late).await;
+        Ok(())
+    });
+    let finish = CancellationToken::new();
+
+    let exits = store_last_shares(&mut workers, &slow, &finish).await;
+
+    assert!(finish.is_cancelled());
+    assert!(matches!(exits.as_slice(), [Ok((_, Ok(())))]));
+    assert_eq!(log.text(), "");
+
+    let stuck = workers.spawn(std::future::pending());
+    let began = tokio::time::Instant::now();
+    let exits = store_last_shares(&mut workers, &stuck, &finish).await;
+
+    assert!(exits.is_empty());
+    assert_eq!(began.elapsed(), LAST_SHARES_WAIT);
+    assert!(log.text().contains("are not stored after 5s"));
 }
 
 #[test]

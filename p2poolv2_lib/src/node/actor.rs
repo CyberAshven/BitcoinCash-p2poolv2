@@ -84,7 +84,13 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinSet};
-use tracing::{debug, error, info};
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, error, info, warn};
+
+/// How long a stop waits for the shares that miners found before it to be
+/// stored. Each takes some milliseconds. A store that is gone takes none.
+const LAST_SHARES_WAIT: Duration = Duration::from_secs(5);
 
 /// NodeHandle provides an interface to interact with a Node running in a separate task
 #[derive(Clone)]
@@ -602,17 +608,47 @@ async fn stop_workers(
     let mut exits = Vec::with_capacity(workers.len());
     for worker in stop_first {
         worker.abort();
-        while !worker.is_finished()
-            && let Some(exit) = workers.join_next_with_id().await
-        {
-            exits.push(exit);
-        }
+        wait_for(worker, workers, &mut exits).await;
     }
     workers.abort_all();
     while let Some(exit) = workers.join_next_with_id().await {
         exits.push(exit);
     }
     exits.retain(|exit| !matches!(exit, Err(error) if error.is_cancelled()));
+    exits
+}
+
+/// Wait until `worker` has ended. The exits of all workers that end meanwhile
+/// go to `exits`.
+async fn wait_for(
+    worker: &AbortHandle,
+    workers: &mut JoinSet<Result<(), String>>,
+    exits: &mut Vec<WorkerExit>,
+) {
+    while !worker.is_finished()
+        && let Some(exit) = workers.join_next_with_id().await
+    {
+        exits.push(exit);
+    }
+}
+
+/// Let the emission worker store the shares that miners found before the stop,
+/// for up to [`LAST_SHARES_WAIT`]. The next start checks those of them that are
+/// on the candidate chain. Returns the exits of all workers that end meanwhile.
+async fn store_last_shares(
+    workers: &mut JoinSet<Result<(), String>>,
+    emission_task: &AbortHandle,
+    finish_emissions: &CancellationToken,
+) -> Vec<WorkerExit> {
+    let mut exits = Vec::new();
+    finish_emissions.cancel();
+    let stored = timeout(
+        LAST_SHARES_WAIT,
+        wait_for(emission_task, workers, &mut exits),
+    );
+    if stored.await.is_err() {
+        warn!("The last shares that miners found are not stored after {LAST_SHARES_WAIT:?}");
+    }
     exits
 }
 
@@ -637,6 +673,10 @@ struct NodeActor {
     /// is not among them. It and the organise worker send to each other, so
     /// one has to find the other gone (`hand_to_organise_worker`).
     stop_first: [AbortHandle; 4],
+    /// The worker that stores the shares miners find, and the signal to end
+    /// with the last of them (`store_last_shares`).
+    emission_task: AbortHandle,
+    finish_emissions: CancellationToken,
     /// Confirmed tip seen at the last sync-retry tick (seeded when the loop
     /// starts). The retry is skipped while the confirmed tip keeps moving.
     last_retry_confirmed_tip: Option<BlockHash>,
@@ -970,6 +1010,7 @@ impl NodeActor {
             validation_tx_for_emission,
             metrics.clone(),
         );
+        let finish_emissions = emission_worker.finish();
         let emission_task = workers.spawn(async move {
             emission_worker.run().await;
             Ok(())
@@ -1028,10 +1069,12 @@ impl NodeActor {
                 worker_names,
                 stop_first: [
                     response_task,
-                    emission_task,
+                    emission_task.clone(),
                     organise_task,
                     block_receiver_task,
                 ],
+                emission_task,
+                finish_emissions,
                 last_retry_confirmed_tip: None,
                 share_transaction_relay,
                 weak_share_relay,
@@ -1250,7 +1293,8 @@ impl NodeActor {
     ///
     /// Stops all workers and waits for them to finish before reporting, so the
     /// caller never sees the node as stopped while a worker is still running.
-    /// Workers are aborted at their current await point; their durable effects
+    /// The emission worker ends with the last share it was sent. The others
+    /// are aborted at their current await point; their durable effects
     /// go through the store writer's atomic batches, so nothing is left half
     /// written, and in-memory state is rebuilt on the next start.
     ///
@@ -1269,7 +1313,14 @@ impl NodeActor {
             .request_response_handler
             .stop_peer_services()
             .await;
-        for exit in stop_workers(&mut self.workers, &self.stop_first).await {
+        let mut exits = store_last_shares(
+            &mut self.workers,
+            &self.emission_task,
+            &self.finish_emissions,
+        )
+        .await;
+        exits.extend(stop_workers(&mut self.workers, &self.stop_first).await);
+        for exit in exits {
             let _ = self.on_worker_exit(exit);
         }
         match reason {

@@ -48,9 +48,10 @@ use std::future;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{debug, error, warn};
 
@@ -65,6 +66,10 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// shared connection cap until it closed, and enough of them refused every
 /// new miner.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(900);
+/// How long a stop waits for the connections to end. Each finishes the share
+/// it has, which takes longest for a found block on its way to the Bitcoin
+/// node.
+const CONNECTIONS_END_WAIT: Duration = Duration::from_secs(5);
 
 /// Watch channel the SV1 notifier publishes prepared templates on.
 pub(crate) type TemplateReceiver = watch::Receiver<Option<Arc<PreparedNotifyParams>>>;
@@ -89,7 +94,8 @@ pub async fn bind(hostname: &str, port: u16) -> Result<TcpListenerSet, std::io::
     TcpListenerSet::bind(hostname, port, "Stratum V2").await
 }
 
-/// Serve `listener` until `shutdown` changes or its sender is dropped.
+/// Serve `listener` until `shutdown` changes or its sender is dropped, and
+/// return once its connections have ended ([`let_connections_end`]).
 ///
 /// `merge_mining` is `Some` for Bitcoin Cash, where every allocated job token
 /// carries the AuxPoW commitment output. Bitcoin passes `None`. `mining` is
@@ -128,6 +134,7 @@ pub(crate) async fn serve<ShutdownSignal>(
     let registry = Arc::new(Mutex::new(
         JobRegistry::new(pool_transactions, merge_mining).with_coinbase_only(takes_coinbase_only),
     ));
+    let mut connections = JoinSet::new();
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -145,7 +152,7 @@ pub(crate) async fn serve<ShutdownSignal>(
                             version_mask: services.version_mask,
                             template_rx: services.template_rx.clone(),
                         });
-                        tokio::spawn(handle_connection(
+                        connections.spawn(handle_connection(
                             stream,
                             peer,
                             permit,
@@ -159,8 +166,23 @@ pub(crate) async fn serve<ShutdownSignal>(
                     Err(accept_error) => error!("Stratum V2 accept failed: {accept_error}"),
                 }
             }
-            _ = shutdown.changed() => return,
+            Some(_) = connections.join_next() => {}
+            _ = shutdown.changed() => break,
         }
+    }
+    drop(listener);
+    let_connections_end(connections).await;
+}
+
+/// Wait until every connection has ended, and cut off the ones that have not
+/// after [`CONNECTIONS_END_WAIT`].
+async fn let_connections_end(mut connections: JoinSet<()>) {
+    let all_ended = async { while connections.join_next().await.is_some() {} };
+    if timeout(CONNECTIONS_END_WAIT, all_ended).await.is_err() {
+        warn!(
+            "Stratum V2 connections did not end within {CONNECTIONS_END_WAIT:?}, cutting off {}",
+            connections.len()
+        );
     }
 }
 
@@ -189,12 +211,12 @@ async fn handle_connection<ShutdownSignal>(
     let mut idle_deadline = Instant::now() + IDLE_TIMEOUT;
     let mut noise = match authority {
         Some(authority) => {
-            match timeout(
-                HANDSHAKE_TIMEOUT,
-                NoiseTransport::accept(&mut stream, &authority),
-            )
-            .await
-            {
+            let handshake = NoiseTransport::accept(&mut stream, &authority);
+            let shaken = tokio::select! {
+                shaken = timeout(HANDSHAKE_TIMEOUT, handshake) => shaken,
+                _ = shutdown.changed() => return,
+            };
+            match shaken {
                 Ok(Ok(transport)) => Some(transport),
                 Ok(Err(handshake_error)) => {
                     debug!("Stratum V2 handshake failed: {handshake_error}");
@@ -251,7 +273,10 @@ async fn handle_connection<ShutdownSignal>(
                 };
                 match handled {
                     Ok(frames) => frames,
-                    Err(_) => break,
+                    Err(reason) => {
+                        debug!("Closing the Stratum V2 connection of {peer}: {reason}");
+                        break;
+                    }
                 }
             }
             prepared = next_template(template_rx.as_mut()) => {
@@ -282,7 +307,7 @@ async fn handle_connection<ShutdownSignal>(
                 },
                 None => frame,
             };
-            if writer.write_all(&wire).await.is_err() {
+            if !write_frame(&mut writer, &wire, &mut shutdown).await {
                 break 'connection;
             }
         }
@@ -294,6 +319,22 @@ async fn handle_connection<ShutdownSignal>(
     }
     if let Some(channels) = channels.as_mut() {
         channels.close_all().await;
+    }
+}
+
+/// Write one frame to the client and return whether the connection goes on.
+///
+/// A client that reads gets its answer although the listener stops. One that
+/// does not read would hold up the stop, so its connection ends.
+async fn write_frame<ShutdownSignal>(
+    writer: &mut (impl AsyncWrite + Unpin),
+    wire: &[u8],
+    shutdown: &mut watch::Receiver<ShutdownSignal>,
+) -> bool {
+    tokio::select! {
+        biased;
+        written = writer.write_all(wire) => written.is_ok(),
+        _ = shutdown.changed() => false,
     }
 }
 

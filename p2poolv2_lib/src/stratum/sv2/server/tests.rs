@@ -2422,3 +2422,180 @@ async fn work_keeps_a_connection_open_for_another_idle_timeout() {
     assert!(!still_open(&connection, &permits).await);
     connection.await.unwrap();
 }
+
+/// A miner hands in a block in the moment of the stop. Its share is with the
+/// node, and its answer with the miner, before serving ends. The `sim` feature
+/// submits no blocks.
+#[cfg(not(feature = "sim"))]
+#[tokio::test]
+async fn a_stop_waits_for_a_share_that_a_miner_has_handed_in() {
+    let bitcoin_node = MockServer::start().await;
+    let (submitted_tx, mut submitted) = mpsc::channel(1);
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            submitted_tx.try_send(()).unwrap();
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(200))
+                .set_body_json(serde_json::json!({"result": null, "error": null, "id": 1}))
+        })
+        .mount(&bitcoin_node)
+        .await;
+    let (ctx, mut emissions, _dirs) = test_bch_stratum_context(&bitcoin_node.uri()).await;
+    let tracker = Arc::clone(&ctx.tracker_handle);
+    let (_template_sender, template_rx) = watch::channel(Some(test_bch_prepared()));
+    let authority = test_sv2_authority();
+    let listener = bind("127.0.0.1", 0).await.unwrap();
+    let address = listener.first_local_addr().unwrap();
+    let (shutdown_sender, shutdown_receiver) = watch::channel(());
+    let server = tokio::spawn(serve(
+        listener,
+        Arc::new(Semaphore::new(1)),
+        PoolTransactionCache::new(),
+        Some(MergeMiningCommitment::empty()),
+        Some(Sv2Mining {
+            ctx,
+            version_mask: DEFAULT_VERSION_MASK,
+            template_rx,
+        }),
+        Some(authority),
+        None,
+        true,
+        shutdown_receiver,
+    ));
+    let mut miner = TestSv2Client::connect(address, authority.public_key).await;
+    miner
+        .send_message(
+            MESSAGE_TYPE_SETUP_CONNECTION,
+            test_sv2_setup(Protocol::MiningProtocol, 0),
+        )
+        .await;
+    miner.receive(MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS).await;
+    let payout = bitcoin::Address::p2pkh(
+        bitcoin::PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    );
+    let identity = encode_payout_address(&payout, BchShareNetwork::Regtest).unwrap();
+    miner
+        .send_message(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            OpenExtendedMiningChannel {
+                request_id: 1,
+                user_identity: identity.as_str().try_into().unwrap(),
+                nominal_hash_rate: 1.0,
+                max_target: U256::new(&[0xff; 32]).unwrap(),
+                min_extranonce_size: 8,
+            },
+        )
+        .await;
+    let mut opened_payload = miner
+        .receive(MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS)
+        .await;
+    let opened = OpenExtendedMiningChannelSuccess::from_bytes(&mut opened_payload).unwrap();
+    let mut job_payload = miner.receive(MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB).await;
+    let job = NewExtendedMiningJob::from_bytes(&mut job_payload).unwrap();
+    let tracked = tracker.get_job(tracker.get_latest_job_id()).unwrap();
+    let extranonce_prefix = hex::encode(opened.extranonce_prefix.as_bytes());
+    let found = crate::test_utils::solve_job(&tracked, &extranonce_prefix, "0000000000000000");
+
+    miner
+        .send_message(
+            MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED,
+            SubmitSharesExtended {
+                channel_id: opened.channel_id,
+                sequence_number: 1,
+                job_id: job.job_id,
+                nonce: found.header.nonce,
+                ntime: found.header.time,
+                version: job.version,
+                extranonce: B032::new(&[0; 8]).unwrap(),
+            },
+        )
+        .await;
+    submitted.recv().await.unwrap();
+    shutdown_sender.send(()).unwrap();
+    timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(emissions.try_recv().unwrap().header, found.header);
+    miner.receive(MESSAGE_TYPE_SUBMIT_SHARES_SUCCESS).await;
+}
+
+/// It has ten seconds to begin its handshake, and a stop does not wait for that.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_client_that_says_nothing() {
+    let listener = bind("127.0.0.1", 0).await.unwrap();
+    let address = listener.first_local_addr().unwrap();
+    let permits = Arc::new(Semaphore::new(1));
+    let (shutdown_sender, shutdown_receiver) = watch::channel(());
+    let server = tokio::spawn(serve(
+        listener,
+        Arc::clone(&permits),
+        PoolTransactionCache::new(),
+        None,
+        None,
+        Some(test_sv2_authority()),
+        None,
+        true,
+        shutdown_receiver,
+    ));
+    let _silent = TcpStream::connect(address).await.unwrap();
+    while permits.available_permits() == 1 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    shutdown_sender.send(()).unwrap();
+    timeout(Duration::from_secs(1), server)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(permits.available_permits(), 1, "its connection has ended");
+}
+
+/// A client that reads gets its answer although the stop has come.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_client_that_does_not_read() {
+    let (mut writer, _unread) = tokio::io::duplex(4);
+    let (shutdown_sender, mut shutdown) = watch::channel(());
+    shutdown_sender.send(()).unwrap();
+
+    assert!(write_frame(&mut writer, &[1; 4], &mut shutdown).await);
+    let goes_on = timeout(
+        Duration::from_secs(1),
+        write_frame(&mut writer, &[2; 4], &mut shutdown),
+    );
+    assert!(!goes_on.await.unwrap());
+}
+
+/// A connection has five seconds to end.
+#[tokio::test(start_paused = true)]
+async fn a_stop_cuts_off_a_connection_that_does_not_end() {
+    let (log, _guard) = TestLog::capture();
+    let almost_late = CONNECTIONS_END_WAIT - Duration::from_millis(1);
+    let mut slow = JoinSet::new();
+    slow.spawn(tokio::time::sleep(almost_late));
+    let began = Instant::now();
+
+    let_connections_end(slow).await;
+
+    assert_eq!(began.elapsed(), almost_late);
+    assert_eq!(log.text(), "");
+
+    let held = Arc::new(());
+    let holds = Arc::clone(&held);
+    let mut stuck = JoinSet::new();
+    stuck.spawn(async move {
+        let _holds = holds;
+        future::pending().await
+    });
+    let began = Instant::now();
+
+    let_connections_end(stuck).await;
+    tokio::task::yield_now().await;
+
+    assert_eq!(began.elapsed(), CONNECTIONS_END_WAIT);
+    assert!(log.text().contains("within 5s, cutting off 1"));
+    assert_eq!(Arc::strong_count(&held), 1, "its work has ended");
+}

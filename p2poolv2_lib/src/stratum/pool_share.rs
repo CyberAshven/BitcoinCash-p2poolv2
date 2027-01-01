@@ -383,7 +383,13 @@ async fn emit_share_chain_share(
             weak_shares: Arc::clone(&job.weak_shares),
         })
         .await
-        .map_err(|e| Error::SubmitFailure(format!("Failed to send share to store: {e}")))?;
+        .map_err(|closed| {
+            error!(
+                "A share that a miner found is lost, this node stores no more: {}",
+                pool_share.block_hash
+            );
+            Error::SubmitFailure(format!("Failed to send share to store: {closed}"))
+        })?;
     if !job.weak_shares.is_empty() {
         let _ = stratum_context
             .metrics

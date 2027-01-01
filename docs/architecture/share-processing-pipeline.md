@@ -371,6 +371,8 @@ described above.
   emits `OrganiseEvent::Block` for confirmed promotion and broadcasts to peers
   after validation succeeds, and `OrganiseEvent::InvalidBlock` when validation
   fails with `FailureKind::Consensus`.
+- On a stop it takes no more shares, stores those that are still in its channel
+  and ends ([Shutdown](async-flow.md))
 
 ### handle_stratum_share (`shares/handle_stratum_share.rs`)
 - Async function that processes emissions. An `Emission` always carries a

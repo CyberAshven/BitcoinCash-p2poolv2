@@ -414,6 +414,7 @@ mod sv1;
 
 impl StratumServer {
     /// Start the Stratum server, accepting connections and spawning handlers.
+    /// Returns after a stop, once the miners' connections have ended.
     pub async fn start(
         &mut self,
         ready_tx: Option<oneshot::Sender<()>>,
@@ -460,6 +461,7 @@ impl StratumServer {
         // The SV2 listener stops when this sender sends or is dropped, which
         // happens when the accept loop below ends for any reason.
         let (sv2_stop_sender, sv2_stop_receiver) = watch::channel(());
+        let mut sv2_server = None;
         if let Some(sv2) = self.sv2.take() {
             let sv2_listener = sv2::bind(&self.hostname, sv2.port).await.map_err(
                 |bind_error| -> Box<dyn std::error::Error + Send> {
@@ -480,7 +482,7 @@ impl StratumServer {
                 version_mask: self.version_mask,
                 template_rx: template_rx.clone(),
             };
-            tokio::spawn(sv2::serve(
+            sv2_server = Some(tokio::spawn(sv2::serve(
                 sv2_listener,
                 Arc::clone(&connection_semaphore),
                 sv2.pool_transactions,
@@ -490,7 +492,7 @@ impl StratumServer {
                 sv2.anchor_weights,
                 sv2.takes_coinbase_only,
                 sv2_stop_receiver,
-            ));
+            )));
         }
 
         if let Some(ready_tx) = ready_tx {
@@ -518,6 +520,11 @@ impl StratumServer {
             info!("Shutdown signal received");
         }
         let _ = sv2_stop_sender.send(());
+        if let Some(sv2_server) = sv2_server
+            && let Err(failure) = sv2_server.await
+        {
+            error!("The Stratum V2 server failed: {failure}");
+        }
         Ok(())
     }
 
@@ -696,5 +703,81 @@ impl StratumContext {
             now,
         )
         .max(0) as u64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounting::stats::metrics::spawn_test_metrics_handle;
+    use crate::stratum::work::tracker::start_tracker_actor;
+    use crate::test_utils::{setup_test_chain_store_handle, test_sv2_authority};
+    use std::io::Read;
+    use std::time::Duration;
+
+    /// The node stops after this, and takes no more shares then.
+    #[tokio::test]
+    async fn the_server_ends_after_its_last_connection() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = free.local_addr().unwrap();
+        drop(free);
+        let (chain_store_handle, _store_dir) = setup_test_chain_store_handle(true).await;
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let builder = StratumServerBuilder::default()
+            .hostname("127.0.0.1".to_string())
+            .start_difficulty(1)
+            .minimum_difficulty(1)
+            .maximum_difficulty(None)
+            .network(bitcoin::Network::Regtest)
+            .version_mask(0)
+            .wait_for_chain_sync(false)
+            .shutdown_rx(shutdown_rx)
+            .emissions_tx(mpsc::channel(1).0)
+            .pplns_shares_tx(mpsc::channel(1).0)
+            .chain_store_handle(chain_store_handle)
+            .sv2(Some(Sv2Listener {
+                port: address.port(),
+                pool_transactions: PoolTransactionCache::new(),
+                merge_mining: None,
+                authority: Some(test_sv2_authority()),
+                anchor_weights: None,
+                takes_coinbase_only: true,
+            }));
+        #[cfg(feature = "stratum-v1")]
+        let builder = builder.connections_handle(ClientConnectionsHandle::default());
+        let mut server = builder.build().await.unwrap();
+        let bitcoin_node = BitcoinRpcConfig {
+            url: "http://127.0.0.1:1".to_string(),
+            username: String::new(),
+            password: String::new(),
+        };
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let (_template_tx, template_rx) = watch::channel(None);
+        let serving = server.start(
+            Some(ready_tx),
+            start_tracker_actor(),
+            bitcoin_node,
+            spawn_test_metrics_handle(),
+            template_rx,
+        );
+        tokio::pin!(serving);
+        let connects = async {
+            ready_rx.await.unwrap();
+            let miner = std::net::TcpStream::connect(address).unwrap();
+            miner.set_nonblocking(true).unwrap();
+            //* The server takes the connection meanwhile.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            miner
+        };
+        let mut miner = tokio::select! {
+            miner = connects => miner,
+            _ = &mut serving => panic!("nobody has stopped the server"),
+        };
+
+        shutdown_tx.send(()).unwrap();
+        assert!(serving.await.is_ok());
+
+        let end = miner.read(&mut [0; 1]);
+        assert_eq!(end.expect("the connection is still open"), 0);
     }
 }
