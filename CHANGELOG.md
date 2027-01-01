@@ -1415,6 +1415,12 @@ genesis re-pin.
 
 ### Fixed
 
+- Stratum V2: the payout outputs of a job token are built outside the job
+  registry's lock, and the answer to one message is written before the
+  connection's next message is handled. When 4,096 job tokens are given out,
+  a further client gets one and the connection that holds the most gives one
+  up. Transactions for a declaration whose token is gone are answered with
+  `DeclareMiningJob.Error`, and the connection stays open.
 - The node's own pages mark a share as a block only when BCHN accepted that
   block, as the WASM dashboard does. They marked every share whose header met
   the target it claims: at a test network's minimum difficulty, nearly every
