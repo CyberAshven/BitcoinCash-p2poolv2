@@ -2807,10 +2807,10 @@ mod tests {
         BCH_TRANSFER_SCRIPT_PUBKEY, NEWEST_SHARE_VERSION, PUBKEY_2G, PUBKEY_3G, PUBKEY_4G,
         PUBKEY_5G, PUBKEY_G, SHARE_VERSION_BEFORE_NEWEST, TEST_COINBASE_NSECS,
         TRADE_BUYER_SECRET_KEY, TRADE_SECRET, TRADE_SELLER_SECRET_KEY, TestShareBlockBuilder,
-        build_block_from_work_components, build_test_share_paying, genesis_for_tests,
-        give_with_a_signed_line, load_share_headers_test_data, make_test_address,
-        parse_address_from_string, setup_pool_difficulty_mocks, test_coinbase_transaction,
-        test_weak_share_on, token_share_header_after_mainnet_switch,
+        build_block_from_work_components, build_mined_test_share_paying, build_test_share_paying,
+        genesis_for_tests, give_with_a_signed_line, load_share_headers_test_data,
+        make_test_address, parse_address_from_string, setup_pool_difficulty_mocks,
+        test_coinbase_transaction, test_weak_share_on, token_share_header_after_mainnet_switch,
     };
     use crate::utils::time_provider::TestTimeProvider;
     use bitcoin::Address;
@@ -3421,6 +3421,107 @@ mod tests {
             .unwrap();
     }
 
+    /// `validate_share_block` asks the rules of a share about its uncles too: a
+    /// whole share with its proof of work passes, and with an uncle that
+    /// switched version before the vote allowed it is refused.
+    #[test]
+    fn validate_share_block_reads_the_headers_of_uncles() {
+        let easiest = CompactTarget::from_consensus(0x207f_ffff);
+        let payout = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x22; 20]),
+            Network::Regtest,
+        ));
+        let parent = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+            .bits(easiest)
+            .build()
+            .header;
+        let verdict_with_an_uncle_after = |version: u32| {
+            let uncle_parent = TestShareBlockBuilder::new()
+                .share_owner(ShareOwner::CashP2pkh([0x44; 20]))
+                .share_version(ShareVersion {
+                    version,
+                    ..NEWEST_SHARE_VERSION
+                })
+                .build()
+                .header;
+            let uncle = TestShareBlockBuilder::new()
+                .share_owner(ShareOwner::CashP2pkh([0x55; 20]))
+                .prev_share_blockhash(uncle_parent.block_hash().to_string())
+                .build()
+                .header;
+            let base = TestShareBlockBuilder::new()
+                .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+                .payout_address(payout.clone())
+                .prev_share_blockhash(parent.block_hash().to_string())
+                .uncles(vec![uncle.block_hash()])
+                .bits(easiest)
+                .build();
+            let weights = PplnsWeights::without_levels(HashMap::from([(payout.clone(), 1u128)]));
+            let nephew = build_mined_test_share_paying(base, &weights, 5_000_000_000, None);
+
+            let asert_parent = AsertParent::from_header(&parent, 10, parent.time);
+            let stored_parent = parent.clone();
+            let parent_hash = parent.block_hash();
+            let uncle_hash = uncle.block_hash();
+            let mut chain_store_handle = ChainStoreHandle::default();
+            chain_store_handle
+                .expect_has_status()
+                .returning(|_, _| false);
+            chain_store_handle
+                .expect_get_asert_parent()
+                .with(eq(parent_hash))
+                .returning(move |_| Ok(asert_parent));
+            chain_store_handle
+                .expect_get_share_header()
+                .with(eq(parent_hash))
+                .returning(move |_| Ok(stored_parent.clone()));
+            chain_store_handle
+                .expect_get_block_metadata()
+                .with(eq(parent_hash))
+                .returning(|_| Ok(metadata_at_height(10)));
+            chain_store_handle
+                .expect_get_block_metadata()
+                .with(eq(uncle_parent.block_hash()))
+                .returning(|_| Ok(metadata_at_height(9)));
+            chain_store_handle
+                .expect_get_share_header()
+                .with(eq(uncle_parent.block_hash()))
+                .returning(move |_| Ok(uncle_parent.clone()));
+            chain_store_handle
+                .expect_get_share_header()
+                .with(eq(uncle_hash))
+                .returning(move |_| Ok(uncle.clone()));
+            chain_store_handle
+                .expect_get_block_metadata_batch()
+                .withf(move |hashes| hashes == [parent_hash, uncle_hash])
+                .returning(move |_| {
+                    Ok(vec![
+                        (parent_hash, metadata_at_height(10)),
+                        (uncle_hash, metadata_at_height(10)),
+                    ])
+                });
+            chain_store_handle
+                .expect_share_block_exists()
+                .with(eq(uncle_hash))
+                .returning(|_| true);
+            let mut pool_difficulty = PoolDifficulty::default();
+            pool_difficulty
+                .expect_calculate_target_clamped()
+                .returning(move |_| easiest);
+            validator_with(pool_difficulty)
+                .for_chain(Chain::BitcoinCash)
+                .with_target_ceiling(easiest)
+                .validate_share_block(&nephew, &chain_store_handle)
+        };
+
+        verdict_with_an_uncle_after(MAX_SUPPORTED_SHARE_VERSION).unwrap();
+        let error = verdict_with_an_uncle_after(SHARE_VERSION_BEFORE_NEWEST).unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(error.to_string().contains("Uncle"), "{error}");
+        assert!(error.to_string().contains("vote depth"), "{error}");
+    }
+
     /// A share this node mined goes from stratum to the validation worker, so
     /// `validate_share_block` runs every check itself. A whole token share with
     /// its proof of work, on mainnet after the one-minute switch, passes them
@@ -3449,18 +3550,7 @@ mod tests {
         base.header.bitcoin_height = token_header.bitcoin_height;
         let tokens = token_header.merge_mining_commitment();
         let weights = PplnsWeights::without_levels(HashMap::from([(payout, 1u128)]));
-        // About every other nonce meets regtest's easiest target.
-        let share = (0u32..)
-            .map(|nonce| {
-                let mut mined = base.clone();
-                mined.header.bitcoin_header.nonce = nonce;
-                build_test_share_paying(mined, &weights, 5_000_000_000, Some(tokens))
-            })
-            .find(|share| {
-                let hash = share.header.bitcoin_header.block_hash();
-                Target::from_compact(easiest).is_met_by(hash)
-            })
-            .unwrap();
+        let share = build_mined_test_share_paying(base, &weights, 5_000_000_000, Some(tokens));
 
         let verdict_before_a_block_after = |next_interval: i64| {
             let known_prev = KnownBchHeader {

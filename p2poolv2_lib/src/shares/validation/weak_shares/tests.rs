@@ -12,21 +12,24 @@ use crate::shares::bch_carried_headers::accept_carried;
 use crate::shares::bch_headers::KnownBchHeader;
 use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
 use crate::shares::coinbase_proof::CoinbaseProof;
+use crate::shares::share_version::ShareVersion;
 use crate::shares::validation::{FailureKind, ShareValidator};
 use crate::shares::weak::{
     GENESIS_WEAK_RATIO, WEAK_DEPTH, WEAK_RATIO_MAX, WEAK_RATIO_UNIT, WeakSummary, next_weak_ratio,
 };
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 use crate::test_utils::{
-    TestShareBlockBuilder, TestWeakShare, build_test_share_paying, build_test_weak_share,
-    build_test_weak_share_paying, build_test_weak_share_wanting, confirm_test_block,
-    setup_test_chain_store_handle,
+    NEWEST_SHARE_VERSION, SHARE_VERSION_BEFORE_NEWEST, TestShareBlockBuilder, TestWeakShare,
+    build_test_share_paying, build_test_weak_share, build_test_weak_share_paying,
+    build_test_weak_share_wanting, confirm_test_block, setup_test_chain_store_handle,
+    token_share_header_after_mainnet_switch,
 };
 use crate::utils::time_provider::TestTimeProvider;
 use bitcoin::block::{self, Header};
 use bitcoin::consensus::{deserialize, serialize};
 use bitcoin::hashes::{Hash, sha256d};
 use bitcoin::{Address, CompactTarget, Network, PubkeyHash, TxMerkleNode, Work};
+use mockall::predicate::eq;
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
 use std::time::{Duration, UNIX_EPOCH};
@@ -675,6 +678,169 @@ fn a_weak_share_from_a_job_above_the_minimum_is_refused() {
 
     assert_eq!(error.kind, FailureKind::Consensus);
     assert!(error.message.contains("jobs at the minimum"), "{error}");
+}
+
+/// A weak share that switched version before the vote allowed it gets no
+/// credit: no node accepts a full share of that job either.
+#[test]
+fn a_weak_share_the_version_vote_refuses_is_invalid() {
+    let parent = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
+        .share_version(ShareVersion {
+            version: SHARE_VERSION_BEFORE_NEWEST,
+            ..NEWEST_SHARE_VERSION
+        })
+        .bits(CompactTarget::from_consensus(EASY))
+        .build()
+        .header;
+    let parent_hash = parent.block_hash();
+    let weak_share = build_test_weak_share(TestWeakShare {
+        parent_hash,
+        bits: CompactTarget::from_consensus(HARD),
+        minimum: CompactTarget::from_consensus(HARD),
+        weak_ratio: next_weak_ratio(WEAK_RATIO_MAX, 0, 0),
+        distribution: &HashMap::from([(
+            PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x55; 20]),
+                Network::Regtest,
+            )),
+            1u128,
+        )]),
+        time: WEAK_TIME,
+        nonce: 1,
+    });
+    let mut pool_difficulty = MockPoolDifficulty::default();
+    pool_difficulty
+        .expect_calculate_target_clamped()
+        .returning(|_| CompactTarget::from_consensus(HARD));
+    let mut store = MockChainStoreHandle::default();
+    let asert_parent = AsertParent::from_header(&parent, 0, 0);
+    store
+        .expect_get_asert_parent()
+        .with(eq(parent_hash))
+        .returning(move |_| Ok(asert_parent));
+    store
+        .expect_get_share_header()
+        .with(eq(parent_hash))
+        .returning(move |_| Ok(parent.clone()));
+    store
+        .expect_get_block_metadata()
+        .with(eq(parent_hash))
+        .returning(|_| {
+            Ok(BlockMetadata {
+                expected_height: Some(0),
+                chain_work: Work::from_le_bytes([0u8; 32]),
+                status: Status::BlockValid,
+                chain: ChainMembership::Confirmed,
+            })
+        });
+    let validator = DefaultShareValidator::new(pool_difficulty)
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(EASY));
+
+    let error = validator
+        .validate_weak_share_header(&weak_share, &store)
+        .unwrap_err();
+
+    assert_eq!(error.kind(), FailureKind::Consensus);
+    assert!(error.to_string().contains("vote depth"), "{error}");
+}
+
+/// A weak share with tokens is held to the band after its own BCH prev, as a
+/// full share is: it passes on a prev whose next block is a one-minute one,
+/// and is refused where the next block is a ten-minute one.
+#[test]
+fn a_weak_share_outside_its_token_band_is_invalid() {
+    let (token_header, one_minute) = token_share_header_after_mainnet_switch();
+    let parent = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
+        .bits(CompactTarget::from_consensus(EASY))
+        .build()
+        .header;
+    let parent_hash = parent.block_hash();
+    let distribution = HashMap::from([(
+        PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x55; 20]),
+            Network::Regtest,
+        )),
+        1u128,
+    )]);
+    let without_tokens = build_test_weak_share(TestWeakShare {
+        parent_hash,
+        bits: CompactTarget::from_consensus(HARD),
+        minimum: CompactTarget::from_consensus(HARD),
+        weak_ratio: next_weak_ratio(WEAK_RATIO_MAX, 0, 0),
+        distribution: &distribution,
+        time: WEAK_TIME,
+        nonce: 1,
+    });
+    let mut base = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+        .build();
+    base.header = without_tokens.header;
+    base.header.bitcoin_header = token_header.bitcoin_header;
+    base.header.bitcoin_height = token_header.bitcoin_height;
+    let built = build_test_share_paying(
+        base,
+        &PplnsWeights::without_levels(distribution),
+        5_000_000_000,
+        Some(token_header.merge_mining_commitment()),
+    );
+    let weak_share = WeakShare {
+        header: built.header,
+        coinbase_script_sig: built.bitcoin_coinbase.input[0].script_sig.clone(),
+        coinbase_value: 5_000_000_000,
+        merkle_branch: Vec::new(),
+    };
+
+    let verdict_before_a_block_after = |next_interval: i64| {
+        let known_prev = KnownBchHeader {
+            height: weak_share.header.bitcoin_height as u32 - 1,
+            header: weak_share.header.bitcoin_header,
+            ticks: one_minute.ticks,
+            next_interval,
+        };
+        let mut pool_difficulty = MockPoolDifficulty::default();
+        pool_difficulty
+            .expect_calculate_target_clamped()
+            .returning(|_| CompactTarget::from_consensus(HARD));
+        let asert_parent = AsertParent::from_header(&parent, 0, 0);
+        let stored_parent = parent.clone();
+        let mut store = MockChainStoreHandle::default();
+        store
+            .expect_get_asert_parent()
+            .with(eq(parent_hash))
+            .returning(move |_| Ok(asert_parent));
+        store
+            .expect_get_share_header()
+            .with(eq(parent_hash))
+            .returning(move |_| Ok(stored_parent.clone()));
+        store
+            .expect_get_block_metadata()
+            .with(eq(parent_hash))
+            .returning(|_| {
+                Ok(BlockMetadata {
+                    expected_height: Some(0),
+                    chain_work: Work::from_le_bytes([0u8; 32]),
+                    status: Status::BlockValid,
+                    chain: ChainMembership::Confirmed,
+                })
+            });
+        store
+            .expect_get_bch_header()
+            .with(eq(token_header.bitcoin_header.prev_blockhash))
+            .returning(move |_| Ok(Some(known_prev)));
+        DefaultShareValidator::new(pool_difficulty)
+            .for_chain(Chain::BitcoinCash)
+            .with_target_ceiling(CompactTarget::from_consensus(EASY))
+            .with_bitcoin_cash_network(Some(BitcoinCashNetwork::Mainnet))
+            .validate_weak_share_header(&weak_share, &store)
+    };
+
+    verdict_before_a_block_after(one_minute.next_interval).unwrap();
+    let error = verdict_before_a_block_after(600).unwrap_err();
+    assert_eq!(error.kind(), FailureKind::Consensus);
+    assert!(error.to_string().contains("easier"), "{error}");
 }
 
 #[test]

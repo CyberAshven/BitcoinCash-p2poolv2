@@ -559,24 +559,24 @@ fn band_candidates(computed: U256) -> Vec<CompactTarget> {
     candidates
 }
 
-/// The header gate and the SAFA covenant give one verdict on every candidate
+/// The pinned switch and the SAFA covenant give one verdict on every candidate
 /// around `asert`'s target for a header at `height` dated `time`. Returns
 /// how many were compared.
-fn gate_and_covenant_agree(asert: &BchAsert, safa: &SafaBand, height: u32, time: u32) -> usize {
+fn pins_and_covenant_agree(asert: &BchAsert, safa: &SafaBand, height: u32, time: u32) -> usize {
     let computed = asert.next_target_at(height - 1, time).unwrap();
     let candidates = band_candidates(computed);
     let mut verdicts = [0, 0];
     for bits in &candidates {
-        let gate = asert
+        let passes = asert
             .check_header_bits(*bits, time, u64::from(height), None)
             .is_ok();
         assert_eq!(
-            gate,
+            passes,
             safa.accepts(*bits, time, height),
             "{:#010x} at height {height}, time {time}",
             bits.to_consensus()
         );
-        verdicts[usize::from(gate)] += 1;
+        verdicts[usize::from(passes)] += 1;
     }
     // The candidates straddle the band: some pass and, unless the band
     // reaches both clamps, some fail.
@@ -635,7 +635,7 @@ fn header_band_matches_the_safa_tool() {
             ]);
         }
         for (height, time) in headers {
-            checked += gate_and_covenant_agree(&asert, &safa, height, time);
+            checked += pins_and_covenant_agree(&asert, &safa, height, time);
         }
         for (parent_height, parent_hex, child_hex) in pairs {
             let (parent, child) = real_pair(parent_hex, child_hex);
@@ -656,11 +656,11 @@ fn header_band_matches_the_safa_tool() {
     assert!(checked > 500, "{checked}");
 }
 
-/// The SAFA covenant is compiled with the header gate's own numbers: each
-/// network's anchor, half-life and band, and the switch the gate pins.
+/// The SAFA covenant is compiled with this library's own numbers: each
+/// network's anchor, half-life and band, and the switch `BchAsert` pins.
 /// Pinning a switch in one and not the other fails here.
 #[test]
-fn the_safa_covenant_pins_the_switches_the_header_gate_pins() {
+fn the_safa_covenant_pins_the_switches_this_library_pins() {
     for (asert, network) in [
         (BchAsert::MAINNET, "mainnet"),
         (BchAsert::CHIPNET, "chipnet"),
@@ -708,12 +708,12 @@ fn the_safa_covenant_pins_the_switches_the_header_gate_pins() {
 
 /// Every real chipnet block around the one-minute activation, dated from
 /// two hours before to two hours after its own time, with its own nBits,
-/// the proof-of-work limit's and the block before's: the header gate
-/// without a known parent and the SAFA covenant give one verdict, and both
+/// the proof-of-work limit's and the block before's: the pinned switch,
+/// without a known parent, and the SAFA covenant give one verdict, and both
 /// take each block as it was mined. So do they on heights and nBits either
 /// refuses outright.
 #[test]
-fn the_safa_covenant_band_is_the_header_gates_around_chipnets_activation() {
+fn the_safa_covenant_band_is_the_pinned_one_around_chipnets_activation() {
     let chipnet = BchAsert::CHIPNET;
     let safa = SafaBand::for_network("chipnet");
     let mut checked = 0;
@@ -724,19 +724,19 @@ fn the_safa_covenant_band_is_the_header_gates_around_chipnets_activation() {
             let time = (i64::from(block_time) + skew) as u32;
             for bits in [block_bits, BCH_POW_LIMIT_BITS, previous_bits] {
                 let bits = CompactTarget::from_consensus(bits);
-                let gate = chipnet
+                let passes = chipnet
                     .check_header_bits(bits, time, u64::from(height), None)
                     .is_ok();
                 assert_eq!(
-                    gate,
+                    passes,
                     safa.accepts(bits, time, height),
                     "block {height} at {skew} s with {:#010x}",
                     bits.to_consensus()
                 );
                 if skew == 0 && bits.to_consensus() == block_bits {
-                    assert!(gate, "block {height} as mined");
+                    assert!(passes, "block {height} as mined");
                 }
-                refused_after_the_switch += usize::from(!gate && height > 332_450);
+                refused_after_the_switch += usize::from(!passes && height > 332_450);
                 checked += 1;
             }
         }
@@ -761,15 +761,15 @@ fn the_safa_covenant_band_is_the_header_gates_around_chipnets_activation() {
     }
 }
 
-/// Mainnet's switch block is not pinned yet. Pinned in both, the gate and
-/// the covenant count the same ticks there too, on mainnet's narrow band
+/// Mainnet's switch block is not pinned yet. Pinned in both, this library
+/// and the covenant count the same ticks there too, on mainnet's narrow band
 /// (half to 1.05 times): the last ten-minute header, the first with a
 /// 60-tick interval, the first on a 60-tick parent and later ones, on
 /// schedule and off it.
 #[test]
-fn a_pinned_mainnet_switch_gives_the_gate_and_the_safa_covenant_one_band() {
+fn a_pinned_mainnet_switch_gives_this_library_and_the_safa_covenant_one_band() {
     let switch_height = 1_000_000;
-    let gate = BchAsert {
+    let pinned = BchAsert {
         tick_schedule: BchAsert::MAINNET
             .tick_schedule
             .with_switch(IntervalSwitch {
@@ -788,8 +788,8 @@ fn a_pinned_mainnet_switch_gives_the_gate_and_the_safa_covenant_one_band() {
     });
     // A header dated `late` seconds after the ASERT schedule of its parent.
     let dated = |height: u32, late: i64| {
-        (gate.anchor_parent_time + gate.tick_schedule.ticks(height - 1)
-            - i64::from(gate.anchor_height) * BCH_BLOCK_SPACING
+        (pinned.anchor_parent_time + pinned.tick_schedule.ticks(height - 1)
+            - i64::from(pinned.anchor_height) * BCH_BLOCK_SPACING
             + BCH_BLOCK_SPACING
             + late) as u32
     };
@@ -802,32 +802,32 @@ fn a_pinned_mainnet_switch_gives_the_gate_and_the_safa_covenant_one_band() {
         switch_height + 50_000,
     ] {
         for late in [-86_400, -7_200, 0, 600, 172_800] {
-            checked += gate_and_covenant_agree(&gate, &safa, height, dated(height, late));
+            checked += pins_and_covenant_agree(&pinned, &safa, height, dated(height, late));
         }
     }
     assert!(checked > 500, "{checked}");
     // On schedule the first one-minute header's target is ten times the
     // anchor's, in both.
     let first = dated(switch_height + 1, 0);
-    let ten_times = get_compact(set_compact(gate.anchor_bits).unwrap() * U256::from(10u64));
-    assert_eq!(gate.next_bits_at(switch_height, first), Some(ten_times));
+    let ten_times = get_compact(set_compact(pinned.anchor_bits).unwrap() * U256::from(10u64));
+    assert_eq!(pinned.next_bits_at(switch_height, first), Some(ten_times));
     assert!(safa.accepts(ten_times, first, switch_height + 1));
     assert!(!safa.accepts(
-        CompactTarget::from_consensus(gate.anchor_bits),
+        CompactTarget::from_consensus(pinned.anchor_bits),
         first,
         switch_height + 1
     ));
     // Unpinned, as mainnet is today, both take the anchor's own target there.
     let unpinned = SafaBand::for_network("mainnet");
     assert!(unpinned.accepts(
-        CompactTarget::from_consensus(gate.anchor_bits),
+        CompactTarget::from_consensus(pinned.anchor_bits),
         first,
         switch_height + 1
     ));
     assert!(
         BchAsert::MAINNET
             .check_header_bits(
-                CompactTarget::from_consensus(gate.anchor_bits),
+                CompactTarget::from_consensus(pinned.anchor_bits),
                 first,
                 u64::from(switch_height) + 1,
                 None
