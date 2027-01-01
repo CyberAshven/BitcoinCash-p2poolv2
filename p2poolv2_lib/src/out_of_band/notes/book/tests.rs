@@ -579,7 +579,7 @@ fn a_key_that_used_up_its_tickets_is_not_remembered() {
 }
 
 /// One key has one entry in the list of keys without work, pointing at the
-/// peer that announced it last; a peer that leaves is forgotten.
+/// peer that announced it last.
 #[test]
 fn one_key_has_one_entry_in_the_workless_list() {
     let mut pool = Pool::with_work(Vec::new());
@@ -588,9 +588,31 @@ fn one_key_has_one_entry_in_the_workless_list() {
     let note = note(&payload, 1, 5_000);
     assert_eq!(pool.note(peers[0], &note), Vec::new());
     assert_eq!(pool.note(peers[1], &note), Vec::new());
-    pool.book.on_peer_left(peers[0], pool.now);
     pool.book
         .on_work(ShareWork::of([(hash_of(1), 100)]), pool.now);
+    assert_eq!(
+        pool.book.take_actions(),
+        vec![Action::Send(peers[1], OutOfBandMessage::GetNotes)]
+    );
+}
+
+/// A workless key's entry leaves the list when its peer leaves.
+#[test]
+fn a_workless_entry_leaves_when_its_peer_leaves() {
+    let mut pool = Pool::with_work(Vec::new());
+    let peers = pool.peers(2);
+    let payload = payload(1);
+    let first = note_by_key(&payload, &many_key(0), 5_000);
+    let second = note(&payload, 1, 5_000);
+    assert_eq!(pool.note(peers[0], &first), Vec::new());
+    pool.book.on_peer_left(peers[0], pool.now);
+    pool.book.on_peer_joined(peers[0], false, pool.now);
+    pool.actions();
+    assert_eq!(pool.note(peers[1], &second), Vec::new());
+    pool.book.on_work(
+        ShareWork::of([(many_key(0).pubkey_hash(), 100), (hash_of(1), 100)]),
+        pool.now,
+    );
     assert_eq!(
         pool.book.take_actions(),
         vec![Action::Send(peers[1], OutOfBandMessage::GetNotes)]

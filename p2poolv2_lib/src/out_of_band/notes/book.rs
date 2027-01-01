@@ -959,7 +959,7 @@ impl NoteBook {
         if became_ready {
             self.ask_every_peer(now);
         }
-        let mut asked_peers: Vec<PeerId> = Vec::new();
+        let mut asked_peers: Vec<PeerId> = Vec::with_capacity(self.workless.len());
         while let Some((key, peer)) = self.workless.pop_front() {
             if !became_ready && self.work.worth(&key) > 0 && !asked_peers.contains(&peer) {
                 self.ask(peer, now);
