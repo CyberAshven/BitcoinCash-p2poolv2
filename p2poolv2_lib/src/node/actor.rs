@@ -83,7 +83,7 @@ use std::ops::ControlFlow;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 use tracing::{debug, error, info};
 
 /// NodeHandle provides an interface to interact with a Node running in a separate task
@@ -585,6 +585,37 @@ enum StopReason {
     Fatal,
 }
 
+/// How a worker ended: with its own result, or by a panic or an abort.
+type WorkerExit = Result<(tokio::task::Id, Result<(), String>), tokio::task::JoinError>;
+
+/// End all workers. Returns when none runs any more, with the exits of those
+/// that came to an end of their own meanwhile, such as a failure.
+///
+/// A worker that is aborted while it runs goes on to its next pause, and a
+/// send to a worker that is gone fails without one. So the ones of
+/// `stop_first` end one after the other, each before those it sends to. The
+/// others end together after them.
+async fn stop_workers(
+    workers: &mut JoinSet<Result<(), String>>,
+    stop_first: &[AbortHandle],
+) -> Vec<WorkerExit> {
+    let mut exits = Vec::with_capacity(workers.len());
+    for worker in stop_first {
+        worker.abort();
+        while !worker.is_finished()
+            && let Some(exit) = workers.join_next_with_id().await
+        {
+            exits.push(exit);
+        }
+    }
+    workers.abort_all();
+    while let Some(exit) = workers.join_next_with_id().await {
+        exits.push(exit);
+    }
+    exits.retain(|exit| !matches!(exit, Err(error) if error.is_cancelled()));
+    exits
+}
+
 /// NodeActor runs the Node in a separate task and handles all its events
 struct NodeActor {
     node: Node,
@@ -601,6 +632,11 @@ struct NodeActor {
     /// worker's name for logging, including on a panic (which yields no value).
     workers: JoinSet<Result<(), String>>,
     worker_names: HashMap<tokio::task::Id, &'static str>,
+    /// Workers that send to other workers, each before those it sends to: the
+    /// order in which a stop ends them (`stop_workers`). The validation worker
+    /// is not among them. It and the organise worker send to each other, so
+    /// one has to find the other gone (`hand_to_organise_worker`).
+    stop_first: [AbortHandle; 4],
     /// Confirmed tip seen at the last sync-retry tick (seeded when the loop
     /// starts). The retry is skipped while the confirmed tip keeps moving.
     last_retry_confirmed_tip: Option<BlockHash>,
@@ -856,15 +892,13 @@ impl NodeActor {
             worker_names.insert(watcher_id, "Upgrade watch");
         }
 
-        let organise_worker_id = workers
-            .spawn(async move {
-                organise_worker
-                    .run()
-                    .await
-                    .map_err(|error| error.to_string())
-            })
-            .id();
-        worker_names.insert(organise_worker_id, "Organise worker");
+        let organise_task = workers.spawn(async move {
+            organise_worker
+                .run()
+                .await
+                .map_err(|error| error.to_string())
+        });
+        worker_names.insert(organise_task.id(), "Organise worker");
 
         // Spawn validation worker
         let validation_worker = ValidationWorker::new(
@@ -904,13 +938,11 @@ impl NodeActor {
         )
         .with_depths(ChainDepths::for_chain(chain))
         .with_relay(node.swarm_tx.clone());
-        let block_receiver_id = workers
-            .spawn(async move {
-                block_receiver.run().await;
-                Ok(())
-            })
-            .id();
-        worker_names.insert(block_receiver_id, "Block receiver");
+        let block_receiver_task = workers.spawn(async move {
+            block_receiver.run().await;
+            Ok(())
+        });
+        worker_names.insert(block_receiver_task.id(), "Block receiver");
 
         // Spawn response worker
         let response_worker = ResponseWorker::new(
@@ -923,15 +955,13 @@ impl NodeActor {
             block_receiver_tx_for_response,
             share_validator.clone(),
         );
-        let response_id = workers
-            .spawn(async move {
-                response_worker
-                    .run()
-                    .await
-                    .map_err(|error| error.to_string())
-            })
-            .id();
-        worker_names.insert(response_id, "Response worker");
+        let response_task = workers.spawn(async move {
+            response_worker
+                .run()
+                .await
+                .map_err(|error| error.to_string())
+        });
+        worker_names.insert(response_task.id(), "Response worker");
 
         // Spawn emission worker - turns stratum shares into share blocks
         let emission_worker = EmissionWorker::new(
@@ -940,13 +970,11 @@ impl NodeActor {
             validation_tx_for_emission,
             metrics.clone(),
         );
-        let emission_worker_id = workers
-            .spawn(async move {
-                emission_worker.run().await;
-                Ok(())
-            })
-            .id();
-        worker_names.insert(emission_worker_id, "Emission worker");
+        let emission_task = workers.spawn(async move {
+            emission_worker.run().await;
+            Ok(())
+        });
+        worker_names.insert(emission_task.id(), "Emission worker");
 
         // Bitcoin Cash: rebuild the coinbases of the shares peers relay
         // without their payouts from the window validation reads.
@@ -998,6 +1026,12 @@ impl NodeActor {
                 metrics,
                 workers,
                 worker_names,
+                stop_first: [
+                    response_task,
+                    emission_task,
+                    organise_task,
+                    block_receiver_task,
+                ],
                 last_retry_confirmed_tip: None,
                 share_transaction_relay,
                 weak_share_relay,
@@ -1219,11 +1253,25 @@ impl NodeActor {
     /// Workers are aborted at their current await point; their durable effects
     /// go through the store writer's atomic batches, so nothing is left half
     /// written, and in-memory state is rebuilt on the next start.
+    ///
+    /// The services of the peers send to the workers and end before them. Two
+    /// kinds of tasks are aborted and waited for by nobody. The checks of
+    /// shares only read, and nobody takes their results any more
+    /// (`hand_to_organise_worker`). The wait for the weak shares of a relayed
+    /// share (`share_with_weak_hashes`) still logs an error when it ends in
+    /// the middle of the stop and finds the block receiver or the block
+    /// fetcher gone.
     async fn shut_down(mut self, reason: StopReason) {
         // Keep the peers this node knows, and the ones it holds now as
         // anchors, for its next start.
         self.node.save_peer_book();
-        self.workers.shutdown().await;
+        self.node
+            .request_response_handler
+            .stop_peer_services()
+            .await;
+        for exit in stop_workers(&mut self.workers, &self.stop_first).await {
+            let _ = self.on_worker_exit(exit);
+        }
         match reason {
             StopReason::Requested(reply) => {
                 if reply.send(()).is_err() {
@@ -1464,11 +1512,8 @@ impl NodeActor {
     /// Handle a worker task exiting. A clean exit is logged and the loop
     /// continues on the remaining workers; a fatal error or a panic signals the
     /// stop.
-    fn on_worker_exit(
-        &mut self,
-        joined: Result<(tokio::task::Id, Result<(), String>), tokio::task::JoinError>,
-    ) -> ControlFlow<StopReason> {
-        match joined {
+    fn on_worker_exit(&mut self, exit: WorkerExit) -> ControlFlow<StopReason> {
+        match exit {
             Ok((id, Ok(()))) => {
                 info!("{} stopped cleanly", self.worker_name(id));
                 ControlFlow::Continue(())

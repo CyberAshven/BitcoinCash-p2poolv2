@@ -1331,6 +1331,14 @@ genesis re-pin.
 - On a phone the dashboard no longer runs off the side: the time range buttons
   of the chart go to a line of their own, the search field gives way, and a long
   value such as the trusted share breaks.
+- A node that is stopped in the middle of its work no longer fills the end of
+  its log with errors about a closed channel, such as `Failed to send block to
+  BlockReceiver` or, up to once for each processor thread, `Failed to send
+  validated block to organise worker`. Nothing was wrong: all parts of the node
+  ended in one moment, and the busy ones found the others gone. Each worker now
+  ends before the ones it hands its work to, and a check of a share that
+  finishes later is dropped without an error. A failure during the stop is
+  logged, which it was not.
 - A node restarted in the middle of its first share-chain sync now finishes it.
   With more than 512 shares stored but not yet validated, it confirmed 512 of
   them after every start and then hardly any, and its log filled with

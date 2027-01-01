@@ -66,6 +66,7 @@ fn build_test_handler_parts(
         crate::node::response_worker::create_response_worker_channel();
     let handler = RequestResponseHandler {
         peer_handles: HashMap::new(),
+        peer_services: JoinSet::new(),
         max_requests_per_second: TEST_RATE_LIMIT,
         chain_store_handle,
         swarm_tx,
@@ -991,6 +992,70 @@ async fn test_remove_peer() {
             .peer_knows_block(&peer_id, &block_hash)
     );
     assert!(!handler.peer_handles.contains_key(&peer_id));
+}
+
+/// The set of services holds one for each peer, not one for every peer that
+/// ever connected.
+#[tokio::test]
+async fn services_of_peers_that_left_are_forgotten() {
+    let (swarm_tx, _swarm_rx) = mpsc::channel(32);
+    let mut handler = build_test_handler(ChainStoreHandle::default(), swarm_tx);
+    for _ in 0..3 {
+        let peer_id = PeerId::random();
+        handler.add_peer(peer_id);
+        handler.remove_peer(&peer_id);
+        // The service sees its closed channel and ends
+        tokio::task::yield_now().await;
+    }
+
+    handler.add_peer(PeerId::random());
+
+    assert_eq!(handler.peer_services.len(), 1);
+}
+
+/// A stop waits for a service that is just answering its peer: it comes to its
+/// end while the workers and channels it sends to are still there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_waits_for_the_services_of_the_peers() {
+    let (swarm_tx, mut swarm_rx) = mpsc::channel(32);
+    let (reading_tx, reading_rx) = oneshot::channel();
+    let (go_on_tx, go_on_rx) = std::sync::mpsc::channel::<()>();
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle.expect_clone().return_once(move || {
+        let mut chain_store_handle = ChainStoreHandle::default();
+        // The service reads the store without a pause while the stop comes
+        chain_store_handle.expect_get_share().return_once(move |_| {
+            reading_tx.send(()).unwrap();
+            go_on_rx.recv().unwrap();
+            None
+        });
+        chain_store_handle
+    });
+    let mut handler = build_test_handler(chain_store_handle, swarm_tx);
+    let peer_id = PeerId::random();
+    handler.add_peer(peer_id);
+    let (channel_tx, _channel_rx) = oneshot::channel::<Message>();
+    handler
+        .dispatch_request(
+            peer_id,
+            ConnectionId::new_unchecked(1),
+            Message::GetData(GetData::Block(BlockHash::all_zeros())),
+            channel_tx,
+            &mut MockRequestSender::new(),
+        )
+        .unwrap();
+    reading_rx.await.unwrap();
+
+    tokio::join!(handler.stop_peer_services(), async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        go_on_tx.send(()).unwrap();
+    });
+
+    assert!(matches!(
+        swarm_rx.try_recv(),
+        Ok(SwarmSend::Response(_, Message::NotFound(_)))
+    ));
+    assert!(handler.peer_services.is_empty());
 }
 
 /// A handler of a node whose own chain is where every peer's is, so a
