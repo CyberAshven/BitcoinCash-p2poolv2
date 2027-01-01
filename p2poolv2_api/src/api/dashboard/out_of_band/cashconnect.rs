@@ -2466,16 +2466,20 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn events_that_an_earlier_ticket_has_read_are_ignored() {
-        let (wallet, node) = (Keys::generate(), Keys::generate());
-        let goodbye = json!({
+    /// The message of a wallet whose user has ended the connection.
+    fn goodbye() -> Value {
+        json!({
             "type": "notification",
             "method": "sessionDelete",
             "payload": {},
-        });
+        })
+    }
+
+    #[tokio::test]
+    async fn events_that_an_earlier_ticket_has_read_are_ignored() {
+        let (wallet, node) = (Keys::generate(), Keys::generate());
         let old_time = unix_now() - 5;
-        let read_before = message_at(&wallet, &node, &goodbye, old_time);
+        let read_before = message_at(&wallet, &node, &goodbye(), old_time);
         let sessions = Sessions::default();
         let saved = pairing(&node, &wallet);
         saved.last_event.store(old_time, Ordering::Relaxed);
@@ -2497,6 +2501,31 @@ mod tests {
             let ended = ticket_over(&sessions, saved.clone(), &wallet, stored).await;
             assert_eq!(ended, SHARE_KEY_BLOCKER);
         }
+    }
+
+    /// The clock of this wallet is a minute behind. It would not be heard for a
+    /// minute if a message counted that nobody can read, or one that a stranger
+    /// has copied from the wallet and sent again.
+    #[tokio::test]
+    async fn only_what_the_wallet_says_counts_as_read() {
+        let (wallet, node, stranger) = (Keys::generate(), Keys::generate(), Keys::generate());
+        let (now, behind) = (unix_now(), unix_now() - 60);
+        let node_hex = node.public_key().to_hex();
+        let sealed_by = |sealer: &Keys, sender: &Keys| {
+            let secret = sealer.secret_key().to_secret_hex();
+            build_wallet_event(sender, &node_hex, &secret, &goodbye(), now, None)
+        };
+        let stored = vec![
+            sealed_by(&wallet, &stranger),
+            sealed_by(&stranger, &wallet),
+            message_at(&wallet, &node, &goodbye(), behind),
+        ];
+        let saved = pairing(&node, &wallet);
+
+        let ended = ticket_over(&Sessions::default(), saved.clone(), &wallet, stored).await;
+
+        assert_eq!(ended, "The wallet disconnected the session. (6000)");
+        assert_eq!(saved.last_event.load(Ordering::Relaxed), behind);
     }
 
     #[test]
