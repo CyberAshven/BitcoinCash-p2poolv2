@@ -1299,16 +1299,21 @@ genesis re-pin.
   everybody, the operator too. Eight places are now for the operator's
   transactions alone. When none is left, a connection makes room whose page has
   shown how it ended, or else one that no wallet has answered and whose page
-  nobody has looked at for a minute. Somebody who answers as a wallet, or keeps
-  the pages loaded, can still take the places of other visitors.
+  nobody has looked at for a minute, and last one that ended more than a minute
+  ago and whose page nobody has looked at since. Somebody who answers as a
+  wallet, or keeps the pages loaded, can still take the places of other
+  visitors.
 - WizardConnect works while one of its two relays is down. Wallets use
   `relay.riften.net` and `relay.cauldron.quest`, and the node knew only the
   first.
 - CashConnect wallets can pair with the node. It named the network as
   WalletConnect does (`bch:bitcoincash`), while CashConnect takes the address
   prefix alone, so Cashonize refused every pairing and asked for a wallet on
-  another network. A pairing link also works once more after the wallet's user
-  has declined it.
+  another network. Once a wallet has asked, the page says that the link is used
+  up. It went on showing a link that did nothing after the user had declined it.
+- Every CashConnect pairing of an operator has a key of its own. All their links
+  named the same one, and such a link holds no secret. So somebody who had read
+  that key at the relay could pair before the operator's wallet did.
 - A CashConnect wallet hears when a connection is over. It went on showing
   P2Poolv2 as connected. The operator's pairing stays when the user refuses one
   request, as it does with the other two.

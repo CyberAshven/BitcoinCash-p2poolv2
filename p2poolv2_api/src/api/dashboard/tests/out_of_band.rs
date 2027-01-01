@@ -568,11 +568,10 @@ async fn the_operator_wallet_connection_waits_for_the_share_count() {
     }
 }
 
-/// The relay would hand the answer to the first ticket to the connection of the
-/// second.
-#[tokio::test]
-async fn the_operators_wallet_gets_one_request_after_the_other() {
-    let ((state, mut requests, news, _folders), _silent_proxy) =
+/// A node whose operator can send a transaction, and what has to stay while it
+/// runs: its news, its folders and a proxy that never answers.
+async fn node_for_an_operator() -> (Arc<AppState>, impl Sized) {
+    let ((state, mut requests, news, folders), silent_proxy) =
         build_counted_state(None, Offer::default(), None).await;
     news.tip.send_replace(Some(Tip {
         next_height: 960_005,
@@ -585,19 +584,32 @@ async fn the_operators_wallet_gets_one_request_after_the_other() {
     while service.notes.status().await.unwrap().next_height == 0 {
         tokio::task::yield_now().await;
     }
-    service.walletconnect.keep_for_test().await;
     tokio::spawn(async move {
         while let Some(OutOfBandCmd::Quote { payload, reply }) = requests.recv().await {
             reply.send(Ok(quote_of(&payload, 1_000))).unwrap();
         }
     });
-    let connect = async || {
-        let body = format!("transactions={TRANSACTION}&walletconnect=fast");
-        let (status, page, headers) = post_form(&state, WebOptions::default(), &[], body).await;
-        assert_eq!(status, StatusCode::SEE_OTHER, "{page}");
-        headers[header::LOCATION].to_str().unwrap().to_string()
-    };
-    let (first, second) = (connect().await, connect().await);
+    (state, (news, folders, silent_proxy))
+}
+
+/// Press the operator's button that asks a wallet of this kind. Returns the
+/// address of the page for it.
+async fn connect(state: &Arc<AppState>, kind: &str) -> String {
+    let body = format!("transactions={TRANSACTION}&{kind}=fast");
+    let (status, page, headers) = post_form(state, WebOptions::default(), &[], body).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{page}");
+    headers[header::LOCATION].to_str().unwrap().to_string()
+}
+
+/// The relay would hand the answer to the first ticket to the connection of the
+/// second.
+#[tokio::test]
+async fn the_operators_wallet_gets_one_request_after_the_other() {
+    let (state, _stays) = node_for_an_operator().await;
+    let service = state.out_of_band.as_ref().unwrap();
+    service.walletconnect.keep_for_test().await;
+    let first = connect(&state, "walletconnect").await;
+    let second = connect(&state, "walletconnect").await;
     let is_told_to_wait = async {
         while !get(&state, &second).await.1.contains("an earlier request") {
             tokio::task::yield_now().await;
@@ -608,6 +620,23 @@ async fn the_operators_wallet_gets_one_request_after_the_other() {
         .expect("the second ticket does not wait for the first");
     let (_, page, _) = get(&state, &first).await;
     assert!(page.contains("Reading its addresses"), "{page}");
+}
+
+/// Everybody at the relay can read the key that a used link named.
+#[tokio::test]
+async fn every_cashconnect_link_names_a_key_of_its_own() {
+    let (state, _stays) = node_for_an_operator().await;
+    let key_in_the_link = async || {
+        let page = get(&state, &connect(&state, "cashconnect").await).await.1;
+        let (_, link) = page.split_once("bch-cc-v1:")?;
+        Some(link[..64].to_string())
+    };
+    let (first, second) = (key_in_the_link().await, key_in_the_link().await);
+    assert!(first.is_some() && second.is_some());
+    assert_ne!(first, second);
+    let service = state.out_of_band.as_ref().unwrap();
+    service.cashconnect.keep_for_test().await;
+    assert_eq!(key_in_the_link().await, None, "its wallet is connected");
 }
 
 /// The operator's own page signs the ticket in the miner's wallet; the node

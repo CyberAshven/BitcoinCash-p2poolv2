@@ -504,18 +504,18 @@ mod tests {
         Arc::new(Mutex::new(Job::new(status, PAGE)))
     }
 
-    fn pairing() -> Arc<Mutex<Job>> {
-        job(JobStatus::Pairing {
+    fn code() -> JobStatus {
+        JobStatus::Pairing {
             uri: "u".to_string(),
             qr: String::new(),
-        })
+        }
     }
 
     /// Start a session under `token` that waits for a wallet. Returns whether
     /// there was a place for it.
     async fn pair(sessions: &Sessions, token: &str, is_operators: bool) -> bool {
         let token = token.to_string();
-        let started = sessions.start(token, pairing(), is_operators, pending());
+        let started = sessions.start(token, job(code()), is_operators, pending());
         started.await.is_ok()
     }
 
@@ -550,10 +550,15 @@ mod tests {
         assert!(sessions.get("done-1").await.is_some(), "one is enough");
     }
 
+    /// Put `status` on the page of the session under `token`.
+    async fn show(sessions: &Sessions, token: &str, status: JobStatus) {
+        let job = sessions.sessions.lock().await[token].job.clone();
+        job.lock().await.show(status);
+    }
+
     /// Put the end of the session under `token` on its page.
     async fn end(sessions: &Sessions, token: &str) {
-        let ended = sessions.sessions.lock().await[token].job.clone();
-        ended.lock().await.show(failed());
+        show(sessions, token, failed()).await;
     }
 
     /// Its user would not hear whether the pool has the transaction.
@@ -580,6 +585,35 @@ mod tests {
         assert!(!pair(&sessions, "too-early", false).await);
         tokio::time::advance(UNSEEN_WAIT).await;
         assert!(pair(&sessions, "new", false).await);
+    }
+
+    /// A ticket that waited for an earlier one gets its code late.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_code_has_a_minute_of_its_own() {
+        let sessions = full_of_visitors().await;
+        tokio::time::advance(UNSEEN_WAIT).await;
+        for index in 1..VISITOR_SESSIONS {
+            assert!(sessions.get(&format!("visitor-{index}")).await.is_some());
+        }
+        show(&sessions, "visitor-0", code()).await;
+        assert!(!pair(&sessions, "too-early", false).await);
+        tokio::time::advance(UNSEEN_WAIT).await;
+        assert!(pair(&sessions, "new", false).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_that_is_changing_keeps_its_place() {
+        let sessions = full_of_visitors().await;
+        tokio::time::advance(UNSEEN_WAIT).await;
+        for index in 1..VISITOR_SESSIONS {
+            assert!(sessions.get(&format!("visitor-{index}")).await.is_some());
+        }
+        let job = sessions.sessions.lock().await["visitor-0"].job.clone();
+        let changing = job.lock().await;
+        assert!(!pair(&sessions, "too-early", false).await);
+        drop(changing);
+        assert!(pair(&sessions, "new", false).await);
+        assert!(sessions.get("visitor-0").await.is_none());
     }
 
     #[tokio::test(start_paused = true)]
@@ -680,7 +714,7 @@ mod tests {
             pending::<()>().await;
             drop(works);
         };
-        let started = sessions.start("left".to_string(), pairing(), false, work);
+        let started = sessions.start("left".to_string(), job(code()), false, work);
         assert!(started.await.is_ok());
         tokio::time::advance(UNSEEN_WAIT).await;
         for index in 0..VISITOR_SESSIONS {

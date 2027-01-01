@@ -54,6 +54,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -81,6 +82,8 @@ const SESSION_TTL: u64 = 7 * 24 * 60 * 60;
 const MAX_ENVELOPE_BYTES: u64 = 256 * 1024;
 /// The largest base64 CashConnect envelope this node accepts.
 const MAX_ENVELOPE_CONTENT: usize = 512 * 1024;
+/// The status note shown while the wallet's user looks at the pairing.
+const PROPOSAL_NOTE: &str = "Accept the connection in the wallet. If you have declined it, go back and connect again: a link is good for one try.";
 /// The status note shown while waiting for a CashConnect action signature.
 const ACTION_NOTE: &str = "CashConnect signs dapp actions with a sandboxed CashConnect key, not the key that owns your P2Pool share address.";
 /// Why a verified CashConnect signature still cannot claim a ticket.
@@ -91,30 +94,31 @@ const DAPP_NAME: &str = "P2Poolv2";
 /// derive its sandboxed CashConnect key, so it must stay stable.
 const DAPP_URL: &str = "https://github.com/CyberAshven/BitcoinCash-p2poolv2";
 
-/// A wallet paired with this node's CashConnect identity.
-#[derive(Debug, Clone)]
+/// A wallet paired with this node. Every ticket that uses the pairing holds it,
+/// and so does `Sessions` while it is kept.
 pub(crate) struct SavedSession {
+    /// The secret of the key that the node has for this pairing alone.
+    node_secret: String,
     /// The wallet's session Nostr public key, x-only hex.
     wallet: String,
     /// The token categories the wallet allowed this session to see.
     allowed_tokens: Vec<String>,
     /// When this saved session stops being used.
     expires: u64,
+    /// The time of the wallet's newest event that was read. The next ticket's
+    /// subscription starts after it, so the relay does not repeat the old ones.
+    last_event: AtomicU64,
 }
 
 impl SavedSession {
-    fn new(wallet: String, allowed_tokens: Vec<String>) -> Self {
-        Self {
+    fn new(node_secret: &str, wallet: String, allowed_tokens: Vec<String>) -> Arc<Self> {
+        Arc::new(Self {
+            node_secret: node_secret.to_string(),
             wallet,
             allowed_tokens,
             expires: unix_now() + SESSION_TTL,
-        }
-    }
-
-    /// Whether `other` is the same pairing. The wallet has a key of its own for
-    /// each.
-    fn is(&self, other: &Self) -> bool {
-        self.wallet == other.wallet
+            last_event: AtomicU64::new(0),
+        })
     }
 
     fn is_usable(&self, now: u64) -> bool {
@@ -128,14 +132,7 @@ impl SavedSession {
 #[derive(Clone, Default)]
 pub(crate) struct Sessions {
     jobs: StatusSessions,
-    /// The node's CashConnect identity secret, kept for the life of the node
-    /// so a wallet's saved session keeps working across tickets.
-    identity: Arc<Mutex<Option<String>>>,
-    paired: Arc<Mutex<Option<SavedSession>>>,
-    /// The newest wallet event timestamp already processed for this identity.
-    /// The next subscription starts after it, so stored relay events cannot
-    /// replay an old proposal, session or delete into a newer session.
-    cursor: Arc<Mutex<Option<u64>>>,
+    paired: Arc<Mutex<Option<Arc<SavedSession>>>>,
 }
 
 impl Sessions {
@@ -143,15 +140,7 @@ impl Sessions {
         &self.jobs
     }
 
-    async fn dapp_secret(&self) -> String {
-        let mut identity = self.identity.lock().await;
-        if identity.is_none() {
-            *identity = Some(Keys::generate().secret_key().to_secret_hex());
-        }
-        identity.clone().expect("the identity was just set")
-    }
-
-    async fn saved(&self) -> Option<SavedSession> {
+    async fn saved(&self) -> Option<Arc<SavedSession>> {
         let now = unix_now();
         let mut paired = self.paired.lock().await;
         if paired
@@ -164,38 +153,24 @@ impl Sessions {
     }
 
     /// Keep `session` for the operator's next tickets, unless another is kept.
-    async fn keep(&self, session: &SavedSession) {
+    async fn keep(&self, session: &Arc<SavedSession>) {
         let mut paired = self.paired.lock().await;
         paired.get_or_insert_with(|| session.clone());
     }
 
-    /// Whether `session` is the one kept.
-    async fn keeps(&self, session: &SavedSession) -> bool {
-        let paired = self.paired.lock().await;
-        paired.as_ref().is_some_and(|kept| kept.is(session))
-    }
-
     /// Drop `session`, if it is the one kept.
-    async fn forget(&self, session: &SavedSession) {
-        self.paired.lock().await.take_if(|kept| kept.is(session));
+    async fn forget(&self, session: &Arc<SavedSession>) {
+        let mut paired = self.paired.lock().await;
+        paired.take_if(|kept| Arc::ptr_eq(kept, session));
     }
 
     /// Keep a wallet that an operator connected for a ticket.
     #[cfg(test)]
     pub(crate) async fn keep_for_test(&self) {
+        let secret = Keys::generate().secret_key().to_secret_hex();
         let wallet = Keys::generate().public_key().to_hex();
-        self.keep(&SavedSession::new(wallet, Vec::new())).await;
-    }
-
-    async fn cursor(&self) -> Option<u64> {
-        *self.cursor.lock().await
-    }
-
-    async fn record_cursor(&self, last_event: Option<u64>) {
-        if let Some(last_event) = last_event {
-            let mut cursor = self.cursor.lock().await;
-            *cursor = Some(cursor.map_or(last_event, |current| current.max(last_event)));
-        }
+        let session = SavedSession::new(&secret, wallet, Vec::new());
+        self.keep(&session).await;
     }
 
     #[cfg(test)]
@@ -287,17 +262,16 @@ async fn spawn_session(
         url: relay_url(),
         proxy: out_of_band.wallet_relay_proxy.clone(),
     };
-    let secret_hex = if reuse {
-        out_of_band.cashconnect.dapp_secret().await
-    } else {
-        Keys::generate().secret_key().to_secret_hex()
-    };
-    let keys = Keys::parse(&secret_hex).map_err(|error| error.to_string())?;
     let saved = if reuse {
         out_of_band.cashconnect.saved().await
     } else {
         None
     };
+    let secret_hex = match &saved {
+        Some(session) => session.node_secret.clone(),
+        None => Keys::generate().secret_key().to_secret_hex(),
+    };
+    let keys = Keys::parse(&secret_hex).map_err(|error| error.to_string())?;
     let initial = match &saved {
         Some(_) => JobStatus::Connecting {
             wallet: "CashConnect wallet".to_string(),
@@ -714,15 +688,14 @@ fn parse_event(message: &Value) -> Option<Event> {
     Some(event)
 }
 
-/// Reply to a peer's reserved `__rpcPing` request on `key`.
+/// Reply to the reserved `__rpcPing` request of the wallet of `session`.
 async fn answer_ping(
     relay: &mut Relay,
     keys: &Keys,
-    secret_hex: &str,
-    peer: &str,
+    session: &SavedSession,
     rpc_id: &str,
 ) -> Result<(), String> {
-    let key = derive_shared_key(secret_hex, peer)?;
+    let key = derive_shared_key(&session.node_secret, &session.wallet)?;
     let response = json!({
         "type": "response",
         "method": "__rpcPing",
@@ -730,22 +703,23 @@ async fn answer_ping(
         "payload": {},
     });
     let sealed = seal_envelope(&key, &response)?;
-    relay.publish(keys, peer, sealed, None).await
+    relay.publish(keys, &session.wallet, sealed, None).await
 }
 
 /// Establish a fresh CashConnect pairing over the relay, with the first wallet
-/// that creates a session. Every wallet that asks gets the proposal: one whose
-/// user declines says nothing, and asks with another key when the user opens
-/// the link again.
+/// that says something. A link holds no secret, and that wallet's message shows
+/// everybody at the relay which key it names, so whoever comes later may be a
+/// stranger. A wallet whose user declines tells nobody and comes back with
+/// another key, so the page says from then on that the link is used up.
 async fn establish_session(
+    job: &Arc<Mutex<Job>>,
     relay: &mut Relay,
     keys: &Keys,
     secret_hex: &str,
     chain: &str,
-    reuse: bool,
-    sessions: &Sessions,
-) -> Result<SavedSession, Stop> {
+) -> Result<Arc<SavedSession>, Stop> {
     let deadline = tokio::time::Instant::now() + PAIRING_WAIT;
+    let mut wallet: Option<String> = None;
     loop {
         let event = relay
             .next_event(
@@ -754,12 +728,16 @@ async fn establish_session(
             )
             .await?;
         let peer = event.pubkey.to_hex();
+        if wallet.as_ref().is_some_and(|wallet| *wallet != peer) {
+            continue;
+        }
         let Ok(key) = derive_shared_key(secret_hex, &peer) else {
             continue;
         };
         let Ok(envelope) = open_envelope(&key, &event.content) else {
             continue;
         };
+        wallet.get_or_insert_with(|| peer.clone());
         let kind = envelope.get("type").and_then(Value::as_str);
         let method = envelope.get("method").and_then(Value::as_str);
         let rpc = envelope
@@ -810,6 +788,10 @@ async fn establish_session(
                 relay
                     .publish(keys, &peer, sealed, Some(unix_now() + PAIRING_TTL))
                     .await?;
+                job.lock().await.show(JobStatus::Waiting {
+                    wallet: "CashConnect wallet".to_string(),
+                    note: PROPOSAL_NOTE.to_string(),
+                });
             }
             Some("sessionCreate") => {
                 let Some(rpc) = rpc else {
@@ -835,11 +817,7 @@ async fn establish_session(
                 });
                 let sealed = seal_envelope(&key, &response)?;
                 relay.publish(keys, &peer, sealed, None).await?;
-                let session = SavedSession::new(peer, allowed_tokens);
-                if reuse {
-                    sessions.keep(&session).await;
-                }
-                return Ok(session);
+                return Ok(SavedSession::new(secret_hex, peer, allowed_tokens));
             }
             _ => continue,
         }
@@ -889,11 +867,10 @@ fn verify_proof(line: &str, public_key: &[u8], signature: &[u8]) -> Result<[u8; 
 async fn request_ticket_signature(
     relay: &mut Relay,
     keys: &Keys,
-    secret_hex: &str,
     session: &SavedSession,
     line: &str,
 ) -> Result<Proof, Stop> {
-    let key = derive_shared_key(secret_hex, &session.wallet).map_err(Stop::unfit)?;
+    let key = derive_shared_key(&session.node_secret, &session.wallet).map_err(Stop::unfit)?;
     let rpc = rpc_id();
     let request = json!({
         "type": "request",
@@ -968,7 +945,7 @@ async fn request_ticket_signature(
             let Some(incoming_rpc) = incoming_rpc else {
                 continue;
             };
-            answer_ping(relay, keys, secret_hex, &session.wallet, incoming_rpc).await?;
+            answer_ping(relay, keys, session, incoming_rpc).await?;
         }
     }
 }
@@ -978,10 +955,9 @@ async fn request_ticket_signature(
 async fn delete_session(
     relay: &mut Relay,
     keys: &Keys,
-    secret_hex: &str,
     session: &SavedSession,
 ) -> Result<(), String> {
-    let key = derive_shared_key(secret_hex, &session.wallet)?;
+    let key = derive_shared_key(&session.node_secret, &session.wallet)?;
     let notification = json!({
         "type": "notification",
         "method": "sessionDelete",
@@ -993,13 +969,13 @@ async fn delete_session(
 }
 
 /// Run a session and return what its page shows at the end. It is kept for the
-/// operator's next ticket (`reuse`) while it is of use, and deleted at the
-/// wallet otherwise.
+/// operator's next ticket (`reuse`) while it is of use, and otherwise deleted at
+/// the wallet by the last ticket that uses it.
 #[allow(clippy::too_many_arguments)]
 async fn run_session_on<P: wizard::Pool>(
     job: &Arc<Mutex<Job>>,
     secret_hex: &str,
-    saved: Option<SavedSession>,
+    saved: Option<Arc<SavedSession>>,
     line: &str,
     finish: wizard::Finish,
     notes: &P,
@@ -1009,40 +985,41 @@ async fn run_session_on<P: wizard::Pool>(
 ) -> Result<JobStatus, String> {
     let keys = Keys::parse(secret_hex).map_err(|error| error.to_string())?;
     let dapp_pubkey = keys.public_key().to_hex();
-    let cursor = if reuse { sessions.cursor().await } else { None };
-    let mut relay = Relay::connect(relay, &dapp_pubkey, cursor).await?;
-    let chain = finish.network().cashaddr_prefix();
-    let paired = match saved {
-        Some(session) => Ok(session),
-        None => establish_session(&mut relay, &keys, secret_hex, chain, reuse, sessions).await,
-    };
-    let (session, ended) = match paired {
-        Ok(session) => {
-            let signed = sign_ticket(&mut relay, &keys, secret_hex, &session, line, notes, job);
-            let ended = signed.await;
-            (Some(session), ended)
+    let last_event = saved
+        .as_ref()
+        .map(|session| session.last_event.load(Ordering::Relaxed));
+    let mut relay = Relay::connect(relay, &dapp_pubkey, last_event).await?;
+    let session = match saved {
+        Some(session) => session,
+        None => {
+            let chain = finish.network().cashaddr_prefix();
+            let session = establish_session(job, &mut relay, &keys, secret_hex, chain)
+                .await
+                .map_err(Stop::into_reason)?;
+            if reuse {
+                sessions.keep(&session).await;
+            }
+            session
         }
-        Err(stop) => (None, Err(stop)),
     };
-    if reuse {
-        sessions.record_cursor(relay.last_event()).await;
+    let ended = sign_ticket(&mut relay, &keys, &session, line, notes, job).await;
+    if let Some(last_event) = relay.last_event() {
+        session.last_event.fetch_max(last_event, Ordering::Relaxed);
     }
-    if let Some(session) = session {
-        let is_good = matches!(ended, Ok(_) | Err(Stop::Failed(_)));
-        if !is_good {
-            sessions.forget(&session).await;
-        }
-        let knows_the_end = matches!(ended, Err(Stop::Left(_)));
-        if !knows_the_end && !sessions.keeps(&session).await {
-            let secret_hex = secret_hex.to_string();
-            //* The page shows the end meanwhile.
-            tokio::spawn(async move {
-                let told = delete_session(&mut relay, &keys, &secret_hex, &session).await;
-                if let Err(reason) = told {
-                    debug!("The CashConnect wallet was not told of the end: {reason}");
-                }
-            });
-        }
+    let is_good = matches!(ended, Ok(_) | Err(Stop::Failed(_)));
+    if !is_good {
+        sessions.forget(&session).await;
+    }
+    let knows_the_end = matches!(ended, Err(Stop::Left(_)));
+    //* Nothing while it is kept or another ticket uses it.
+    let last_use = Arc::into_inner(session);
+    if let Some(session) = last_use.filter(|_| !knows_the_end) {
+        //* The page shows the end meanwhile.
+        tokio::spawn(async move {
+            if let Err(reason) = delete_session(&mut relay, &keys, &session).await {
+                debug!("The CashConnect wallet was not told of the end: {reason}");
+            }
+        });
     }
     ended.map_err(Stop::into_reason)
 }
@@ -1052,7 +1029,6 @@ async fn run_session_on<P: wizard::Pool>(
 async fn sign_ticket<P: wizard::Pool>(
     relay: &mut Relay,
     keys: &Keys,
-    secret_hex: &str,
     session: &SavedSession,
     line: &str,
     notes: &P,
@@ -1062,7 +1038,7 @@ async fn sign_ticket<P: wizard::Pool>(
         wallet: "CashConnect wallet".to_string(),
         note: ACTION_NOTE.to_string(),
     });
-    let proof = request_ticket_signature(relay, keys, secret_hex, session, line).await?;
+    let proof = request_ticket_signature(relay, keys, session, line).await?;
     let hash = verify_proof(line, &proof.public_key, &proof.signature).map_err(Stop::unfit)?;
     let worths = notes
         .worth(&[hash])
@@ -1104,7 +1080,7 @@ mod tests {
     use p2poolv2_lib::out_of_band::notes::{Announce, Submitted};
     use p2poolv2_lib::out_of_band::service::Refused;
     use p2poolv2_lib::out_of_band::voucher;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::AtomicBool;
     use tokio_tungstenite::connect_async;
 
     struct FakePool {
@@ -1329,7 +1305,7 @@ mod tests {
     enum WalletMode {
         Normal,
         PingThenNormal,
-        DeclineThenNormal,
+        AmongStrangers,
         Cancel,
         BadSignature,
         SessionDelete,
@@ -1354,7 +1330,10 @@ mod tests {
     ) {
         let key = derive_shared_key(wallet_secret, dapp_hex).unwrap();
         if pair {
-            if matches!(mode, WalletMode::PingThenNormal) {
+            if matches!(
+                mode,
+                WalletMode::PingThenNormal | WalletMode::AmongStrangers
+            ) {
                 wallet_publish(
                     ws,
                     keys,
@@ -1370,11 +1349,18 @@ mod tests {
                 )
                 .await;
             }
-            if matches!(mode, WalletMode::DeclineThenNormal) {
-                let first_try = Keys::generate();
-                let secret = first_try.secret_key().to_secret_hex();
-                let method = "sessionProposal";
-                wallet_request(ws, &first_try, dapp_hex, &secret, method, json!({}), "no").await;
+            if matches!(mode, WalletMode::AmongStrangers) {
+                let stranger = Keys::generate();
+                let secret = stranger.secret_key().to_secret_hex();
+                for method in ["sessionProposal", "sessionCreate"] {
+                    let request = json!({
+                        "type": "request",
+                        "method": method,
+                        "rpcId": "stranger",
+                        "payload": {},
+                    });
+                    wallet_publish(ws, &stranger, dapp_hex, &secret, &request, None).await;
+                }
             }
             let response = wallet_request(
                 ws,
@@ -1493,7 +1479,7 @@ mod tests {
                 return;
             }
             match mode {
-                WalletMode::Normal | WalletMode::PingThenNormal | WalletMode::DeclineThenNormal => {
+                WalletMode::Normal | WalletMode::PingThenNormal | WalletMode::AmongStrangers => {
                     let digest = sha256::Hash::hash(&message).to_byte_array();
                     let signature =
                         p2poolv2_lib::shares::bch_schnorr::sign(&sandbox_secret, &digest).unwrap();
@@ -1856,7 +1842,7 @@ mod tests {
         let wallet_keys = Keys::generate();
         let wallet_secret = wallet_keys.secret_key().to_secret_hex();
         let wallet_hex = wallet_keys.public_key().to_hex();
-        let save = SavedSession::new(wallet_hex.clone(), vec![]);
+        let save = SavedSession::new(&dapp_secret, wallet_hex.clone(), vec![]);
         sessions.forget(&saved).await;
         sessions.keep(&save).await;
         let dapp_hex_for_wallet = dapp_hex.clone();
@@ -1952,7 +1938,7 @@ mod tests {
         });
         let sessions = Sessions::default();
         let saved_session = if saved {
-            let save = SavedSession::new(wallet_hex, vec![]);
+            let save = SavedSession::new(&dapp_secret, wallet_hex, vec![]);
             sessions.keep(&save).await;
             Some(save)
         } else {
@@ -2007,16 +1993,76 @@ mod tests {
         assert!(sessions.saved().await.is_some());
     }
 
+    /// The first message of a wallet shows everybody at the relay which key the
+    /// link names, and the link holds no secret.
     #[tokio::test]
-    async fn a_link_that_was_declined_works_once_more() {
-        let mode = WalletMode::DeclineThenNormal;
-        let paired = run_against_wallet(mode, false, false);
+    async fn a_stranger_cannot_take_the_pairing() {
+        let paired = run_against_wallet(WalletMode::AmongStrangers, false, false);
         let (result, sessions, actions) = tokio::time::timeout(Duration::from_secs(5), paired)
             .await
-            .expect("the second try gets no answer");
+            .expect("the wallet gets no answer");
         assert_eq!(result.unwrap_err(), SHARE_KEY_BLOCKER);
         assert_eq!(actions, 1);
         assert!(sessions.saved().await.is_some());
+    }
+
+    /// Its user may have declined, and the wallet does not tell.
+    #[tokio::test]
+    async fn the_page_says_that_a_link_is_used_up() {
+        let job = job();
+        let ticket = ticket();
+        let wallet = Keys::generate();
+        let wallet_secret = wallet.secret_key().to_secret_hex();
+        let secret = Keys::generate().secret_key().to_secret_hex();
+        let dapp = Keys::parse(&secret).unwrap().public_key().to_hex();
+        let pool = FakePool {
+            key: ticket.hash,
+            txid: ticket.txid,
+            submitted: Mutex::new(None),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(test_relay(listener));
+        let (sessions, address) = (Sessions::default(), relay_at(addr));
+        let shown = job.clone();
+        let asks = async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
+            let method = "sessionProposal";
+            wallet_request(
+                &mut ws,
+                &wallet,
+                &dapp,
+                &wallet_secret,
+                method,
+                json!({}),
+                "1",
+            )
+            .await;
+            let is_used_up = |job: &Job| matches!(job.status(), JobStatus::Waiting { note, .. } if note == PROPOSAL_NOTE);
+            while !is_used_up(&*shown.lock().await) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let pairs = run_session_on(
+            &job,
+            &secret,
+            None,
+            &ticket.line,
+            finish(&ticket),
+            &pool,
+            &sessions,
+            true,
+            &address,
+        );
+        let asked = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                () = asks => {}
+                _ = pairs => panic!("the session has ended"),
+            }
+        });
+        asked.await.expect("the page goes on showing the link");
+        relay.abort();
     }
 
     /// Pair a wallet that answers as `mode` says, and see whether it `hears`
@@ -2112,7 +2158,7 @@ mod tests {
         sessions.keep_for_test().await;
         let first = sessions.saved().await.unwrap();
         check_the_end(WalletMode::Normal, true, &sessions, true, "another is kept").await;
-        assert!(sessions.saved().await.unwrap().is(&first));
+        assert!(Arc::ptr_eq(&sessions.saved().await.unwrap(), &first));
     }
 
     type NodeSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
@@ -2135,14 +2181,20 @@ mod tests {
     }
 
     /// Say nothing for a wallet until the node gives up. Returns what the node
-    /// sends then.
-    async fn told_after_silence(ws: &mut NodeSocket) -> String {
+    /// sends then, if anything.
+    async fn told_after_silence(ws: &mut NodeSocket) -> Option<String> {
         tokio::time::sleep(Duration::from_millis(200)).await;
         tokio::time::pause();
         tokio::time::advance(SIGNING_WAIT).await;
         tokio::time::resume();
-        let told = ws.next().await.unwrap().unwrap();
-        told.to_text().unwrap().to_string()
+        let told = ws.next().await?.ok()?;
+        Some(told.to_text().ok()?.to_string())
+    }
+
+    /// A pairing with a wallet that is not there.
+    fn some_pairing() -> Arc<SavedSession> {
+        let secret = Keys::generate().secret_key().to_secret_hex();
+        SavedSession::new(&secret, Keys::generate().public_key().to_hex(), vec![])
     }
 
     /// The first ticket had dropped its wallet, and the next one has paired
@@ -2161,14 +2213,15 @@ mod tests {
             let mut ws = take_request(listener, &[]).await;
             told_after_silence(&mut ws).await
         });
-        let older = SavedSession::new(Keys::generate().public_key().to_hex(), vec![]);
+        let older = some_pairing();
+        let (secret, wallet) = (older.node_secret.clone(), older.wallet.clone());
         let sessions = Sessions::default();
         sessions.keep_for_test().await;
         let newer = sessions.saved().await.unwrap();
         let ended = run_session_on(
             &job(),
-            &Keys::generate().secret_key().to_secret_hex(),
-            Some(older.clone()),
+            &secret,
+            Some(older),
             &ticket.line,
             finish(&ticket),
             &pool,
@@ -2178,9 +2231,48 @@ mod tests {
         )
         .await;
         assert!(ended.is_err());
-        let told = relay.await.unwrap();
-        assert!(told.contains(&older.wallet) && !told.contains(&newer.wallet));
-        assert!(sessions.saved().await.unwrap().is(&newer));
+        let told = relay.await.unwrap().unwrap();
+        assert!(told.contains(&wallet) && !told.contains(&newer.wallet));
+        assert!(Arc::ptr_eq(&sessions.saved().await.unwrap(), &newer));
+    }
+
+    /// The wallet would drop the request of the other ticket.
+    #[tokio::test]
+    async fn a_wallet_hears_of_the_end_from_the_last_ticket_that_uses_it() {
+        let ticket = ticket();
+        let pool = FakePool {
+            key: ticket.hash,
+            txid: ticket.txid,
+            submitted: Mutex::new(None),
+        };
+        let sessions = Sessions::default();
+        sessions.keep_for_test().await;
+        let first = sessions.saved().await.unwrap();
+        let secret = first.node_secret.clone();
+        let second = first.clone();
+        for (session, hears) in [(first, false), (second, true)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let relay = tokio::spawn(async move {
+                let mut ws = take_request(listener, &[]).await;
+                told_after_silence(&mut ws).await
+            });
+            let ended = run_session_on(
+                &job(),
+                &secret,
+                Some(session),
+                &ticket.line,
+                finish(&ticket),
+                &pool,
+                &sessions,
+                true,
+                &relay_at(addr),
+            )
+            .await;
+            assert!(ended.is_err());
+            assert!(sessions.saved().await.is_none());
+            assert_eq!(relay.await.unwrap().is_some(), hears);
+        }
     }
 
     #[tokio::test]
@@ -2189,11 +2281,9 @@ mod tests {
         let secret = wallet.secret_key().to_secret_hex();
         let keys = Keys::generate();
         let dapp = keys.public_key().to_hex();
-        let events: Vec<Value> = (0..UNREAD_MESSAGES as u64 + 4)
-            .map(|number| {
-                let at = unix_now() + number;
-                build_wallet_event(&wallet, &dapp, &secret, &json!({}), at, None)
-            })
+        let (start, most) = (unix_now(), UNREAD_MESSAGES as u64);
+        let events: Vec<Value> = (start..start + most + 4)
+            .map(|at| build_wallet_event(&wallet, &dapp, &secret, &json!({}), at, None))
             .collect();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = relay_at(listener.local_addr().unwrap());
@@ -2204,6 +2294,8 @@ mod tests {
         assert_eq!(published.await, Ok(()));
         sends.await.unwrap();
         assert_eq!(relay.pending.len(), UNREAD_MESSAGES);
+        let last_one_kept = start + most - 1;
+        assert_eq!(relay.last_event(), Some(last_one_kept), "the rest is lost");
     }
 
     /// A wallet that does not answer may have lost the session. When the relay
@@ -2229,12 +2321,13 @@ mod tests {
                     ws.close(None).await.unwrap();
                 }
             });
-            let saved = SavedSession::new(Keys::generate().public_key().to_hex(), vec![]);
+            let saved = some_pairing();
+            let secret = saved.node_secret.clone();
             let sessions = Sessions::default();
             sessions.keep(&saved).await;
             let ended = run_session_on(
                 &job(),
-                &Keys::generate().secret_key().to_secret_hex(),
+                &secret,
                 Some(saved),
                 &ticket.line,
                 finish(&ticket),
@@ -2254,11 +2347,11 @@ mod tests {
     #[test]
     fn a_saved_session_expires() {
         let now = unix_now();
-        let session = SavedSession::new("ab".repeat(32), vec![]);
+        let session = SavedSession::new("", "ab".repeat(32), vec![]);
         assert!(session.is_usable(now));
         assert!(!session.is_usable(session.expires - 60));
         assert!(session.is_usable(session.expires - 61));
-        assert!(!SavedSession::new("short".to_string(), vec![]).is_usable(now));
+        assert!(!SavedSession::new("", "short".to_string(), vec![]).is_usable(now));
     }
 
     #[test]
@@ -2305,8 +2398,9 @@ mod tests {
         assert!(gunzip(&gzip(b"small").unwrap(), MAX_ENVELOPE_BYTES).is_ok());
     }
 
+    /// The relay of this test does not heed `since`.
     #[tokio::test]
-    async fn stale_events_from_an_earlier_session_are_ignored() {
+    async fn events_that_an_earlier_ticket_has_read_are_ignored() {
         let ticket = ticket();
         let (sandbox_secret, sandbox_public) = sandbox_key();
         let pool = FakePool {
@@ -2316,61 +2410,27 @@ mod tests {
         };
         let dapp_secret = Keys::generate().secret_key().to_secret_hex();
         let dapp_hex = Keys::parse(&dapp_secret).unwrap().public_key().to_hex();
-        let old_wallet = Keys::generate();
-        let old_secret = old_wallet.secret_key().to_secret_hex();
-        let old_time = unix_now();
-        let stale_proposal = build_wallet_event(
-            &old_wallet,
-            &dapp_hex,
-            &old_secret,
-            &json!({
-                "type": "request",
-                "method": "sessionProposal",
-                "rpcId": "old-proposal",
-                "payload": {},
-            }),
-            old_time,
-            None,
-        );
-        let stale_delete = build_wallet_event(
-            &old_wallet,
-            &dapp_hex,
-            &old_secret,
-            &json!({
-                "type": "notification",
-                "method": "sessionDelete",
-                "payload": {},
-            }),
-            old_time.saturating_sub(1),
-            None,
-        );
-        let expired_proposal = build_wallet_event(
-            &old_wallet,
-            &dapp_hex,
-            &old_secret,
-            &json!({
-                "type": "request",
-                "method": "sessionProposal",
-                "rpcId": "expired-proposal",
-                "payload": {},
-            }),
-            old_time + 10,
-            Some(old_time),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let relay = tokio::spawn(test_relay_seeded(
-            listener,
-            vec![stale_proposal, stale_delete, expired_proposal],
-        ));
         let wallet_keys = Keys::generate();
         let wallet_secret = wallet_keys.secret_key().to_secret_hex();
         let wallet_hex = wallet_keys.public_key().to_hex();
+        let old_time = unix_now();
+        let goodbye = json!({
+            "type": "notification",
+            "method": "sessionDelete",
+            "payload": {},
+        });
+        let read_before = build_wallet_event(
+            &wallet_keys,
+            &dapp_hex,
+            &wallet_secret,
+            &goodbye,
+            old_time,
+            None,
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(test_relay_seeded(listener, vec![read_before]));
         let ticket_for_wallet = ticket.clone();
-        let dapp_hex_for_wallet = dapp_hex.clone();
-        let actions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let actions_for_wallet = actions.clone();
-        let sandbox_public_for_wallet = sandbox_public.clone();
         let wallet = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
@@ -2378,42 +2438,40 @@ mod tests {
                 &mut ws,
                 &wallet_keys,
                 &wallet_secret,
-                &dapp_hex_for_wallet,
+                &dapp_hex,
                 sandbox_secret,
-                &sandbox_public_for_wallet,
+                &sandbox_public,
                 &ticket_for_wallet,
-                true,
+                false,
                 WalletMode::Normal,
-                actions_for_wallet,
+                Arc::default(),
                 None,
             )
             .await;
         });
         let sessions = Sessions::default();
-        sessions.record_cursor(Some(old_time)).await;
-        let result = tokio::time::timeout(
-            Duration::from_secs(5),
-            run_session_on(
-                &job(),
-                &dapp_secret,
-                None,
-                &ticket.line,
-                finish(&ticket),
-                &pool,
-                &sessions,
-                true,
-                &relay_at(addr),
-            ),
+        let saved = SavedSession::new(&dapp_secret, wallet_hex, vec![]);
+        saved.last_event.store(old_time, Ordering::Relaxed);
+        sessions.keep(&saved).await;
+        let result = run_session_on(
+            &job(),
+            &dapp_secret,
+            Some(saved),
+            &ticket.line,
+            finish(&ticket),
+            &pool,
+            &sessions,
+            true,
+            &relay_at(addr),
         )
-        .await
-        .expect("pairing is not held up by stale events");
+        .await;
+        assert_eq!(result.unwrap_err(), SHARE_KEY_BLOCKER);
         wallet.await.unwrap();
         relay.abort();
-        assert_eq!(result.unwrap_err(), SHARE_KEY_BLOCKER);
-        assert_eq!(actions.load(Ordering::Relaxed), 1);
-        assert_eq!(sessions.saved().await.unwrap().wallet, wallet_hex);
-        assert!(sessions.cursor().await.unwrap() > old_time);
+        let kept = sessions.saved().await.expect("the wallet is still there");
+        assert!(kept.last_event.load(Ordering::Relaxed) > old_time);
     }
+
     #[tokio::test]
     async fn answers_wallet_pings_while_pairing_and_signing() {
         let (result, sessions, actions) =
@@ -2433,21 +2491,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sessions_keep_one_identity_and_reject_bad_envelopes() {
+    async fn an_expired_session_is_not_used() {
         let sessions = Sessions::default();
-        let first = sessions.dapp_secret().await;
-        let second = sessions.dapp_secret().await;
-        assert_eq!(first, second);
-        assert_eq!(first.len(), 64);
-        let mut expired = SavedSession::new("ab".repeat(32), vec![]);
-        expired.expires = unix_now();
+        let mut expired = some_pairing();
+        Arc::get_mut(&mut expired).unwrap().expires = unix_now();
         sessions.keep(&expired).await;
         assert!(sessions.saved().await.is_none());
-        sessions.record_cursor(Some(10)).await;
-        sessions.record_cursor(Some(5)).await;
-        sessions.record_cursor(None).await;
-        assert_eq!(sessions.cursor().await, Some(10));
+    }
 
+    #[test]
+    fn rejects_bad_envelopes() {
         let key = random_bytes::<32>();
         assert!(open_envelope(&key, "not base64!").is_err());
         assert!(open_envelope(&key, "AAAA").is_err());
