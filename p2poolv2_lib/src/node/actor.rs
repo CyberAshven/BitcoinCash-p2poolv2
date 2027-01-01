@@ -633,8 +633,8 @@ async fn wait_for(
 }
 
 /// Let the emission worker store the shares that miners found before the stop,
-/// for up to [`LAST_SHARES_WAIT`]. The next start checks a share that is only
-/// stored. Returns the exits of all workers that end meanwhile.
+/// for up to [`LAST_SHARES_WAIT`]. The next start checks those of them that are
+/// on the candidate chain. Returns the exits of all workers that end meanwhile.
 async fn store_last_shares(
     workers: &mut JoinSet<Result<(), String>>,
     emission_task: &AbortHandle,

@@ -56,9 +56,11 @@ shares that are still in its channel, for up to 5s (`store_last_shares`), stops
 all workers, and only then answers `Command::Shutdown`, or, for a fatal stop
 (worker failure, closed command channel), signals `stopping_tx`, which the node
 binary treats as an error exit. A share that is only stored is checked at the
-next start. The other workers are cancelled at their current await point;
-durable effects go through the StoreWriter's atomic batches and in-memory
-state is rebuilt on restart, so there is nothing to clean up.
+next start if it is on the candidate chain (`seed_revalidation`). A sibling of
+it stays unchecked, so no share names it as an uncle. The other workers are
+cancelled at their current await point; durable effects go through the
+StoreWriter's atomic batches and in-memory state is rebuilt on restart, so
+there is nothing to clean up.
 
 A worker that is computing goes on to its next await point, and a send to a
 worker that is gone fails at once. So each one ends before those it sends to:

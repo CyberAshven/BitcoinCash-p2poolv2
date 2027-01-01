@@ -13,11 +13,11 @@ use std::time::Duration;
 /// How long the next start may take to put a stored share on the chain.
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Ten shares wait for the emission worker when the node stops. All of them
-/// are in the store after the stop, and one grows the chain after the next
-/// start.
+/// Ten shares with one parent wait for the emission worker when the node stops.
+/// All of them are in the store after the stop, and one of them grows the chain
+/// after the next start.
 #[test_log::test(tokio::test)]
-async fn shares_found_right_before_a_stop_count_after_the_next_start() {
+async fn shares_found_right_before_a_stop_are_stored() {
     let config = common::default_test_config()
         .with_listen_address("/ip4/127.0.0.1/tcp/6985".to_string())
         .with_max_requests_per_second(100)
