@@ -17,8 +17,9 @@ use crate::views::{
 use futures::{SinkExt, StreamExt, channel::oneshot};
 use gloo_net::websocket::{Message, futures::WebSocket};
 use leptos::prelude::*;
-use leptos::task::spawn_local;
+use leptos::task::{spawn_local, spawn_local_scoped_with_cancellation};
 use std::cmp::Reverse;
+use std::future::Future;
 use std::time::Duration;
 
 /// Time between polls of the REST endpoints; its own interval, not the
@@ -30,8 +31,21 @@ const REFRESH: Duration = Duration::from_secs(30);
 /// same samples twice.
 const CHART_REFRESH: Duration = Duration::from_secs(60);
 
-/// How long the live feed waits before it reconnects.
+/// How long the live feed waits before it retries after a failed connection.
 const RECONNECT: Duration = Duration::from_secs(5);
+
+/// A socket open at least this long was healthy: its close is a brief drop to
+/// reopen at once, not a failed connection attempt to report as offline.
+const HEALTHY_CONNECTION: Duration = Duration::from_millis(1000);
+
+/// A socket open at least this long was steady: its close starts a fresh run
+/// of immediate reopens.
+const STEADY_CONNECTION: Duration = Duration::from_secs(60);
+
+/// How many healthy closes in a row may reopen at once before the feed shows
+/// Offline and waits RECONNECT, so a node that accepts the socket and drops
+/// it just after a second cannot hold the header on Live.
+const MAX_QUICK_REOPENS: u32 = 2;
 
 /// The state of the `/ws` share feed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +88,14 @@ fn unix_now() -> u64 {
         .map(|performance| performance.time_origin() + performance.now())
         .unwrap_or_default();
     (milliseconds / 1000.0) as u64
+}
+
+/// Monotonic milliseconds from the browser, for measuring a socket's life.
+fn monotonic_millis() -> f64 {
+    window()
+        .performance()
+        .map(|performance| performance.now())
+        .unwrap_or_default()
 }
 
 /// Waits for `duration`, with the browser's timer.
@@ -389,9 +411,60 @@ async fn feed_outage(connection: &Connection) -> Feed {
     Feed::Offline
 }
 
+/// True while the app still uses the connection a feed run started for. A
+/// run for an older connection must not write the header state or the recent
+/// shares after a new connection has taken over.
+fn feed_is_current(connection: &RwSignal<Connection>, watched: &Connection) -> bool {
+    connection.with_untracked(|now| now == watched)
+}
+
+/// True when a socket that did open stayed up long enough that its close
+/// means the node or a proxy dropped a healthy feed, not that connecting
+/// failed. A healthy close is reopened without showing the feed as offline.
+fn was_healthy(was_open: bool, open_for: Duration) -> bool {
+    was_open && open_for >= HEALTHY_CONNECTION
+}
+
+/// Counts the healthy closes that reopened at once in a row.
+#[derive(Debug, Default)]
+struct QuickReopens(u32);
+
+impl QuickReopens {
+    /// True when a socket that closed may reopen at once without showing the
+    /// feed as offline. A steady socket clears the count; a socket that
+    /// reached MAX_QUICK_REOPENS or was not healthy resets it for after the
+    /// outage wait.
+    fn allow(&mut self, was_open: bool, open_for: Duration) -> bool {
+        if open_for >= STEADY_CONNECTION {
+            self.0 = 0;
+        }
+        if was_healthy(was_open, open_for) && self.0 < MAX_QUICK_REOPENS {
+            self.0 += 1;
+            true
+        } else {
+            self.0 = 0;
+            false
+        }
+    }
+}
+
+/// Run `feed` for the connection the app uses now, and start it over whenever
+/// the connection changes. The previous run is cancelled.
+fn for_each_connection<F, Fut>(connection: RwSignal<Connection>, feed: F)
+where
+    F: Fn(Connection) -> Fut + 'static,
+    Fut: Future<Output = ()> + 'static,
+{
+    Effect::new(move |_| {
+        let current = connection.get();
+        spawn_local_scoped_with_cancellation(feed(current));
+    });
+}
+
 /// Keep `recent` filled: seed it from `/shares`, then add `/ws` share
-/// events. Reconnects after a delay, and starts over when the connection
-/// changes.
+/// events. Reopens at once when a healthy socket is closed by the node or a
+/// proxy, retries after a delay when connecting fails, and starts over when
+/// the connection changes.
 fn start_live_feed(ctx: Ctx) {
     let Ctx {
         connection,
@@ -399,23 +472,27 @@ fn start_live_feed(ctx: Ctx) {
         live,
         ..
     } = ctx;
-    Effect::new(move |generation: Option<u64>| {
-        let generation = generation.map_or(0, |generation| generation + 1);
-        let current = connection.get();
+    for_each_connection(connection, move |current| {
         let watched = current.clone();
-        let still_current = move || connection.with_untracked(|now| *now == watched);
-        spawn_local(async move {
-            live.set(Feed::Connecting);
+        let still_current = move || feed_is_current(&connection, &watched);
+        async move {
+            if still_current() {
+                live.set(Feed::Connecting);
+            }
             if let Ok(seed) = current
                 .get::<Shares>(&format!("/shares?num={PAGE_SIZE}"))
                 .await
+                && still_current()
             {
                 let mut shares = seed.shares;
                 shares.sort_by_key(|share| Reverse(share.height));
                 shares.truncate(PAGE_SIZE);
                 recent.set(shares);
             }
+            let mut quick_reopens = QuickReopens::default();
             while still_current() {
+                let opened_at = monotonic_millis();
+                let mut was_open = false;
                 if let Ok(socket) = WebSocket::open(&current.websocket_url()) {
                     let (mut sink, mut stream) = socket.split();
                     if sink
@@ -423,12 +500,17 @@ fn start_live_feed(ctx: Ctx) {
                         .await
                         .is_ok()
                     {
-                        live.set(Feed::Live);
+                        was_open = true;
+                        if still_current() {
+                            live.set(Feed::Live);
+                        }
                         let mut open = true;
                         while open && still_current() {
                             match stream.next().await {
                                 Some(Ok(Message::Text(text))) => {
-                                    if let Some(share) = api::parse_share_event(&text) {
+                                    if still_current()
+                                        && let Some(share) = api::parse_share_event(&text)
+                                    {
                                         recent.update(|shares| push_live_share(shares, share));
                                     }
                                 }
@@ -438,11 +520,27 @@ fn start_live_feed(ctx: Ctx) {
                         }
                     }
                 }
-                live.set(feed_outage(&current).await);
+                if !still_current() {
+                    break;
+                }
+                let open_for =
+                    Duration::from_millis((monotonic_millis() - opened_at).max(0.0) as u64);
+                // A healthy feed was closed by the node or a proxy, as a
+                // reverse proxy config reload does with close 1001. Reopen
+                // at once and keep the header showing live, a bounded number
+                // of times in a row; a failed connection or a socket that
+                // keeps dropping shows the feed as offline and waits
+                // RECONNECT.
+                if quick_reopens.allow(was_open, open_for) {
+                    continue;
+                }
+                let outage = feed_outage(&current).await;
+                if still_current() {
+                    live.set(outage);
+                }
                 pause(RECONNECT).await;
             }
-        });
-        generation
+        }
     });
 }
 
@@ -493,5 +591,122 @@ mod tests {
         push_live_share(&mut shares, share(PAGE_SIZE as u32, "new"));
         assert_eq!(shares.len(), PAGE_SIZE);
         assert_eq!(shares[0].blockhash, "new");
+    }
+
+    #[test]
+    fn test_a_failed_connection_is_not_healthy() {
+        assert!(!was_healthy(false, Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn test_a_connection_closed_at_once_is_not_healthy() {
+        assert!(!was_healthy(true, Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn test_a_connection_closed_just_before_healthy_is_not_healthy() {
+        assert!(!was_healthy(
+            true,
+            HEALTHY_CONNECTION - Duration::from_millis(1)
+        ));
+    }
+
+    #[test]
+    fn test_a_long_lived_connection_is_healthy() {
+        assert!(was_healthy(true, HEALTHY_CONNECTION));
+    }
+
+    #[test]
+    fn test_a_connection_closed_just_after_healthy_is_healthy() {
+        assert!(was_healthy(
+            true,
+            HEALTHY_CONNECTION + Duration::from_millis(1)
+        ));
+    }
+
+    #[test]
+    fn test_healthy_closes_reopen_at_once_up_to_the_cap() {
+        let mut quick_reopens = QuickReopens::default();
+        let open_for = HEALTHY_CONNECTION + Duration::from_millis(1);
+        for _ in 0..MAX_QUICK_REOPENS {
+            assert!(quick_reopens.allow(true, open_for));
+        }
+        assert!(!quick_reopens.allow(true, open_for));
+    }
+
+    #[test]
+    fn test_a_socket_just_under_steady_does_not_clear_the_quick_reopen_count() {
+        let mut quick_reopens = QuickReopens::default();
+        let drop_after = HEALTHY_CONNECTION + Duration::from_millis(1);
+        assert!(quick_reopens.allow(true, drop_after));
+        assert!(quick_reopens.allow(true, drop_after));
+        assert!(!quick_reopens.allow(true, STEADY_CONNECTION - Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn test_a_steady_socket_clears_the_quick_reopen_count() {
+        let mut quick_reopens = QuickReopens::default();
+        let drop_after = HEALTHY_CONNECTION + Duration::from_millis(1);
+        assert!(quick_reopens.allow(true, drop_after));
+        assert!(quick_reopens.allow(true, drop_after));
+        assert!(quick_reopens.allow(true, STEADY_CONNECTION));
+        assert!(quick_reopens.allow(true, drop_after));
+        assert!(!quick_reopens.allow(true, drop_after));
+    }
+
+    struct DropCounter(RwSignal<u32>);
+
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.update(|count| *count += 1);
+        }
+    }
+
+    #[test]
+    fn test_changing_the_connection_cancels_the_old_feed_run() {
+        let _ = any_spawner::Executor::init_futures_executor();
+        let owner = Owner::new();
+        let connection = RwSignal::new(Connection {
+            base: "https://pool.example".into(),
+            user: String::new(),
+            password: String::new(),
+        });
+        let started = RwSignal::new(0u32);
+        let cancelled = RwSignal::new(0u32);
+        owner.with(|| {
+            for_each_connection(connection, move |_current| async move {
+                let _guard = DropCounter(cancelled);
+                started.update(|count| *count += 1);
+                std::future::pending::<()>().await;
+            });
+            any_spawner::Executor::poll_local();
+            assert_eq!(started.get_untracked(), 1);
+            assert_eq!(cancelled.get_untracked(), 0);
+            connection.set(Connection {
+                base: "https://pool.example".into(),
+                user: "admin".into(),
+                password: "pw".into(),
+            });
+            any_spawner::Executor::poll_local();
+            assert_eq!(started.get_untracked(), 2);
+            assert_eq!(cancelled.get_untracked(), 1);
+        });
+    }
+
+    #[test]
+    fn test_a_feed_run_is_stale_once_the_connection_changes() {
+        let connection = RwSignal::new(Connection {
+            base: "https://pool.example".into(),
+            user: String::new(),
+            password: String::new(),
+        });
+        let watched = connection.get_untracked();
+        assert!(feed_is_current(&connection, &watched));
+        connection.set(Connection {
+            base: "https://pool.example".into(),
+            user: "admin".into(),
+            password: "pw".into(),
+        });
+        assert!(!feed_is_current(&connection, &watched));
     }
 }

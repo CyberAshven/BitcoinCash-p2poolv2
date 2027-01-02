@@ -30,6 +30,9 @@ web-sys = { version = "0.3", features = ["Window", "Document", "Location", "Stor
 # the wallet crate's, which the WebAssembly build leaves out.
 [dev-dependencies]
 p2poolv2_wallet = { workspace = true }
+# Native tests drive leptos effects with a local test executor. any_spawner
+# is already leptos's own executor dependency.
+any_spawner = { version = "0.3", features = ["futures-executor"] }
 
 # Static web assets, not a native release binary.
 [package.metadata.dist]
