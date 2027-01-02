@@ -262,6 +262,7 @@ mod tests {
     use crate::stratum::messages::{Id, SuggestDifficulty};
     use crate::stratum::server::PoolMode;
     use crate::stratum::server::StratumContext;
+    use crate::stratum::sv2::LongerJobsBudget;
     use crate::stratum::work::tracker::start_tracker_actor;
     use crate::test_utils::make_test_share_address;
     use crate::test_utils::setup_test_chain_store_handle;
@@ -269,6 +270,7 @@ mod tests {
     use bitcoindrpc::test_utils::setup_mock_bitcoin_rpc;
     use p2poolv2_config::DEFAULT_VERSION_MASK;
     use std::borrow::Cow;
+    use std::sync::{Arc, Mutex};
     use tokio::sync::mpsc;
 
     #[tokio::test]
@@ -317,6 +319,7 @@ mod tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         // Execute
@@ -416,6 +419,7 @@ mod tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         // Execute
@@ -556,6 +560,7 @@ mod tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         // Execute
@@ -661,6 +666,7 @@ mod tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         let messages = handle_authorize(request, &mut session, ctx).await.unwrap();
@@ -727,6 +733,7 @@ mod tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         //* Authorize with d=500000, then simulate firmware (e.g. Whatsminer)
@@ -800,6 +807,7 @@ mod tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         let messages = handle_authorize(request, &mut session, ctx).await.unwrap();
@@ -868,6 +876,7 @@ mod tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         // Execute
@@ -940,6 +949,7 @@ mod tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         let result = handle_authorize(request, &mut session, ctx).await;
@@ -963,12 +973,14 @@ mod p2p_miner_address_tests {
     use crate::stratum::difficulty_adjuster::DifficultyAdjuster;
     use crate::stratum::server::PoolMode;
     use crate::stratum::server::StratumContext;
+    use crate::stratum::sv2::LongerJobsBudget;
     use crate::stratum::work::tracker::start_tracker_actor;
     use crate::test_utils::make_test_share_address;
     use crate::test_utils::setup_test_chain_store_handle;
     use bitcoindrpc::BitcoindRpcClient;
     use bitcoindrpc::test_utils::setup_mock_bitcoin_rpc;
     use p2poolv2_config::DEFAULT_VERSION_MASK;
+    use std::sync::{Arc, Mutex};
     use tokio::sync::mpsc;
 
     /// BIP086 tweak of PUBKEY_G on testnet4.
@@ -1021,6 +1033,7 @@ mod p2p_miner_address_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         handle_authorize(request, &mut session, ctx).await.unwrap();
@@ -1076,6 +1089,7 @@ mod p2p_miner_address_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         handle_authorize(request, &mut session, ctx).await.unwrap();
@@ -1129,6 +1143,7 @@ mod p2p_miner_address_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         handle_authorize(request, &mut session, ctx).await.unwrap();
@@ -1186,6 +1201,7 @@ mod p2p_miner_address_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         let messages = handle_authorize(request, &mut session, ctx.clone())
@@ -1287,6 +1303,7 @@ mod p2p_miner_address_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         handle_authorize(request, &mut session, ctx).await.unwrap();
@@ -1350,6 +1367,7 @@ mod p2p_miner_address_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         let messages = handle_authorize(request, &mut session, ctx).await.unwrap();
@@ -1425,6 +1443,7 @@ mod p2p_miner_address_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         let first = handle_authorize(

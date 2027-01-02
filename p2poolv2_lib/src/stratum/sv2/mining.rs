@@ -40,6 +40,7 @@ use super::large_templates::{
     SetCustomMiningJobCoinbaseOutputs, chunk_frames, coinbase_chunk_cap, large_templates_frame,
     rebuilt_field,
 };
+use super::longer_jobs::{ChannelLongerJobs, HoldDecision, LongerJobsTransition, TemplateMark};
 use super::old_jobs::{BEHIND_AFTER, JobAnswer, JobAnswers, JobParents};
 use super::payout_outputs::PayoutIdentity;
 use super::printable::{check_printable, is_printable};
@@ -108,7 +109,7 @@ use std::iter;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use tracing::{debug, error, info, warn};
 
 /// Bytes of extranonce a miner rolls on an extended channel (SV1 enonce2).
@@ -263,6 +264,8 @@ struct Channel {
     tag_warned: bool,
     /// Which of the channel's jobs its submissions belong to.
     answers: JobAnswers,
+    /// Per-channel pause detection and longer-job holding state.
+    longer_jobs: ChannelLongerJobs,
 }
 
 impl Channel {
@@ -1214,15 +1217,84 @@ impl MiningChannels {
                         error!("Failed to close SV2 channel {channel_id}: {close_error}")
                     }
                 },
-                None => match self.job_frames(channel_id, prepared) {
-                    Ok(job_frames) => frames.extend(job_frames),
-                    Err(job_error) => {
-                        error!("Failed to build SV2 job for channel {channel_id}: {job_error}")
+                None => {
+                    if !self.should_hold_template(channel_id, prepared) {
+                        match self.job_frames(channel_id, prepared) {
+                            Ok(job_frames) => frames.extend(job_frames),
+                            Err(job_error) => {
+                                error!(
+                                    "Failed to build SV2 job for channel {channel_id}: {job_error}"
+                                )
+                            }
+                        }
                     }
-                },
+                }
             }
         }
         frames
+    }
+
+    /// Evaluate whether `channel_id` should hold `prepared` under per-channel
+    /// longer jobs, logging any transition once.
+    fn should_hold_template(&mut self, channel_id: u32, prepared: &PreparedNotifyParams) -> bool {
+        let Ok(bch_prev) = BlockHash::from_str(&prepared.template().previousblockhash) else {
+            return false;
+        };
+        let Ok(bch_bits) = u32::from_str_radix(&prepared.template().bits, 16) else {
+            return false;
+        };
+        let mark = TemplateMark {
+            bch_prev,
+            bch_bits,
+            share_parent: prepared.prev_share_blockhash(),
+        };
+        let Some(channel) = self.channels.get_mut(&channel_id) else {
+            return false;
+        };
+        let eligible_reason =
+            if self.ctx.share_chain != Chain::BitcoinCash || self.ctx.mode != PoolMode::P2poolv2 {
+                Err("not bitcoin cash p2pool")
+            } else if prepared.weak_target().is_none() {
+                Err("weak shares disabled")
+            } else if channel.jobs.values().any(|job| job.declared) {
+                Err("declared job active")
+            } else {
+                let job_band =
+                    miner_job_band(prepared, channel.session.miner_hashrate(&self.ctx.metrics));
+                if job_band.is_some_and(|band| band.bits != prepared.bits()) {
+                    Err("heavier share difficulty")
+                } else {
+                    Ok(())
+                }
+            };
+        let (decision, transition) = channel.longer_jobs.evaluate_template(
+            Instant::now(),
+            mark,
+            eligible_reason,
+            prepared.pool_hashrate(),
+            prepared.recent_uncle_rate(),
+            &self.ctx.longer_jobs_budget,
+        );
+        if let Some(transition) = transition {
+            let address = channel.session.btcaddress.as_deref().unwrap_or_default();
+            let worker = channel.session.workername.as_deref().unwrap_or_default();
+            match transition {
+                LongerJobsTransition::Entered {
+                    lost_secs,
+                    z_score,
+                    channel_hashrate,
+                    pool_hashrate,
+                } => info!(
+                    "Worker '{worker}' of {address} (channel {channel_id}) switched to longer jobs: \
+                     lost {lost_secs:.2} s per job (z={z_score:.2}, channel_hashrate={channel_hashrate:.0}, \
+                     pool_hashrate={pool_hashrate:.0})"
+                ),
+                LongerJobsTransition::Left(reason) => info!(
+                    "Worker '{worker}' of {address} (channel {channel_id}) left longer jobs: {reason}"
+                ),
+            }
+        }
+        matches!(decision, HoldDecision::Hold)
     }
 
     /// Close extended channel `channel_id`, whose coinbase has outgrown its
@@ -1460,6 +1532,7 @@ impl MiningChannels {
                 worker_names: BTreeSet::new(),
                 tag_warned: false,
                 answers: JobAnswers::default(),
+                longer_jobs: ChannelLongerJobs::new(),
             },
         );
         if let Err(metrics_error) = self
@@ -1725,8 +1798,19 @@ impl MiningChannels {
             )?);
         }
         let kind = channel.kind;
+        let share_parent = prepared.prev_share_blockhash();
         if let Some(tokens) = &job.merge_tokens {
             frames.extend(self.disclose_job(channel_id, kind, channel_job_id, tokens)?);
+        }
+        if let Some(channel) = self.channels.get_mut(&channel_id) {
+            channel.longer_jobs.on_job_sent(
+                Instant::now(),
+                TemplateMark {
+                    bch_prev: prev_hash,
+                    bch_bits: nbits,
+                    share_parent,
+                },
+            );
         }
         Ok(frames)
     }
@@ -1881,6 +1965,9 @@ impl MiningChannels {
                 .session
                 .first_accepted_share
                 .get_or_insert_with(SystemTime::now);
+            channel
+                .longer_jobs
+                .record_accepted_share(Instant::now(), difficulty);
             channel
                 .authorize_named_worker(
                     share.workername.as_deref().unwrap_or_default(),

@@ -11,6 +11,8 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::store::Store;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::store::writer::{StoreHandle, StoreWriter, write_channel};
+#[cfg(test)]
+use crate::stratum::sv2::LongerJobsBudget;
 use p2poolv2_wallet::payout_address::PayoutAddress;
 #[cfg(any(test, feature = "test-utils"))]
 use std::net::Ipv6Addr;
@@ -1608,6 +1610,7 @@ pub(crate) async fn test_bch_stratum_context(
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     (ctx, emissions_rx, [stats_dir, store_dir])
 }

@@ -100,6 +100,19 @@ pub fn recent_pool_hashrate(headers: &[ConfirmedHeaderResult]) -> Option<f64> {
     }
 }
 
+/// The average number of uncles per share across `headers`, or `None` when
+/// `headers` is empty.
+pub fn recent_uncle_rate(headers: &[ConfirmedHeaderResult]) -> Option<f64> {
+    if headers.is_empty() {
+        return None;
+    }
+    let total_uncles: usize = headers
+        .iter()
+        .map(|result| result.header.uncles.len())
+        .sum();
+    Some(total_uncles as f64 / headers.len() as f64)
+}
+
 /// The share rate, in shares a second, above which a miner gets heavier
 /// shares: `max(4 shares per pool block, 300 shares a month)`, a pool block
 /// taking `block_bits`' expected hashes at `pool_hashrate`.
@@ -723,5 +736,68 @@ mod tests {
         let band = miner_job_band(&prepared, Some(2.0 * minimum_hashes)).unwrap();
 
         assert_eq!(band.bits, CompactTarget::from_consensus(0x1c20_0000));
+    }
+
+    #[test]
+    fn recent_uncle_rate_is_none_for_no_headers() {
+        assert_eq!(recent_uncle_rate(&[]), None);
+    }
+
+    #[test]
+    fn recent_uncle_rate_is_zero_when_headers_have_no_uncles() {
+        let first = TestShareBlockBuilder::new().build().header;
+        let second = TestShareBlockBuilder::new().build().header;
+        let headers = vec![
+            ConfirmedHeaderResult {
+                height: 1,
+                blockhash: first.block_hash(),
+                header: first,
+            },
+            ConfirmedHeaderResult {
+                height: 2,
+                blockhash: second.block_hash(),
+                header: second,
+            },
+        ];
+
+        assert_eq!(recent_uncle_rate(&headers), Some(0.0));
+    }
+
+    #[test]
+    fn recent_uncle_rate_averages_uncle_counts_across_headers() {
+        let first = TestShareBlockBuilder::new()
+            .uncles(Vec::new())
+            .build()
+            .header;
+        let second = TestShareBlockBuilder::new()
+            .uncles(vec![BlockHash::from_byte_array([1; 32])])
+            .build()
+            .header;
+        let third = TestShareBlockBuilder::new()
+            .uncles(vec![
+                BlockHash::from_byte_array([2; 32]),
+                BlockHash::from_byte_array([3; 32]),
+            ])
+            .build()
+            .header;
+        let headers = vec![
+            ConfirmedHeaderResult {
+                height: 1,
+                blockhash: first.block_hash(),
+                header: first,
+            },
+            ConfirmedHeaderResult {
+                height: 2,
+                blockhash: second.block_hash(),
+                header: second,
+            },
+            ConfirmedHeaderResult {
+                height: 3,
+                blockhash: third.block_hash(),
+                header: third,
+            },
+        ];
+
+        assert_eq!(recent_uncle_rate(&headers), Some(1.0));
     }
 }

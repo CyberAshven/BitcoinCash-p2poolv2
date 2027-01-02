@@ -22,6 +22,7 @@ use crate::stratum::block_submit::FoundBlockSubmitter;
 use crate::stratum::difficulty_adjuster::share_difficulty_ceiling;
 use crate::stratum::emission::EmissionReceiver;
 use crate::stratum::merge_disclosure::{LineLog, MergeMiningLogs};
+use crate::stratum::sv2::LongerJobsBudget;
 use crate::stratum::sv2::session::encode_message;
 use crate::stratum::work::block_template::BlockTemplate;
 use crate::stratum::work::gbt::compute_merkle_root_from_branches;
@@ -33,9 +34,10 @@ use crate::stratum::work::tracker::start_tracker_actor;
 use crate::test_utils::test_bch_prepared_with_tree_payees;
 use crate::test_utils::{
     TestShareBlockBuilder, solve_job, test_bch_custom_job, test_bch_custom_job_with_prefix,
-    test_bch_prepared, test_bch_prepared_for_template, test_bch_prepared_with_payee_count,
-    test_bch_prepared_with_targets, test_bch_prepared_with_tokens, test_bch_solve_custom_job,
-    test_bch_stratum_context, test_merge_token_set,
+    test_bch_prepared, test_bch_prepared_builder, test_bch_prepared_for_template,
+    test_bch_prepared_with_payee_count, test_bch_prepared_with_targets,
+    test_bch_prepared_with_tokens, test_bch_solve_custom_job, test_bch_stratum_context,
+    test_merge_token_set,
 };
 use crate::test_utils::{make_test_share_address, setup_test_chain_store_handle};
 use bitcoin::blockdata::constants::genesis_block;
@@ -50,7 +52,7 @@ use p2poolv2_wallet::bch_share::{
     BchShareAddress, BchShareNetwork, CashAddrType, encode_cashaddr, encode_payout_address,
 };
 use p2poolv2_wallet::payout_address::PayoutAddress;
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
@@ -1649,6 +1651,7 @@ async fn extended_channel_mines_the_job_it_is_sent_and_its_share_is_emitted() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
 
@@ -1908,6 +1911,7 @@ async fn standard_channel_mines_the_merkle_root_it_is_sent() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
 
@@ -2047,6 +2051,7 @@ async fn a_share_below_the_channel_target_keeps_the_block_submission_policy() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let mut open = payload(
@@ -2183,6 +2188,7 @@ async fn a_hydrapool_share_meeting_the_channel_target_is_queued_at_the_job_diffi
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let mut open = payload(
@@ -2319,6 +2325,7 @@ async fn a_hydrapool_share_below_the_channel_target_is_not_queued() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let mut open = payload(
@@ -2408,6 +2415,7 @@ async fn a_connection_cannot_open_more_than_the_channel_cap() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let open = encode_message(
@@ -2484,6 +2492,7 @@ async fn channels_are_refused_without_a_share_address_or_a_valid_identity() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
 
@@ -2646,6 +2655,7 @@ async fn a_bitcoin_channel_takes_its_share_address_from_p2p() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let share_address = make_test_share_address(2, Network::Signet);
@@ -2712,6 +2722,7 @@ async fn a_channel_naming_another_share_address_than_the_node_is_refused() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let identity = format!(
@@ -2774,6 +2785,7 @@ async fn a_bitcoin_cash_channel_takes_its_share_hash_from_p2p() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let share_address = BchShareAddress::new(BchShareNetwork::Regtest, [0x22; 20]).encode();
@@ -2838,6 +2850,7 @@ async fn a_bitcoin_cash_channel_opens_through_a_translator_worker_suffix() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let share_address = BchShareAddress::new(BchShareNetwork::Regtest, [0x22; 20]).encode();
@@ -2905,6 +2918,7 @@ async fn a_bitcoin_cash_channel_with_a_taproot_share_address_is_refused() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let identity = format!(
@@ -3006,6 +3020,7 @@ async fn update_channel_answers_with_a_target_capped_by_the_new_maximum() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let mut open = payload(
@@ -3094,6 +3109,7 @@ async fn update_channel_for_an_unknown_channel_gets_an_error_reply() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let mut update = payload(
@@ -3152,6 +3168,7 @@ async fn close_channel_removes_the_channel() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let mut open = payload(
@@ -5210,4 +5227,462 @@ async fn a_worker_name_never_reaches_a_serialized_share() {
             .unwrap()
             .contains("Worker_001")
     );
+}
+
+#[tokio::test]
+async fn a_pausing_channel_holds_two_share_tips_takes_blocks_and_releases_on_close() {
+    let (mut ctx, mut emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    ctx.metrics = metrics::spawn_test_metrics_handle();
+    let budget = Arc::clone(&ctx.longer_jobs_budget);
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let base = test_bch_prepared();
+    let mut base_template = base.template().as_ref().clone();
+    base_template.bits = "1d00ffff".to_string();
+    let weights = base.pplns_weights().unwrap().clone();
+    let bits = CompactTarget::from_consensus(0x1c40_0000);
+    let mut open = open_extended_request(&format!("{}.rig", bch_identity()));
+    let opened = channels
+        .handle(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            &mut open,
+            Some(Arc::clone(&base)),
+        )
+        .await
+        .unwrap();
+    let mut nonce = 1u32;
+    let mut last_job_id = extended_job_id(&opened);
+    assert!(last_job_id > 0);
+    tokio::time::pause();
+
+    for round in 0u8..10 {
+        let round_prepared = Arc::new(
+            test_bch_prepared_builder(
+                BlockHash::from_byte_array([10 + round; 32]),
+                base_template.clone(),
+                weights.clone(),
+                (None, None),
+                (None, None),
+                None,
+            )
+            .bits(bits)
+            .weak_shares(crate::shares::weak::WEAK_RATIO_MAX, Vec::new(), 0)
+            .weak_target(Some(Target::from_compact(bits)))
+            .recent_uncle_rate(Some(0.02))
+            .build()
+            .unwrap(),
+        );
+        let frames = channels.on_template(&round_prepared).await;
+        assert!(!frames.is_empty());
+        last_job_id = extended_job_id(&frames);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        for _ in 0..10 {
+            let mut share = binary_sv2::to_bytes(SubmitSharesExtended {
+                channel_id: 1,
+                sequence_number: nonce,
+                job_id: last_job_id,
+                nonce,
+                ntime: base_template.curtime,
+                version: base_template.version as u32,
+                extranonce: B032::new(&[0u8; 8]).unwrap(),
+            })
+            .unwrap();
+            nonce += 1;
+            let reply = channels
+                .handle(MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED, &mut share, None)
+                .await
+                .unwrap();
+            assert_eq!(frame_type(&reply[0]), MESSAGE_TYPE_SUBMIT_SHARES_SUCCESS);
+            while emissions.try_recv().is_ok() {}
+        }
+        tokio::time::advance(Duration::from_secs(8)).await;
+    }
+
+    let pool_hashrate = channels.channels[&1]
+        .longer_jobs
+        .estimate()
+        .unwrap()
+        .channel_hashrate
+        .unwrap()
+        * 10.0;
+    let first_skip = Arc::new(
+        test_bch_prepared_builder(
+            BlockHash::from_byte_array([31; 32]),
+            base_template.clone(),
+            weights.clone(),
+            (None, None),
+            (None, None),
+            None,
+        )
+        .bits(bits)
+        .weak_shares(crate::shares::weak::WEAK_RATIO_MAX, Vec::new(), 0)
+        .weak_target(Some(Target::from_compact(bits)))
+        .pool_hashrate(Some(pool_hashrate))
+        .recent_uncle_rate(Some(0.02))
+        .build()
+        .unwrap(),
+    );
+    assert!(channels.on_template(&first_skip).await.is_empty());
+    assert!(channels.channels[&1].longer_jobs.is_active());
+    assert_eq!(budget.lock().unwrap().active_claims(), 1);
+    let held_job_id = last_job_id;
+
+    let second_skip = Arc::new(
+        test_bch_prepared_builder(
+            BlockHash::from_byte_array([32; 32]),
+            base_template.clone(),
+            weights.clone(),
+            (None, None),
+            (None, None),
+            None,
+        )
+        .bits(bits)
+        .weak_shares(crate::shares::weak::WEAK_RATIO_MAX, Vec::new(), 0)
+        .weak_target(Some(Target::from_compact(bits)))
+        .pool_hashrate(Some(pool_hashrate))
+        .recent_uncle_rate(Some(0.02))
+        .build()
+        .unwrap(),
+    );
+    assert!(channels.on_template(&second_skip).await.is_empty());
+
+    let mut held_share = binary_sv2::to_bytes(SubmitSharesExtended {
+        channel_id: 1,
+        sequence_number: nonce,
+        job_id: held_job_id,
+        nonce,
+        ntime: base_template.curtime,
+        version: base_template.version as u32,
+        extranonce: B032::new(&[0u8; 8]).unwrap(),
+    })
+    .unwrap();
+    let held_reply = channels
+        .handle(MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED, &mut held_share, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        frame_type(&held_reply[0]),
+        MESSAGE_TYPE_SUBMIT_SHARES_SUCCESS
+    );
+    assert!(channels.channels[&1].answers.behind().is_none());
+
+    let third_share = Arc::new(
+        test_bch_prepared_builder(
+            BlockHash::from_byte_array([33; 32]),
+            base_template.clone(),
+            weights.clone(),
+            (None, None),
+            (None, None),
+            None,
+        )
+        .bits(bits)
+        .weak_shares(crate::shares::weak::WEAK_RATIO_MAX, Vec::new(), 0)
+        .weak_target(Some(Target::from_compact(bits)))
+        .pool_hashrate(Some(pool_hashrate))
+        .recent_uncle_rate(Some(0.02))
+        .build()
+        .unwrap(),
+    );
+    let third_frames = channels.on_template(&third_share).await;
+    assert!(
+        third_frames
+            .iter()
+            .any(|frame| frame_type(frame) == MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB)
+    );
+
+    let mut new_block_template = base_template.clone();
+    new_block_template.previousblockhash =
+        "0000000000000000000000000000000000000000000000000000000000000099".to_string();
+    let new_block = Arc::new(
+        test_bch_prepared_builder(
+            BlockHash::from_byte_array([34; 32]),
+            new_block_template,
+            weights,
+            (None, None),
+            (None, None),
+            None,
+        )
+        .bits(bits)
+        .weak_shares(crate::shares::weak::WEAK_RATIO_MAX, Vec::new(), 0)
+        .weak_target(Some(Target::from_compact(bits)))
+        .pool_hashrate(Some(pool_hashrate))
+        .recent_uncle_rate(Some(0.02))
+        .build()
+        .unwrap(),
+    );
+    let block_frames = channels.on_template(&new_block).await;
+    assert!(
+        block_frames
+            .iter()
+            .any(|frame| frame_type(frame) == MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB)
+    );
+    assert!(
+        block_frames
+            .iter()
+            .any(|frame| frame_type(frame) == MESSAGE_TYPE_MINING_SET_NEW_PREV_HASH)
+    );
+
+    channels.close_all().await;
+    assert_eq!(budget.lock().unwrap().active_claims(), 0);
+}
+
+#[tokio::test]
+async fn a_pausing_channel_leaves_longer_jobs_when_its_difficulty_band_gets_heavier() {
+    let (mut ctx, mut emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    ctx.metrics = metrics::spawn_test_metrics_handle();
+    let budget = Arc::clone(&ctx.longer_jobs_budget);
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let base = test_bch_prepared();
+    let mut base_template = base.template().as_ref().clone();
+    base_template.bits = "1d00ffff".to_string();
+    let weights = base.pplns_weights().unwrap().clone();
+    let bits = CompactTarget::from_consensus(0x1c40_0000);
+    let mut open = open_extended_request(&format!("{}.rig", bch_identity()));
+    let _opened = channels
+        .handle(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            &mut open,
+            Some(Arc::clone(&base)),
+        )
+        .await
+        .unwrap();
+    let payout = channels.channels[&1].session.btcaddress.clone().unwrap();
+    let mut nonce = 1u32;
+    tokio::time::pause();
+
+    for round in 0u8..10 {
+        let round_prepared = Arc::new(
+            test_bch_prepared_builder(
+                BlockHash::from_byte_array([40 + round; 32]),
+                base_template.clone(),
+                weights.clone(),
+                (None, None),
+                (None, None),
+                None,
+            )
+            .bits(bits)
+            .weak_shares(crate::shares::weak::WEAK_RATIO_MAX, Vec::new(), 0)
+            .weak_target(Some(Target::from_compact(bits)))
+            .recent_uncle_rate(Some(0.02))
+            .build()
+            .unwrap(),
+        );
+        let frames = channels.on_template(&round_prepared).await;
+        let job_id = extended_job_id(&frames);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        for _ in 0..10 {
+            let mut share = binary_sv2::to_bytes(SubmitSharesExtended {
+                channel_id: 1,
+                sequence_number: nonce,
+                job_id,
+                nonce,
+                ntime: base_template.curtime,
+                version: base_template.version as u32,
+                extranonce: B032::new(&[0u8; 8]).unwrap(),
+            })
+            .unwrap();
+            nonce += 1;
+            let reply = channels
+                .handle(MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED, &mut share, None)
+                .await
+                .unwrap();
+            assert_eq!(frame_type(&reply[0]), MESSAGE_TYPE_SUBMIT_SHARES_SUCCESS);
+            while emissions.try_recv().is_ok() {}
+        }
+        tokio::time::advance(Duration::from_secs(8)).await;
+    }
+
+    let pool_hashrate = channels.channels[&1]
+        .longer_jobs
+        .estimate()
+        .unwrap()
+        .channel_hashrate
+        .unwrap()
+        * 10.0;
+    let entered_prepared = Arc::new(
+        test_bch_prepared_builder(
+            BlockHash::from_byte_array([60; 32]),
+            base_template.clone(),
+            weights.clone(),
+            (None, None),
+            (None, None),
+            None,
+        )
+        .bits(bits)
+        .weak_shares(crate::shares::weak::WEAK_RATIO_MAX, Vec::new(), 0)
+        .weak_target(Some(Target::from_compact(bits)))
+        .pool_hashrate(Some(pool_hashrate))
+        .recent_uncle_rate(Some(0.02))
+        .build()
+        .unwrap(),
+    );
+    assert!(channels.on_template(&entered_prepared).await.is_empty());
+    assert!(channels.channels[&1].longer_jobs.is_active());
+    assert_eq!(budget.lock().unwrap().active_claims(), 1);
+
+    channels.ctx.metrics = test_metrics_handle_measuring(&payout, 1.0e18);
+    let heavier_prepared = Arc::new(
+        test_bch_prepared_builder(
+            BlockHash::from_byte_array([61; 32]),
+            base_template,
+            weights,
+            (None, None),
+            (None, None),
+            None,
+        )
+        .bits(bits)
+        .band_cap(4096)
+        .share_rate_limit(Some(1.0))
+        .target_ceiling(Some(CompactTarget::from_consensus(0x1d00_ffff)))
+        .weak_shares(crate::shares::weak::WEAK_RATIO_MAX, Vec::new(), 0)
+        .weak_target(Some(Target::from_compact(bits)))
+        .pool_hashrate(Some(pool_hashrate))
+        .recent_uncle_rate(Some(0.02))
+        .build()
+        .unwrap(),
+    );
+    let frames = channels.on_template(&heavier_prepared).await;
+    assert!(!frames.is_empty());
+    assert!(!channels.channels[&1].longer_jobs.is_active());
+    assert_eq!(budget.lock().unwrap().active_claims(), 0);
+}
+
+#[tokio::test]
+async fn a_pausing_channel_with_a_declared_job_does_not_hold_templates() {
+    let (mut ctx, mut emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    ctx.metrics = metrics::spawn_test_metrics_handle();
+    let budget = Arc::clone(&ctx.longer_jobs_budget);
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let base = test_bch_prepared();
+    let mut base_template = base.template().as_ref().clone();
+    base_template.bits = "1d00ffff".to_string();
+    let weights = base.pplns_weights().unwrap().clone();
+    let bits = CompactTarget::from_consensus(0x1c40_0000);
+    let mut open = open_extended_request(&format!("{}.rig", bch_identity()));
+    let _opened = channels
+        .handle(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            &mut open,
+            Some(Arc::clone(&base)),
+        )
+        .await
+        .unwrap();
+    let mut nonce = 1u32;
+    tokio::time::pause();
+
+    for round in 0u8..10 {
+        let round_prepared = Arc::new(
+            test_bch_prepared_builder(
+                BlockHash::from_byte_array([70 + round; 32]),
+                base_template.clone(),
+                weights.clone(),
+                (None, None),
+                (None, None),
+                None,
+            )
+            .bits(bits)
+            .weak_shares(crate::shares::weak::WEAK_RATIO_MAX, Vec::new(), 0)
+            .weak_target(Some(Target::from_compact(bits)))
+            .recent_uncle_rate(Some(0.02))
+            .build()
+            .unwrap(),
+        );
+        let frames = channels.on_template(&round_prepared).await;
+        let job_id = extended_job_id(&frames);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        for _ in 0..10 {
+            let mut share = binary_sv2::to_bytes(SubmitSharesExtended {
+                channel_id: 1,
+                sequence_number: nonce,
+                job_id,
+                nonce,
+                ntime: base_template.curtime,
+                version: base_template.version as u32,
+                extranonce: B032::new(&[0u8; 8]).unwrap(),
+            })
+            .unwrap();
+            nonce += 1;
+            let reply = channels
+                .handle(MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED, &mut share, None)
+                .await
+                .unwrap();
+            assert_eq!(frame_type(&reply[0]), MESSAGE_TYPE_SUBMIT_SHARES_SUCCESS);
+            while emissions.try_recv().is_ok() {}
+        }
+        tokio::time::advance(Duration::from_secs(8)).await;
+    }
+
+    let pool_hashrate = channels.channels[&1]
+        .longer_jobs
+        .estimate()
+        .unwrap()
+        .channel_hashrate
+        .unwrap()
+        * 10.0;
+    let entered_prepared = Arc::new(
+        test_bch_prepared_builder(
+            BlockHash::from_byte_array([90; 32]),
+            base_template.clone(),
+            weights.clone(),
+            (None, None),
+            (None, None),
+            None,
+        )
+        .bits(bits)
+        .weak_shares(crate::shares::weak::WEAK_RATIO_MAX, Vec::new(), 0)
+        .weak_target(Some(Target::from_compact(bits)))
+        .pool_hashrate(Some(pool_hashrate))
+        .recent_uncle_rate(Some(0.02))
+        .build()
+        .unwrap(),
+    );
+    assert!(channels.on_template(&entered_prepared).await.is_empty());
+    assert!(channels.channels[&1].longer_jobs.is_active());
+    assert_eq!(budget.lock().unwrap().active_claims(), 1);
+
+    let mut at_mark = base.template().as_ref().clone();
+    at_mark.min_difficulty_mark = Some(MinDifficultyMark::Until(at_mark.curtime));
+    let declared_prepared = test_bch_prepared_for_template(at_mark);
+    let token = declared_prepared
+        .mining_job_token([2; 32], declared_prepared.template().curtime)
+        .unwrap();
+    let (mut request_bytes, declared) = test_bch_custom_job(
+        Arc::clone(&declared_prepared),
+        token,
+        vec![],
+        false,
+        declared_prepared.template().coinbasevalue,
+    );
+    let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
+    let install_frames = channels
+        .install_custom_job(&request, Vec::new(), declared, Some(declared_prepared))
+        .await
+        .unwrap();
+    assert!(
+        install_frames
+            .iter()
+            .any(|frame| frame_type(frame) == MESSAGE_TYPE_SET_CUSTOM_MINING_JOB_SUCCESS)
+    );
+    assert!(channels.channels[&1].jobs.values().any(|job| job.declared));
+
+    let after_declared = Arc::new(
+        test_bch_prepared_builder(
+            BlockHash::from_byte_array([91; 32]),
+            base_template,
+            weights,
+            (None, None),
+            (None, None),
+            None,
+        )
+        .bits(bits)
+        .weak_shares(crate::shares::weak::WEAK_RATIO_MAX, Vec::new(), 0)
+        .weak_target(Some(Target::from_compact(bits)))
+        .pool_hashrate(Some(pool_hashrate))
+        .recent_uncle_rate(Some(0.02))
+        .build()
+        .unwrap(),
+    );
+    let frames = channels.on_template(&after_declared).await;
+    assert!(!frames.is_empty());
+    assert!(!channels.channels[&1].longer_jobs.is_active());
+    assert_eq!(budget.lock().unwrap().active_claims(), 0);
 }

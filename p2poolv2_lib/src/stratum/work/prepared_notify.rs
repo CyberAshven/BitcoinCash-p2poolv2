@@ -420,6 +420,9 @@ pub struct PreparedNotifyParams {
     /// (`stratum::work::level_policy`). `None` without an estimate, or on
     /// Bitcoin.
     pool_hashrate: Option<f64>,
+    /// Average uncles per share across the newest confirmed shares, for the
+    /// per-channel longer-jobs safety cap (`stratum::sv2::longer_jobs`).
+    recent_uncle_rate: Option<f64>,
     /// The payout level of a job whose miner chose none: the node's
     /// `payout_level`. Committed only on Bitcoin Cash.
     payout_level: u8,
@@ -553,6 +556,12 @@ impl PreparedNotifyParams {
     /// shares; `None` without an estimate.
     pub(crate) fn pool_hashrate(&self) -> Option<f64> {
         self.pool_hashrate
+    }
+
+    /// Average uncles per share across the newest confirmed shares; `None`
+    /// without an estimate.
+    pub(crate) fn recent_uncle_rate(&self) -> Option<f64> {
+        self.recent_uncle_rate
     }
 
     /// The params a miner mines when their login chose a donation of
@@ -819,6 +828,7 @@ impl PreparedNotifyParams {
         .share_rate_limit(self.share_rate_limit)
         .target_ceiling(self.target_ceiling)
         .pool_hashrate(self.pool_hashrate)
+        .recent_uncle_rate(self.recent_uncle_rate)
         .payout_level(self.payout_level)
         .spend_cost(self.spend_cost)
         .weak_target(self.weak_target)
@@ -1265,6 +1275,7 @@ pub(crate) struct PreparedNotifyParamsBuilder {
     share_rate_limit: Option<f64>,
     target_ceiling: Option<CompactTarget>,
     pool_hashrate: Option<f64>,
+    recent_uncle_rate: Option<f64>,
     payout_level: u8,
     spend_cost: u64,
     weak_ratio: u32,
@@ -1311,6 +1322,7 @@ impl PreparedNotifyParamsBuilder {
             share_rate_limit: None,
             target_ceiling: None,
             pool_hashrate: None,
+            recent_uncle_rate: None,
             payout_level: DEFAULT_PAYOUT_LEVEL,
             spend_cost: DEFAULT_SPEND_COST,
             weak_ratio: GENESIS_WEAK_RATIO,
@@ -1403,6 +1415,13 @@ impl PreparedNotifyParamsBuilder {
     /// policy; `None`, the default, leaves every miner at its chosen level.
     pub fn pool_hashrate(mut self, pool_hashrate: Option<f64>) -> Self {
         self.pool_hashrate = pool_hashrate;
+        self
+    }
+
+    /// Average uncles per share across the newest confirmed shares, for the
+    /// per-channel longer-jobs safety cap.
+    pub fn recent_uncle_rate(mut self, recent_uncle_rate: Option<f64>) -> Self {
+        self.recent_uncle_rate = recent_uncle_rate;
         self
     }
 
@@ -1787,6 +1806,7 @@ impl PreparedNotifyParamsBuilder {
             share_rate_limit: self.share_rate_limit,
             target_ceiling: self.target_ceiling,
             pool_hashrate: self.pool_hashrate,
+            recent_uncle_rate: self.recent_uncle_rate,
             payout_level: self.payout_level,
             spend_cost: self.spend_cost,
             weak_ratio: self.weak_ratio,

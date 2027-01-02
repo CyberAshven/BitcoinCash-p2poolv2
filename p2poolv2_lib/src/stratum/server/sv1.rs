@@ -101,6 +101,7 @@ impl StratumServer {
         found_block_submitter: &FoundBlockSubmitter,
         metrics: &metrics::MetricsHandle,
         template_rx: &watch::Receiver<Option<Arc<PreparedNotifyParams>>>,
+        longer_jobs_budget: &Arc<Mutex<LongerJobsBudget>>,
     ) {
         let (tls_ready_tx, mut tls_ready_rx) = mpsc::channel(TLS_READY_CHANNEL_CAPACITY);
         loop {
@@ -119,6 +120,7 @@ impl StratumServer {
                                         bitcoindrpc_client,
                                         found_block_submitter,
                                         metrics,
+                                        Arc::clone(longer_jobs_budget),
                                     );
                                     accept_connection(
                                         stream,
@@ -173,6 +175,7 @@ impl StratumServer {
                         bitcoindrpc_client,
                         found_block_submitter,
                         metrics,
+                        Arc::clone(longer_jobs_budget),
                     );
                     spawn_connection_handler(
                         reader,
@@ -1029,6 +1032,7 @@ mod stratum_server_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         // Run the handler
@@ -1153,6 +1157,7 @@ mod stratum_server_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         //* The server writes through a BufWriter, which like a TLS session
@@ -1248,6 +1253,7 @@ mod stratum_server_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         // Run the handler
@@ -1340,6 +1346,7 @@ mod stratum_server_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         // Run the handler
@@ -1430,6 +1437,7 @@ mod stratum_server_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         // Run the handler
@@ -1539,6 +1547,7 @@ mod stratum_server_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         // Spawn the handler in a separate task
@@ -1668,6 +1677,7 @@ mod stratum_server_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         // Spawn the handler in a separate task
@@ -1787,6 +1797,7 @@ mod stratum_server_tests {
                 template_refresh_tx: None,
                 merge_mining_logs: None,
                 weak_share_tx: None,
+                longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
             };
 
             // wait for subscribe/authorize messages
@@ -1878,6 +1889,7 @@ mod stratum_server_tests {
                 template_refresh_tx: None,
                 merge_mining_logs: None,
                 weak_share_tx: None,
+                longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
             };
 
             let subscribe_message =
@@ -2026,6 +2038,7 @@ mod stratum_server_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         // Pre-load a template before starting handle_connection
@@ -2163,6 +2176,7 @@ mod stratum_server_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         // Start with no template - will send one after authorization
@@ -2310,6 +2324,7 @@ mod stratum_server_tests {
             template_refresh_tx: None,
             merge_mining_logs: None,
             weak_share_tx: None,
+            longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
         };
 
         let (template_tx, template_rx) = watch::channel(None);

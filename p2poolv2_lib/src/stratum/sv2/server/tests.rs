@@ -6,6 +6,7 @@ use crate::shares::share_block::ShareHeader;
 use crate::shares::share_commitment::ShareCommitment;
 use crate::stratum::block_submit::FoundBlockSubmitter;
 use crate::stratum::merge_disclosure::extensions_required_error_payload;
+use crate::stratum::sv2::LongerJobsBudget;
 use crate::stratum::sv2::PoolTransactionCache;
 use crate::stratum::sv2::large_templates::LARGE_TEMPLATES_EXTENSION;
 use crate::stratum::sv2::payout_outputs::{
@@ -1174,6 +1175,7 @@ async fn disconnect_releases_the_authorized_worker_and_connection_permit() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
     let mut listener = bind("127.0.0.1", 0).await.unwrap();
     let address = listener.first_local_addr().unwrap();
