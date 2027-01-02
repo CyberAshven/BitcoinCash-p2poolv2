@@ -218,7 +218,6 @@ jobs:
   payout-tree-regtest:
     name: Payout tree on ${{ matrix.label }} regtest
     runs-on: ubuntu-latest
-    # Knuth is built from source first (see "Build the Knuth node image").
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -249,118 +248,18 @@ jobs:
         with:
           tool: nextest
 
-      # Knuth master at e48d8496: v1.9.0 plus k-nuth/kth#1131, which answers
-      # sendrawtransaction refusals with the standard codes the payout tree
-      # executor reads (-27 in a block, -25 missing inputs, -26 rejected). No
-      # kth release carries it yet, so the node image is built from that
-      # commit with upstream's own from-source recipe, kth/source.Dockerfile
-      # of k-nuth/docker-images (JSON-RPC on, toolchain pinned by digest). The
-      # first kth release with #1131 replaces these steps with its official
-      # image, pinned by digest.
-      # Keep the built image in GitHub's cache so the job is independent of
-      # Knuth's package server once it has built once. The cache uses the
-      # automatic runtime token: no secret and no new permission. Bump the key
-      # when the kth commit, the recipe commit, the build arguments or the
-      # runtime base image changes.
-      - name: Restore the Knuth node image
-        id: kth-image
-        if: matrix.node == 'knuth'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/kth-regtest-node.tar.gz
-          key: kth-regtest-node-linux-amd64-e48d8496-8b8745b-v1
-
-      - name: Make room for the Knuth build
-        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit != 'true'
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-
-      - name: Fetch Knuth
-        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: k-nuth/kth
-          ref: e48d8496bcca0ee2e33969711d3aac428304f303
-          path: kth-src
-          persist-credentials: false
-
-      - name: Fetch the Knuth image recipe
-        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: k-nuth/docker-images
-          ref: 8b8745b6aa54a34c8b200bd1c29900176cf03188
-          path: kth-docker-images
-          persist-credentials: false
-
-      - name: Build the Knuth node image
-        id: kth-build
-        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          log="$RUNNER_TEMP/kth-build.log"
-          status=0
-          docker build --platform linux/amd64 \
-            -f kth-docker-images/kth/source.Dockerfile \
-            --build-arg KNUTH_VERSION=1.9.0-commit.e48d8496 \
-            -t kth-regtest-node kth-src 2>&1 | tee "$log" || status=$?
-          if [ "$status" -ne 0 ]; then
-            ping_url="https://packages.kth.cash/api/v1/ping"
-            answers=""
-            code="000"
-            for attempt in 1 2 3; do
-              code=$(curl -sS -m 20 -o /dev/null -w '%{http_code}' "$ping_url" 2>/dev/null || true)
-              code="${code:-000}"
-              answers="${answers:+$answers, }$code"
-              if [ "$code" = "200" ]; then
-                break
-              fi
-              if [ "$attempt" -lt 3 ]; then
-                sleep 5
-              fi
-            done
-            if [ "$code" != "200" ]; then
-              message="Knuth's package server packages.kth.cash did not answer with 200 (ping answered ${answers}) while building the Knuth node image, and the image was not in the GitHub cache. The Knuth regtest tests are skipped in this run."
-              echo "$message"
-              {
-                echo "### Knuth node image not built"
-                echo ""
-                echo "$message"
-                echo ""
-                echo '```'
-                grep -m 3 'packages\.kth\.cash' "$log" || true
-                echo '```'
-              } >> "$GITHUB_STEP_SUMMARY"
-              echo "::warning title=Knuth package server unavailable::$message"
-              echo "built=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "Knuth's package server packages.kth.cash answered ${answers} while the Knuth node image build failed; failing with the build exit code ${status}."
-            exit "$status"
-          fi
-          docker run --rm --network none kth-regtest-node --version
-          docker save kth-regtest-node | gzip > "$RUNNER_TEMP/kth-regtest-node.tar.gz"
-          echo "built=true" >> "$GITHUB_OUTPUT"
-
-      - name: Load the cached Knuth node image
-        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit == 'true'
-        run: |
-          set -euo pipefail
-          docker load < "$RUNNER_TEMP/kth-regtest-node.tar.gz"
-          docker run --rm --network none kth-regtest-node --version
-
-      - name: Save the Knuth node image
-        if: matrix.node == 'knuth' && steps.kth-image.outputs.cache-hit != 'true' && steps.kth-build.outputs.built == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/kth-regtest-node.tar.gz
-          key: kth-regtest-node-linux-amd64-e48d8496-8b8745b-v1
-
+      # Knuth's own release image, pinned by digest, with JSON-RPC built in. It
+      # has to be 1.10.0 or newer: from there on sendrawtransaction answers a
+      # refusal with the standard codes the payout tree executor reads (-27 in
+      # a block, -25 missing inputs, -26 rejected).
       - name: Start Knuth regtest
-        if: matrix.node == 'knuth' && (steps.kth-image.outputs.cache-hit == 'true' || steps.kth-build.outputs.built == 'true')
+        if: matrix.node == 'knuth'
         env:
-          KTH_IMAGE: kth-regtest-node
+          # ghcr.io/k-nuth/kth:1.11.0
+          KTH_IMAGE: ghcr.io/k-nuth/kth@sha256:46ef1d355b74b0176437fbf0cf511569302258424b4b77dcc1315e61880b2b45
         run: |
           set -euo pipefail
+          docker run --rm --network none "$KTH_IMAGE" --version
           docker run -d --name kth-regtest --network host "$KTH_IMAGE" \
             --init_run --network regtest --node.display daemon \
             --db.directory /data/db --db.db_mode full \
@@ -422,7 +321,6 @@ jobs:
       # The ignored tests all mine on the same node, so nextest must serialize them.
       # Each test reads the node's tip, so one failure does not stop the others.
       - name: Run the payout tree and per-share donation tests against ${{ matrix.label }}
-        if: matrix.node != 'knuth' || steps.kth-image.outputs.cache-hit == 'true' || steps.kth-build.outputs.built == 'true'
         env:
           P2POOL_TEST_NODE_RPC_URL: http://127.0.0.1:18443
           P2POOL_TEST_NODE_RPC_USER: p2pool
