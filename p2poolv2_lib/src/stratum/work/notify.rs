@@ -31,7 +31,7 @@ use crate::shares::weak_pool::WeakPool;
 use crate::store::writer::StoreError;
 use crate::stratum::sv2::PoolTransactionCache;
 use crate::stratum::work::band_policy::{
-    POOL_HASHRATE_SHARES, recent_pool_hashrate, share_rate_limit,
+    POOL_HASHRATE_SHARES, recent_pool_hashrate, recent_uncle_rate, share_rate_limit,
 };
 use crate::stratum::work::coinbase_tag::NodeCoinbaseTag;
 use crate::stratum::work::merge_tokens::{TokenFile, TokenSet};
@@ -152,7 +152,7 @@ fn build_prepared_notify(
     context.tracker.set_pool_target(target);
     // Bitcoin Cash shares follow the mining base's rule version, or the next
     // one once 95% of the vote span's work desires it (`next_share_version`).
-    let (share_version, band_cap, pool_hashrate, weak) = if context.config.chain
+    let (share_version, band_cap, (pool_hashrate, uncle_rate), weak) = if context.config.chain
         == crate::config::Chain::BitcoinCash
     {
         let mining_base = context
@@ -178,7 +178,7 @@ fn build_prepared_notify(
         (
             share_version,
             next_band_cap(&ParentBand::from_header(&mining_base)),
-            bch_pool_hashrate(parent.height, &context.chain_store_handle),
+            bch_pool_hashrate_and_uncle_rate(parent.height, &context.chain_store_handle),
             Some(template_weak_shares(
                 &mining_base,
                 tip,
@@ -187,7 +187,7 @@ fn build_prepared_notify(
             )),
         )
     } else {
-        (ShareVersion::CURRENT, BAND_CAP_UNIT, None, None)
+        (ShareVersion::CURRENT, BAND_CAP_UNIT, (None, None), None)
     };
     let (weak_ratio, weak_shares, weak_asking, weak_target) =
         weak.unwrap_or((crate::shares::weak::GENESIS_WEAK_RATIO, Vec::new(), 0, None));
@@ -271,6 +271,7 @@ fn build_prepared_notify(
                 .weak_shares(weak_ratio, weak_shares, weak_asking)
                 .weak_target(weak_target)
                 .pool_hashrate(pool_hashrate)
+                .recent_uncle_rate(uncle_rate)
                 .payout_level(context.config.payout_level())
                 .spend_cost(context.config.spend_cost())
                 .share_transactions(share_transactions)
@@ -391,15 +392,20 @@ fn asking_weak_shares(
 /// minimum and at its miner's chosen payout level, which is always valid, so
 /// a node that cannot estimate the pool's block rate loses nothing but the
 /// heavier shares and the level policy.
-fn bch_pool_hashrate(tip_height: u32, chain_store_handle: &ChainStoreHandle) -> Option<f64> {
+fn bch_pool_hashrate_and_uncle_rate(
+    tip_height: u32,
+    chain_store_handle: &ChainStoreHandle,
+) -> (Option<f64>, Option<f64>) {
     let from_height = tip_height.saturating_sub(POOL_HASHRATE_SHARES - 1);
-    let headers = chain_store_handle
+    let Ok(headers) = chain_store_handle
         .get_confirmed_headers_in_range(from_height, tip_height)
         .inspect_err(|error| {
             debug!("No pool hashrate for heavier shares, every job at the minimum: {error}")
         })
-        .ok()?;
-    recent_pool_hashrate(&headers)
+    else {
+        return (None, None);
+    };
+    (recent_pool_hashrate(&headers), recent_uncle_rate(&headers))
 }
 
 /// The share rate above which a Bitcoin Cash miner gets heavier shares on

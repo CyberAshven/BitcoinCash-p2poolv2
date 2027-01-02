@@ -11,6 +11,7 @@ use crate::stratum::merge_disclosure::{LineLog, MergeMiningLogs};
 use crate::stratum::messages::Id;
 use crate::stratum::messages::SetDifficultyNotification;
 use crate::stratum::session::Session;
+use crate::stratum::sv2::LongerJobsBudget;
 use crate::stratum::work::block_template::BlockTemplate;
 use crate::stratum::work::gbt::build_merkle_branches_for_template;
 #[cfg(not(feature = "sim"))]
@@ -36,7 +37,7 @@ use p2poolv2_config::DEFAULT_VERSION_MASK;
 use p2poolv2_wallet::payout_address::PayoutAddress;
 #[cfg(not(feature = "sim"))]
 use p2poolv2_wallet::share_owner::ShareOwner;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 #[cfg(not(feature = "sim"))]
@@ -146,6 +147,7 @@ async fn test_handle_submit_meets_difficulty_should_submit() {
         template_refresh_tx: Some(template_refresh_tx),
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let message = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -243,6 +245,7 @@ async fn test_handle_submit_a_meets_difficulty_should_submit() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let response = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -331,6 +334,7 @@ async fn test_handle_submit_with_version_rolling_meets_difficulty_should_submit(
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let response = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -429,6 +433,7 @@ async fn test_handle_submit_triggers_difficulty_adjustment() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let message = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -505,6 +510,7 @@ async fn test_handle_submit_with_stale_job_returns_error() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let message = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -576,6 +582,7 @@ async fn test_handle_submit_with_less_difficulty_than_session_is_rejected_but_em
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let message = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -680,6 +687,7 @@ async fn submit_old_job_share_after_difficulty_drop(
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let message = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -766,6 +774,7 @@ async fn test_handle_submit_duplicate_share_is_rejected() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let message = handle_submit(submit.clone(), &mut session, ctx)
@@ -807,6 +816,7 @@ async fn test_handle_submit_duplicate_share_is_rejected() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let message2 = handle_submit(submit, &mut session, ctx2).await.unwrap();
@@ -878,6 +888,7 @@ async fn test_handle_submit_accepts_low_difficulty_share_when_ignore_difficulty_
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let message = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -962,6 +973,7 @@ async fn test_handle_submit_emits_coinbase_proof_of_share_coinbase() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -1029,6 +1041,7 @@ async fn test_handle_submit_not_subscribed_returns_error() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let messages = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -1117,6 +1130,7 @@ async fn test_handle_submit_unknown_job_id_returns_invalid_jobid() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     // Verify the inserted job is properly registered
@@ -1223,6 +1237,7 @@ async fn test_handle_submit_validation_failure_returns_other_unknown_with_messag
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let messages = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -1312,6 +1327,7 @@ async fn test_handle_submit_bad_nonce_returns_error_not_panic() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let messages = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -1403,6 +1419,7 @@ async fn test_handle_submit_none_version_bits_returns_error_not_panic() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let messages = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -1493,6 +1510,7 @@ async fn test_handle_submit_rejects_short_extranonce2() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let messages = handle_submit(submit, &mut session, stratum_context)
@@ -1590,6 +1608,7 @@ async fn test_handle_submit_rejects_long_extranonce2() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let messages = handle_submit(submit, &mut session, stratum_context)
@@ -1666,6 +1685,7 @@ async fn test_handle_submit_unauthorized_returns_error() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let messages = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -1765,6 +1785,7 @@ async fn test_p2poolv2_mode_accepts_and_accounts_share_below_pool_difficulty_wit
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let messages = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -1858,6 +1879,7 @@ async fn test_hydrapool_mode_accepts_share_despite_hard_pool_difficulty() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let messages = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -1953,6 +1975,7 @@ async fn test_hydrapool_mode_does_not_store_share_below_session_difficulty() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let messages = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -2044,6 +2067,7 @@ async fn test_hydrapool_mode_ignore_difficulty_does_not_store_share_below_sessio
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let messages = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -2128,6 +2152,7 @@ async fn a_winning_share_sends_its_miner_the_token_proof() {
         template_refresh_tx: None,
         merge_mining_logs: Some(MergeMiningLogs::from_logs(leaves, wins)),
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let messages = handle_submit(submit, &mut session, ctx).await.unwrap();
@@ -2205,6 +2230,7 @@ async fn a_winning_share_without_the_disclosure_sends_nothing_new() {
         template_refresh_tx: None,
         merge_mining_logs: None,
         weak_share_tx: None,
+        longer_jobs_budget: Arc::new(Mutex::new(LongerJobsBudget::default())),
     };
 
     let messages = handle_submit(submit, &mut session, ctx).await.unwrap();

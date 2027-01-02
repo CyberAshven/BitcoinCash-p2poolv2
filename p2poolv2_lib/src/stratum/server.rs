@@ -19,7 +19,7 @@ use crate::stratum::client_connections::ClientConnectionsHandle;
 use crate::stratum::client_connections::ClientConnectionsHandle;
 use crate::stratum::emission::EmissionSender;
 use crate::stratum::merge_disclosure::MergeMiningLogs;
-use crate::stratum::sv2::{self, PoolTransactionCache, Sv2Mining};
+use crate::stratum::sv2::{self, LongerJobsBudget, PoolTransactionCache, Sv2Mining};
 #[cfg(feature = "stratum-v1")]
 use crate::stratum::tls::StratumTlsConfig;
 use crate::stratum::work::prepared_notify::PreparedNotifyParams;
@@ -27,7 +27,7 @@ use crate::stratum::work::tracker::JobTracker;
 use crate::utils::open_files::open_file_limit;
 use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tracing::{debug, error, info};
 
@@ -457,6 +457,7 @@ impl StratumServer {
         let max_connections = self.max_connections.unwrap_or_else(default_max_connections);
         info!("Stratum server max connections: {}", max_connections);
         let connection_semaphore = Arc::new(Semaphore::new(max_connections as usize));
+        let longer_jobs_budget = Arc::new(Mutex::new(LongerJobsBudget::default()));
 
         // The SV2 listener stops when this sender sends or is dropped, which
         // happens when the accept loop below ends for any reason.
@@ -478,6 +479,7 @@ impl StratumServer {
                     &bitcoindrpc_client,
                     &found_block_submitter,
                     &metrics,
+                    Arc::clone(&longer_jobs_budget),
                 ),
                 version_mask: self.version_mask,
                 template_rx: template_rx.clone(),
@@ -512,6 +514,7 @@ impl StratumServer {
             &found_block_submitter,
             &metrics,
             &template_rx,
+            &longer_jobs_budget,
         )
         .await;
         #[cfg(not(feature = "stratum-v1"))]
@@ -535,6 +538,7 @@ impl StratumServer {
         bitcoindrpc_client: &BitcoindRpcClient,
         found_block_submitter: &FoundBlockSubmitter,
         metrics: &metrics::MetricsHandle,
+        longer_jobs_budget: Arc<Mutex<LongerJobsBudget>>,
     ) -> StratumContext {
         StratumContext {
             found_block_submitter: found_block_submitter.clone(),
@@ -558,6 +562,7 @@ impl StratumServer {
             template_refresh_tx: self.template_refresh_tx.clone(),
             merge_mining_logs: self.merge_mining_logs.clone(),
             weak_share_tx: self.weak_share_tx.clone(),
+            longer_jobs_budget,
         }
     }
 }
@@ -636,6 +641,8 @@ pub(crate) struct StratumContext {
     /// target but not its share target goes, as a weak share
     /// (`node::weak_share_worker`). `None` makes no weak shares.
     pub weak_share_tx: Option<WeakShareEventSender>,
+    /// Shared pool-wide hashrate budget for SV2 channels using longer jobs.
+    pub longer_jobs_budget: Arc<Mutex<LongerJobsBudget>>,
 }
 
 impl StratumContext {

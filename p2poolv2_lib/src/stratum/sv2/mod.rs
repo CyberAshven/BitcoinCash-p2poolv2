@@ -30,6 +30,7 @@ mod custom_job;
 pub mod large_templates;
 #[cfg(all(test, not(feature = "sim")))]
 mod live_tests;
+mod longer_jobs;
 mod mining;
 mod noise;
 mod old_jobs;
@@ -41,6 +42,7 @@ mod session;
 pub(crate) mod socks5;
 mod template_distribution;
 
+pub(crate) use longer_jobs::LongerJobsBudget;
 pub use mining::EXTRANONCE_SIZE;
 #[cfg(test)]
 pub(crate) use noise::NoiseTransport;
