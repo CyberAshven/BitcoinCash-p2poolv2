@@ -532,7 +532,7 @@ pub struct FoundBlockChartPoint {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct FoundBlockTagCount {
     pub tag: Option<String>,
-    pub count: u64,
+    pub count: usize,
 }
 
 /// `/out_of_band/mined`: what the pool earned with transactions that nodes
@@ -680,8 +680,9 @@ pub struct PayoutRow {
     /// of the template's coinbase value. `None` without a template.
     #[serde(default)]
     pub expected_payout_satoshis: Option<f64>,
-    /// Expected satoshis a month, from the pool's recent block rate. `None`
-    /// without a template or a pool hashrate.
+    /// Expected satoshis a month, if the payee keeps the hashrate it had in
+    /// the window and the chain its difficulty. `None` without a template or a
+    /// pool hashrate.
     #[serde(default)]
     pub expected_income_a_month: Option<f64>,
 }
@@ -768,6 +769,20 @@ pub struct Worker {
     /// does not report it or before its first one (rendered as a dash).
     #[serde(default)]
     pub hashrate: Option<f64>,
+    /// Set while it goes on with an old job although the chain moved on;
+    /// `None` on a node that does not report it.
+    #[serde(default)]
+    pub on_old_jobs: Option<OnOldJobs>,
+}
+
+/// Since when a worker has been on an old job.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct OnOldJobs {
+    /// When the chain moved on without it.
+    pub since: u64,
+    /// Bytes of the newest job's coinbase, `None` for a miner that is not
+    /// shown it.
+    pub coinbase_size: Option<u64>,
 }
 
 /// A miner on this node.
@@ -1098,6 +1113,29 @@ mod tests {
         assert_eq!(miners.miners[0].workers[0].name, "rig");
         assert_eq!(miners.miners[0].payout_fraction, None);
         assert_eq!(miners.miners[0].hashrate, Some(7.59e6));
+    }
+
+    #[test]
+    fn a_worker_on_an_old_job_parses() {
+        let body = r#"{"name":"rig","active":true,"accepted_work":10,"best_share":5,
+            "last_share_at":9,"hashrate":null,
+            "on_old_jobs":{"since":7,"coinbase_size":6255}}"#;
+        let worker: Worker = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            worker.on_old_jobs,
+            Some(OnOldJobs {
+                since: 7,
+                coinbase_size: Some(6_255)
+            })
+        );
+    }
+
+    #[test]
+    fn a_worker_of_a_node_that_does_not_report_old_jobs_parses() {
+        let body = r#"{"name":"rig","active":true,"accepted_work":10,"best_share":5,
+            "last_share_at":9}"#;
+        let worker: Worker = serde_json::from_str(body).unwrap();
+        assert_eq!(worker.on_old_jobs, None);
     }
 
     #[test]

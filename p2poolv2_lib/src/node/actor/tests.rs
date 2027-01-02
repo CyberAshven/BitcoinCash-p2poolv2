@@ -2,7 +2,7 @@ use super::*;
 use crate::accounting::payout::simple_pplns::SimplePplnsShare;
 use crate::command::GetPplnsShareQuery;
 use crate::shares::weak_pool::MAX_POOL_WEAK_SHARES;
-use crate::test_utils::test_weak_share_on;
+use crate::test_utils::{TestLog, test_weak_share_on};
 use bitcoin::hashes::Hash;
 use std::str::FromStr;
 use tokio::sync::mpsc;
@@ -74,6 +74,95 @@ async fn test_node_handle_get_pplns_shares_channel_send_error() {
 
     let result = node_handle.get_pplns_shares(query).await;
     assert_eq!(result.len(), 0);
+}
+
+/// Stop `workers` while one of them is busy: it blocks its thread, as one
+/// that computes does, until `go_on` lets it go on after the stop has begun.
+async fn stop_while_one_is_busy(
+    workers: &mut JoinSet<Result<(), String>>,
+    stop_first: &[AbortHandle],
+    go_on: std::sync::mpsc::Sender<()>,
+) -> Vec<WorkerExit> {
+    let (exits, ()) = tokio::join!(stop_workers(workers, stop_first), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        go_on.send(()).unwrap();
+    });
+    exits
+}
+
+/// A worker that is busy when the stop comes hands over what it holds: the
+/// worker it sends to ends after it. If both ended in one moment, it would
+/// find a closed channel and log that as a fault.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_worker_before_the_one_it_sends_to() {
+    let (work_tx, mut work_rx) = mpsc::channel::<()>(1);
+    let (busy_tx, busy_rx) = oneshot::channel();
+    let (go_on_tx, go_on_rx) = std::sync::mpsc::channel::<()>();
+    let (taken_tx, taken_rx) = oneshot::channel();
+    let mut workers = JoinSet::new();
+    let receiver = workers.spawn(async move {
+        while work_rx.recv().await.is_some() {}
+        Ok(())
+    });
+    let sender = workers.spawn(async move {
+        busy_tx.send(()).unwrap();
+        go_on_rx.recv().unwrap();
+        taken_tx.send(work_tx.send(()).await.is_ok()).unwrap();
+        Ok(())
+    });
+    busy_rx.await.unwrap();
+
+    stop_while_one_is_busy(&mut workers, &[sender, receiver], go_on_tx).await;
+
+    assert!(taken_rx.await.unwrap(), "the receiver ended first");
+    assert!(workers.is_empty());
+}
+
+/// What goes wrong in a worker during the stop is handed back for the log. A
+/// worker that was only aborted is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_fails_during_the_stop_is_reported() {
+    let (busy_tx, busy_rx) = oneshot::channel();
+    let (go_on_tx, go_on_rx) = std::sync::mpsc::channel::<()>();
+    let mut workers = JoinSet::new();
+    workers.spawn(std::future::pending());
+    workers.spawn(async move {
+        busy_tx.send(()).unwrap();
+        go_on_rx.recv().unwrap();
+        Err("store gone".to_string())
+    });
+    busy_rx.await.unwrap();
+
+    let exits = stop_while_one_is_busy(&mut workers, &[], go_on_tx).await;
+
+    assert!(matches!(exits.as_slice(), [Ok((_, Err(failure)))] if failure == "store gone"));
+}
+
+/// The emission worker has five seconds for the last shares.
+#[tokio::test(start_paused = true)]
+async fn a_stop_waits_for_the_last_shares_but_not_without_end() {
+    let (log, _guard) = TestLog::capture();
+    let mut workers = JoinSet::new();
+    let almost_late = LAST_SHARES_WAIT - Duration::from_millis(1);
+    let slow = workers.spawn(async move {
+        tokio::time::sleep(almost_late).await;
+        Ok(())
+    });
+    let finish = CancellationToken::new();
+
+    let exits = store_last_shares(&mut workers, &slow, &finish).await;
+
+    assert!(finish.is_cancelled());
+    assert!(matches!(exits.as_slice(), [Ok((_, Ok(())))]));
+    assert_eq!(log.text(), "");
+
+    let stuck = workers.spawn(std::future::pending());
+    let began = tokio::time::Instant::now();
+    let exits = store_last_shares(&mut workers, &stuck, &finish).await;
+
+    assert!(exits.is_empty());
+    assert_eq!(began.elapsed(), LAST_SHARES_WAIT);
+    assert!(log.text().contains("are not stored after 5s"));
 }
 
 #[test]

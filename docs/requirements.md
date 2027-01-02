@@ -124,6 +124,13 @@ miner of a large pool finds weak shares at once, as on a new share chain.
 | 8053 | Freedom Names DNS server (optional: `freedom_names_dns`) | the P2Poolv2 node | localhost only |
 | 9090, 3000 | Prometheus, Grafana (optional) | you | localhost or a reverse proxy |
 
+Linux gives outgoing connections the ports 32768 to 60999, so one of them can
+hold port 46884, or 50001 of the Electrum server, when the node starts. The
+node then waits up to 70 seconds for port 46884 and ends if it is still taken;
+the Electrum server goes on trying. The setting
+`net.ipv4.ip_local_reserved_ports=46884,50001` (`sysctl`, or `sysctls` of a
+container) keeps outgoing connections off both.
+
 Mainnet and chipnet each have a P2Poolv2 DNS seed, which a node uses by
 default. A node also finds peers in `[network] dial_peers`, through Nostr and
 at an address built into it ([P2P network](p2p-network.md#finding-peers)).
@@ -142,7 +149,7 @@ mainnet has not started.
 | **Reward for all work.** Stale shares are paid, not orphaned. | Met. An uncle is paid 9/10 of its difficulty and its nephew 1/10. |
 | **No centralized operator.** No service is needed for accounting or payouts. | Met. Every node builds and checks the same coinbase. |
 | **Permissionless mining.** Anyone joins without permission. | Met. |
-| **Trustless joins.** A new node follows the most-work valid chain, trusting no one. | Met with limits. Headers sync from genesis with full difficulty checks, so no peer metadata is trusted. Most-work alone does not stop a heavier private fork from fooling a new node, a node off for more than 14 days, or a chain younger than 14 days: a behind node that sees both branches past the reorg limit stops and asks for `trusted_share` (requiring at least one honest peer), while an eclipsed node or a young chain relies on a built-in or operator-supplied `trusted_share` (currently built in for chipnet only; mainnet has not started, and scalenet and regtest require an operator-supplied checkpoint) ([Known attacks](known-attacks.md#attacks-on-the-share-chain)). |
+| **Trustless joins.** A new node follows the most-work valid chain, trusting no one. | Met with limits. Headers sync from genesis with full difficulty checks, so no peer metadata is trusted. Most-work alone does not stop a heavier private fork from fooling a new node, a node off for more than 14 days, or a chain younger than 14 days: a behind node that sees both branches past the reorg limit stops and asks for `trusted_share` (requiring at least one honest peer), while an eclipsed node or a young chain relies on a built-in or operator-supplied `trusted_share` (built into chipnet releases once its share chain is old enough; mainnet has not started, and scalenet and regtest require an operator-supplied checkpoint) ([Known attacks](known-attacks.md#attacks-on-the-share-chain)). |
 | **Sovereign templates.** Every node builds its own templates. | Met. The node's own BCHN or a Stratum V2 Template Provider; miners can declare their own jobs (Job Declaration, both modes). |
 | **Mining on the current chain.** A coinbase pays only work on the BCH chain its block extends, give or take one block. | Met, and in use on the chipnet share chain: upstream's design (`architecture/mine-on-bitcoin-chain.md`) with an aserti3-2d header check; see [Mining on the current chain](sharechain/current-chain.md). |
 | **Precise hashrate reporting.** Miners see their hashrate from Stratum shares. | Met. The dashboard, `/miner` and Prometheus metrics. |

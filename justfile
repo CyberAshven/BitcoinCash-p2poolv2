@@ -38,15 +38,15 @@ debug-test package="p2poolv2_tests" testname="":
 # Generates coverage report, without the *_regtest_test.rs tests, which need
 # a regtest node
 cov:
-    cargo llvm-cov --ignore-filename-regex '_regtest_test\.rs$' --lcov
+    cargo llvm-cov nextest --ignore-filename-regex '_regtest_test\.rs$' --lcov
 
 # Generates HTML coverage report
 cov-html:
-    cargo llvm-cov --ignore-filename-regex '_regtest_test\.rs$' --html
+    cargo llvm-cov nextest --ignore-filename-regex '_regtest_test\.rs$' --html
 
 # Opens the generated coverage report in the browser
 cov-open:
-    cargo llvm-cov --ignore-filename-regex '_regtest_test\.rs$' --open
+    cargo llvm-cov nextest --ignore-filename-regex '_regtest_test\.rs$' --open
 
 # Build entire workspace or a specific package
 build package="":
@@ -120,8 +120,8 @@ bench-profile package="p2poolv2_lib" name="pplns_window":
     CARGO_PROFILE_BENCH_STRIP=none cargo bench --package {{ package }} --bench {{ name }} --features test-utils
 
 # Generate flamegraph for a specific benchmark function
-bench-flamegraph package="p2poolv2_lib" name="pplns_window" function="get_address_difficulty_map_full_window":
-    CARGO_PROFILE_BENCH_STRIP=none cargo flamegraph -o flamegraph_{{ function }}.svg --bench {{ name }} --features test-utils -p {{ package }} -- --bench "{{ function }}" --profile-time 5
+bench-flamegraph package="p2poolv2_lib" name="pplns_window" function="get_distribution_from_start_hash_full_window":
+    CARGO_PROFILE_BENCH_STRIP=none cargo flamegraph -o flamegraph_{{ function }}.svg --bench {{ name }} --features test-utils -p {{ package }} -- "{{ function }}"
 
 # Verify chain integrity in a store.db
 verify_chain db_path:

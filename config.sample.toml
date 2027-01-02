@@ -148,7 +148,7 @@ dial_timeout_secs = 10
 # Optional trusted share hash ("HEIGHT:HASH") from a node run by somebody you
 # trust, not from the node you sync from. Applies alongside the share hash
 # built into the release.
-# trusted_share = "107595:142f6156eab3e7189166a995581a1c2cb5af7ebe8656d21892b6dfb184d17d9b"
+# trusted_share = "HEIGHT:HASH"
 
 [store]
 # The directory holding the store also holds the node key and
@@ -168,8 +168,8 @@ pplns_ttl_days = 7
 # Mine Bitcoin Cash: BCHN templates, CashAddr payouts, the Bitcoin Cash
 # share chain.
 chain = "bitcoin-cash"
-# "mainnet", "chipnet", "scalenet" or "regtest". The node refuses to start
-# unless [bitcoinrpc] is BCHN on this network.
+# "mainnet", "chipnet", "scalenet" or "regtest". The node waits, and says so,
+# until [bitcoinrpc] is BCHN on this network.
 bitcoin_cash_network = "chipnet"
 hostname = "0.0.0.0"
 # Miners connect over Stratum V2 only, on sv2_port below. The node refuses
@@ -195,7 +195,7 @@ minimum_difficulty = 1
 # regtest), not a payout address. Make one from your own wallet's P2PKH
 # address with `p2poolv2_cli bch-share-address --network chipnet bchtest:q...`.
 # A share needs an owner, so a miner that does not send
-# p2p=<share address> in its stratum password gets this address instead.
+# p2p=<share address> in its user identity gets this address instead.
 # Leave it unset only if every one of your miners sends p2p=; otherwise
 # they are rejected at authorize.
 #
@@ -269,6 +269,7 @@ sv2_port = 3336
 # Noise encryption for Stratum V2, signed by your authority key. Set both
 # keys, in the Stratum V2 reference implementation's text form, to require
 # the encrypted handshake on every SV2 connection; miners pin the public key.
+# A Bitaxe always encrypts, so it cannot mine at a node without them.
 # Make the keys with an external tool (this node never generates keys) and
 # prefer the env var P2POOL_STRATUM__SV2_AUTHORITY_SECRET_KEY for the secret.
 # sv2_authority_public_key = "9b..."
@@ -289,7 +290,8 @@ sv2_port = 3336
 # coinbase (submitblocklight). Any template the node cannot give light, for
 # want of getblocktemplatelight, its merkle branch or getmininginfo's
 # miningblocksizelimit, comes from getblocktemplate, with a warning. BCHN
-# gives light templates; BCHD and Knuth do not today. The node's mining size
+# gives light templates. BCHD has none, and Knuth reports no such limit, so
+# its light ones are not used yet. The node's mining size
 # limit (-blockmaxsize or equivalent) must leave room below the block size
 # limit for the pool's coinbase, or the node withdraws work: BCHN's default
 # leaves half on mainnet and regtest, none on chipnet. Not with
@@ -397,7 +399,8 @@ port = 46884
 # open to whoever reaches this port, as suits a node that only you reach.
 # On a public node visitors can also send transactions from the page "Get a
 # transaction mined", once a miner's signature, a payment to relay_address or an
-# envelope answers for them ([out_of_band] below).
+# envelope answers for them ([out_of_band] below). On "Give shares away" they
+# move shares of their own with a line signed in their wallet.
 # public_dashboard = false
 # Serve a self-hosted frontend: a folder with its build (index.html plus its
 # files, from TypeScript, Rust/WASM or anything that builds to static files).

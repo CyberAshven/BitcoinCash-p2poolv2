@@ -188,8 +188,7 @@ async fn test_getblockchaininfo() {
         info,
         GetBlockchainInfo {
             initial_block_download: Some(true),
-            chain: None,
-            blocks: None,
+            ..GetBlockchainInfo::default()
         }
     );
 }
@@ -210,6 +209,71 @@ async fn getblockchaininfo_reads_the_chain_name() {
     let info = client.getblockchaininfo().await.unwrap();
 
     assert_eq!(info.chain.as_deref(), Some("chip"));
+}
+
+/// BCHN 29.2.1's answer on chipnet while it was synced, without the fields
+/// that are not read.
+#[tokio::test]
+async fn getblockchaininfo_reads_how_far_bchn_has_synced() {
+    let (mock_server, _) = test_utils::setup_mock_bitcoin_rpc().await;
+    test_utils::mock_method(
+        &mock_server,
+        "getblockchaininfo",
+        serde_json::json!([]),
+        r#"{
+            "chain": "chip",
+            "blocks": 395782,
+            "headers": 395782,
+            "verificationprogress": 1,
+            "initialblockdownload": false,
+            "warnings": ""
+        }"#
+        .to_string(),
+    )
+    .await;
+    let client = BitcoindRpcClient::new(&mock_server.uri(), "testuser", "testpass").unwrap();
+
+    assert_eq!(
+        client.getblockchaininfo().await.unwrap(),
+        GetBlockchainInfo {
+            initial_block_download: Some(false),
+            chain: Some("chip".to_string()),
+            blocks: Some(395_782),
+            headers: Some(395_782),
+            verification_progress: Some(1.0),
+            warnings: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn warnings_are_read_as_one_text_or_as_a_list() {
+    let one: GetNetworkInfo =
+        serde_json::from_str(r#"{"warnings": "Unknown new rules activated"}"#).unwrap();
+    assert_eq!(one.warnings, ["Unknown new rules activated"]);
+    let many: GetNetworkInfo =
+        serde_json::from_str(r#"{"warnings": ["Low disk space", ""]}"#).unwrap();
+    assert_eq!(many.warnings, ["Low disk space"]);
+    let null: GetNetworkInfo = serde_json::from_str(r#"{"warnings": null}"#).unwrap();
+    assert!(null.warnings.is_empty());
+}
+
+#[tokio::test]
+async fn getnettotals_reads_the_clock_of_the_node() {
+    let (mock_server, _) = test_utils::setup_mock_bitcoin_rpc().await;
+    test_utils::mock_method(
+        &mock_server,
+        "getnettotals",
+        serde_json::json!([]),
+        r#"{"totalbytesrecv": 22065846, "totalbytessent": 9704858, "timemillis": 1798533664873}"#
+            .to_string(),
+    )
+    .await;
+    let client = BitcoindRpcClient::new(&mock_server.uri(), "testuser", "testpass").unwrap();
+
+    let totals = client.getnettotals().await.unwrap();
+
+    assert_eq!(totals.time_millis, Some(1_798_533_664_873));
 }
 
 #[tokio::test]
@@ -253,7 +317,7 @@ async fn getnetworkinfo_without_a_subversion_reads_none() {
 
     assert_eq!(
         client.getnetworkinfo().await.unwrap(),
-        GetNetworkInfo { subversion: None }
+        GetNetworkInfo::default()
     );
 }
 
@@ -836,6 +900,16 @@ async fn an_unreachable_node_is_a_transient_transport_error() {
     assert!(result.unwrap_err().is_transient());
 }
 
+/// A `url` without its `http://` gives no request to send.
+#[tokio::test]
+async fn a_url_that_is_none_is_not_transient() {
+    let client = BitcoindRpcClient::new("127.0.0.1:8332", "p2pool", "p2pool").unwrap();
+
+    let error = client.getblockchaininfo().await.unwrap_err();
+
+    assert!(!error.is_transient(), "{error}");
+}
+
 /// Read one HTTP request from `stream`, or `None` when the client closes the
 /// connection first.
 async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<()> {
@@ -959,6 +1033,23 @@ fn a_node_still_starting_is_transient() {
         message: "Loading block index".to_string(),
     };
     assert!(error.is_transient());
+    assert!(error.is_warming_up());
+}
+
+/// Only an update or a restart changes its answer.
+#[test]
+fn a_node_out_of_date_is_told_by_its_code() {
+    let is_out_of_date = |code| {
+        let error = BitcoindRpcError::RpcError {
+            code,
+            message: "RPC is disabled.".to_string(),
+        };
+        assert!(!error.is_transient());
+        error.is_out_of_date()
+    };
+    assert!(!is_out_of_date(-99));
+    assert!(is_out_of_date(-100));
+    assert!(!is_out_of_date(-101));
 }
 
 #[test]
@@ -1184,6 +1275,26 @@ async fn test_request_with_4xx_http_error() {
     } else {
         panic!("Expected BitcoindRpcError::HttpError, got {result:?}");
     }
+}
+
+/// Knuth 1.9.0 answers a wrong password with HTTP 401 and a JSON-RPC error.
+/// The status is what tells a refused login from a call that failed.
+#[tokio::test]
+async fn a_refused_login_is_an_http_error_also_with_a_json_rpc_body() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+            "result": null,
+            "error": {"code": -1, "message": "unauthorized"},
+            "id": null
+        })))
+        .mount(&mock_server)
+        .await;
+
+    let client = BitcoindRpcClient::new(&mock_server.uri(), "p2pool", "mistyped").unwrap();
+    let error = client.get_difficulty().await.unwrap_err();
+
+    assert_eq!(error.to_string(), "HTTP error 401: unauthorized");
 }
 
 /// Bitcoin Core answers a failed JSON-RPC 1.0 request with HTTP 500 and

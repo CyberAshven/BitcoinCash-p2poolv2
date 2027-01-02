@@ -411,8 +411,7 @@ gains (0.01 to 0.25% of its income).
 
 ### Choosing a level
 
-A miner sets its level at login, in the password or after a comma, like
-`donation=`:
+A miner sets its level in its user identity, after a comma, like `donation=`:
 
 | Option | Meaning |
 |---|---|
@@ -432,9 +431,7 @@ the miner can expect fewer than 3 payments a month at it
 (`MIN_PAYMENTS_PER_MONTH`; node policy), estimated from the miner's
 hashrate, the pool's and the template's coinbase value. The `/miner` API and
 the dashboard show the level, expected income, payments a month and monthly
-swing, `sqrt(1 / credits a month + 1 / pool blocks a month)`, plus
-`1 / payments a month` under the root when the miner's slice of a block is
-below its level.
+swing, `sqrt(1 / credits a month + 1 / payments a month)`.
 
 ## 5. Dynamic share period (not planned)
 

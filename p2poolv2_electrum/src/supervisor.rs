@@ -105,6 +105,7 @@ mod tests {
     use p2poolv2_lib::test_utils::setup_test_chain_store_handle;
     use serde_json::json;
     use std::net::TcpListener as StdTcpListener;
+    use tokio::net::TcpSocket;
     use tokio::sync::mpsc::error::TryRecvError;
     use tokio::time::timeout;
 
@@ -169,6 +170,33 @@ mod tests {
             monitoring_event_sender,
             shutdown.clone(),
             long_backoff,
+            None,
+        ));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        shutdown.cancel();
+
+        timeout(TEST_TIMEOUT, supervisor).await.unwrap().unwrap();
+    }
+
+    /// The port belongs to an outgoing connection, so the server waits for it
+    /// far longer than the test timeout.
+    #[tokio::test]
+    async fn shutdown_during_the_wait_for_a_taken_port_ends_supervisor() {
+        let peer = StdTcpListener::bind("127.0.0.1:0").unwrap();
+        let outgoing = TcpSocket::new_v4().unwrap();
+        outgoing.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut config = test_config();
+        config.port = outgoing.local_addr().unwrap().port();
+        let _outgoing = outgoing.connect(peer.local_addr().unwrap()).await.unwrap();
+        let shutdown = CancellationToken::new();
+        let (chain_store_handle, _store_dir) = setup_test_chain_store_handle(false).await;
+        let supervisor = tokio::spawn(supervise(
+            config,
+            chain_store_handle,
+            create_monitoring_event_channel(),
+            shutdown.clone(),
+            FAST_BACKOFF,
             None,
         ));
         tokio::time::sleep(Duration::from_millis(50)).await;

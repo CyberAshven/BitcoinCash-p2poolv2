@@ -4,21 +4,14 @@
 # provides, and they fail to start with "GLIBC_2.xx not found".
 FROM rust:1.100-slim-trixie AS builder
 
-# Install required build dependencies
+# Install required build dependencies. Every C and C++ library is built from the
+# source in its package, so none is installed here.
 RUN apt-get update && \
     apt-get install -y \
     build-essential \
     clang \
     cmake \
-    git \
-    libbz2-dev \
-    liblz4-dev \
-    libsnappy-dev \
-    libssl-dev \
-    libzmq3-dev \
-    libzstd-dev \
-    pkg-config \
-    zlib1g-dev
+    git
 
 # Create and set working directory
 RUN mkdir -p /p2poolv2
@@ -36,6 +29,7 @@ COPY ./rust-toolchain.toml .
 COPY --parents bitcoindrpc/ .
 COPY --parents p2poolv2_wallet/ .
 COPY --parents p2poolv2_api/ .
+COPY --parents p2poolv2_chart/ .
 COPY --parents p2poolv2_cli/ .
 COPY --parents p2poolv2_coinbase_tag/ .
 COPY --parents p2poolv2_config/ .

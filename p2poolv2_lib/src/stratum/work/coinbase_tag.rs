@@ -25,6 +25,7 @@ pub use crate::config::coinbase_tag::{MAX_COINBASE_TAG_BYTES, SHARE_CHAIN_ID_LEN
 use crate::config::{Chain, Parsed, StratumConfig};
 use crate::node::behaviour::request_response::network_prologue;
 use crate::stratum::session::{EXTRANONCE1_SIZE, EXTRANONCE2_SIZE};
+use crate::stratum::sv2::printable::printable_lossy;
 use crate::stratum::work::coinbase::MAX_COINBASE_SCRIPT_SIG_BYTES;
 use bitcoin::BlockHash;
 use bitcoin::hashes::{Hash, sha256};
@@ -205,9 +206,16 @@ impl NodeCoinbaseTag {
 /// The lines of a raw tag joined by ` | `, as the log prints them: the
 /// separator byte that DATUM parsers split on becomes the readable join, so
 /// a tag read out of a stored coinbase reads the same as this node's own.
+///
+/// Another program can put any bytes into a tag. Each byte that is no
+/// printable ASCII reads as `?`: a page or a terminal could take it for a
+/// change of direction or hide it, and the name rules allow none of them.
 pub fn tag_text(tag_bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(tag_bytes);
-    text.replace(char::from(COINBASE_TAG_SEPARATOR), " | ")
+    tag_bytes
+        .split(|byte| *byte == COINBASE_TAG_SEPARATOR)
+        .map(printable_lossy)
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 /// The lines joined by ` | `, for the log.

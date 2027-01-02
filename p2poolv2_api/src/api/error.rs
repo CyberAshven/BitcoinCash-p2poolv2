@@ -4,12 +4,13 @@
 
 use axum::{
     Json,
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde_json::json;
 use std::error::Error;
 use std::fmt;
+use tracing::error;
 
 #[derive(Debug)]
 pub enum ApiError {
@@ -41,25 +42,38 @@ impl fmt::Display for ApiError {
 
 impl Error for ApiError {}
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
+impl ApiError {
+    /// The answer to the request, its body what `draw` makes of the words for
+    /// its sender. Why the node itself failed goes to its log alone: the
+    /// store's own words name files on the operator's computer.
+    pub(crate) fn answer<Body: IntoResponse>(self, draw: impl FnOnce(&str) -> Body) -> Response {
         let (status, message) = match self {
-            ApiError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
-            ApiError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg),
-            ApiError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
-            ApiError::ServerError(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
-            ApiError::ServiceUnavailable(msg) => {
-                let body = Json(json!({ "error": msg }));
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    [(header::RETRY_AFTER, RETRY_AFTER_SECONDS)],
-                    body,
+            ApiError::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
+            ApiError::Forbidden(message) => (StatusCode::FORBIDDEN, message),
+            ApiError::NotFound(message) => (StatusCode::NOT_FOUND, message),
+            ApiError::ServiceUnavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
+            ApiError::ServerError(message) => {
+                error!("The API could not answer a request: {message}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "The node could not answer. Its log says why.".to_string(),
                 )
-                    .into_response();
             }
         };
-        let body = Json(json!({ "error": message }));
-        (status, body).into_response()
+        let mut response = (status, draw(&message)).into_response();
+        if status == StatusCode::SERVICE_UNAVAILABLE {
+            response.headers_mut().insert(
+                header::RETRY_AFTER,
+                HeaderValue::from_static(RETRY_AFTER_SECONDS),
+            );
+        }
+        response
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        self.answer(|message| Json(json!({ "error": message })))
     }
 }
 
@@ -76,5 +90,20 @@ mod tests {
             response.headers().get(header::RETRY_AFTER).unwrap(),
             RETRY_AFTER_SECONDS
         );
+    }
+
+    /// The store's words for a disk that returns wrong bytes.
+    #[test]
+    fn why_the_node_failed_is_not_told_to_the_one_who_asked() {
+        let error = ApiError::ServerError(
+            "Database error: Corruption: block checksum mismatch in /home/alice/store.db/60.sst"
+                .into(),
+        );
+        let mut told = String::new();
+
+        let response = error.answer(|message| told.push_str(message));
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(told, "The node could not answer. Its log says why.");
     }
 }

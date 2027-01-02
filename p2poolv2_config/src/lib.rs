@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-mod cashaddr;
+pub mod cashaddr;
 /// The coinbase tag rules, shared with the clients that mine on a P2Pool
 /// node.
 pub use p2poolv2_coinbase_tag as coinbase_tag;
@@ -17,7 +17,7 @@ pub use p2poolv2_wallet::payout_address::PayoutAddress;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::marker::PhantomData;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
 /// Default version mask for BIP 323 version rolling.
@@ -429,6 +429,10 @@ pub struct BuiltInTrustedShare {
     pub hash: &'static str,
     /// Share header timestamp in Unix seconds.
     pub time: u64,
+    /// The store format (`STORE_FORMAT_VERSION`) of the chain the share lies
+    /// on. A rule change that starts the share chain anew raises the format,
+    /// and a share of the chain before it must leave the release.
+    pub store_format: u32,
 }
 
 impl BuiltInTrustedShare {
@@ -511,13 +515,16 @@ impl fmt::Display for TrustedShare {
 /// every release.
 pub const BUILTIN_TRUSTED_SHARE_MAINNET: Option<BuiltInTrustedShare> = None;
 
-/// Verified confirmed chipnet share (height 107,595, over 8,640 shares below
-/// the tip on 2026-12-31; header time 2026-12-30 11:17:46 UTC).
-pub const BUILTIN_TRUSTED_SHARE_CHIPNET: Option<BuiltInTrustedShare> = Some(BuiltInTrustedShare {
-    height: 107_595,
-    hash: "142f6156eab3e7189166a995581a1c2cb5af7ebe8656d21892b6dfb184d17d9b",
-    time: 1_798_629_466,
-});
+/// When chipnet's share chain last started anew, in Unix seconds
+/// (2027-01-01 00:00 UTC). A share can be built in once 8,640 others lie on
+/// it, so the release workflow lets a release go without one for the first
+/// 7 days of a chain. It reads the number from this line.
+pub const CHIPNET_SHARE_CHAIN_STARTED: u64 = 1_798_761_600;
+
+/// None while the chipnet share chain is young: it started anew at share
+/// version 1, and every node would stop at a share built in from the chain
+/// before it. The next release sets a share of the new chain.
+pub const BUILTIN_TRUSTED_SHARE_CHIPNET: Option<BuiltInTrustedShare> = None;
 
 /// Scalenet reorgs back to height 10,000 periodically and has no permanent
 /// share chain.
@@ -550,6 +557,14 @@ pub fn resolve_trusted_shares(
         None
     };
     let operator = configured.map(TrustedShare::parse).transpose()?;
+    merge_trusted_shares(built_in, operator)
+}
+
+/// The built-in share and the operator's, whichever are there, by height.
+fn merge_trusted_shares(
+    built_in: Option<TrustedShare>,
+    operator: Option<TrustedShare>,
+) -> Result<Vec<TrustedShare>, ConfigError> {
     let mut resolved = Vec::with_capacity(2);
     match (built_in, operator) {
         (Some(built_in_share), Some(operator_share))
@@ -642,7 +657,7 @@ pub struct StratumConfig<State = Raw> {
     /// or neither.
     pub fee: Option<u16>,
     /// Share chain address owning every share this pool mines (string in Raw
-    /// state). When set, miners need not send `p2p=` in the stratum password,
+    /// state). When set, miners need not send `p2p=` in the user identity,
     /// and one that disagrees with this address is rejected at authorize.
     /// P2Poolv2 mode only; Hydrapool builds no share commitment.
     pub miner_address: Option<String>,
@@ -2325,6 +2340,17 @@ pub struct ApiConfig {
 }
 
 impl ApiConfig {
+    /// Where this computer reaches the API, such as `http://127.0.0.1:46884`:
+    /// one that listens on every address is on loopback too.
+    pub fn local_url(&self) -> String {
+        let host = match self.hostname.parse::<IpAddr>() {
+            Ok(address) if address.is_unspecified() => "127.0.0.1".to_string(),
+            Ok(IpAddr::V6(address)) => format!("[{address}]"),
+            _ => self.hostname.clone(),
+        };
+        format!("http://{host}:{}", self.port)
+    }
+
     /// Validate that API server authentication is either completely absent or
     /// carries both a non-empty `auth_user` and a well-formed `auth_token`
     /// (`salt$hmac`). A half-configured login leaves the server open because

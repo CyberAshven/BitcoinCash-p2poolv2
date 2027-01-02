@@ -5,19 +5,19 @@
 //! Help, as `/dashboard/help` shows it, with this app's settings and the
 //! settings builder added.
 
-use crate::app::ctx;
+use crate::app::{ctx, pause};
 use crate::connect::{self, Choices, Device, JdMode, Network, Node, Route, Templates};
 use crate::layout::{Crumb, dashboard_crumb};
 use crate::route::Tab;
-use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use std::time::Duration;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::HtmlDocument;
 
 /// How long a Copy button says what it did.
-const COPIED_SHOWN_MS: u32 = 3_000;
+const COPIED_SHOWN: Duration = Duration::from_secs(3);
 
 /// The share address prefix and the payout address prefix this badge's
 /// network uses, each with its trailing colon, or `None` when the badge
@@ -105,7 +105,7 @@ pub fn HelpPage() -> impl IntoView {
             </div>
             <SettingsBuilder/>
             <div class="help-section">
-                <h3>"Derive your share chain address"</h3>
+                <h2>"Derive your share chain address"</h2>
                 <p>
                     "A share chain address owns the shares your miner produces on this pool."
                     <br/>
@@ -143,40 +143,34 @@ pub fn HelpPage() -> impl IntoView {
                 </p>
             </div>
             <div class="help-section">
-                <h3>"Connect a miner"</h3>
+                <h2>"Connect a miner"</h2>
                 <p>"Stratum V2: point the miner at this node's SV2 port and pin its authority key."</p>
                 <ul>
                     <li>"Host: " <code>{sv2.clone()}</code></li>
                     <li>
-                        "User: " <code>"<payout address>.<worker>"</code> ", e.g. " <code>
-                            {payout_example} "qz....bitaxe"
-                        </code>
-                    </li>
-                    <li>
-                        "Password: " <code>"p2p=<share chain address>"</code> ", e.g. " <code>
-                            "p2p="
-                            {p2p_prefix}
-                            "qq..."
-                        </code>
-                        <br/>
-                        "Options: " <code>"min-payout=<sats>"</code>
-                        " and " <code>"fee-tolerance=<%>"</code> " after a comma in the password."
-                        <br/>
-                        "Example: " <code>
-                            "p2p="
-                            {p2p_prefix}
-                            "qq...,min-payout=10000"
-                        </code>
-                    </li>
-                    <li>
-                        "If miner config has no password field: "
+                        "User: "
                         <code>"<payout address>.<worker>,p2p=<share chain address>"</code>
                         <br/>
                         "Example: " <code>
                             {payout_example} "qz....bitaxe,p2p=" {p2p_prefix} "qq..."
                         </code>
                     </li>
-                    <li>"SV2 Authority Pubkey: " <code>{pubkey}</code></li>
+                    <li>
+                        "Options: " <code>"min-payout=<sats>"</code>
+                        " and " <code>"fee-tolerance=<percent>"</code>
+                        " after a comma in the user."
+                        <br/>
+                        "Example: " <code>"...,min-payout=10000"</code>
+                    </li>
+                    <li>"Password: anything. Stratum V2 does not send it."</li>
+                    <li>
+                        "SV2 Authority Pubkey: " <code>{pubkey}</code>
+                        {move || {
+                            site.get()
+                                .filter(|site| site.sv2_pubkey.is_none())
+                                .map(|_| ". A Bitaxe cannot connect without one.")
+                        }}
+                    </li>
                 </ul>
                 <p>
                     "Stratum V1: SV1 devices can mine through an SV2 translator such as "
@@ -201,7 +195,7 @@ pub fn HelpPage() -> impl IntoView {
                 <p>"Point your SV1 miner at " <code>"sv1-listen IP:port"</code></p>
             </div>
             <div class="help-section">
-                <h3>"Donation and fee"</h3>
+                <h2>"Donation and fee"</h2>
                 <p>"P2Pool v2 is free."</p>
                 <ul>
                     <li>
@@ -224,7 +218,7 @@ pub fn HelpPage() -> impl IntoView {
                 </ul>
             </div>
             <div class="help-section">
-                <h3>"Pages"</h3>
+                <h2>"Pages"</h2>
                 <ul>
                     <li>
                         <a href="#/">"Dashboard"</a>
@@ -253,7 +247,7 @@ pub fn HelpPage() -> impl IntoView {
                 </ul>
             </div>
             <div class="help-section">
-                <h3>"API endpoints"</h3>
+                <h2>"API endpoints"</h2>
                 <p>"The same data as JSON, for explorers and your own frontend:"</p>
                 <ul>
                     <li>
@@ -289,7 +283,7 @@ pub fn HelpPage() -> impl IntoView {
                 </ul>
             </div>
             <div class="help-section">
-                <h3>"About this dashboard"</h3>
+                <h2>"About this dashboard"</h2>
                 <p>
                     "This dashboard is Rust compiled to WebAssembly. It reads the node's JSON API, "
                     "takes new shares live from its /ws feed, and lets you zoom the hashrate chart. "
@@ -378,7 +372,7 @@ fn SettingsBuilder() -> impl IntoView {
     };
     view! {
         <div class="help-section">
-            <h3>"Build your miner's settings"</h3>
+            <h2>"Build your miner's settings"</h2>
             <p>
                 "Either way your miner mines at this public P2Pool instance. Pick what your "
                 "mining device speaks and who builds the block template, type your addresses "
@@ -613,7 +607,7 @@ async fn show_copied(copied: RwSignal<Copied>, done: Copied) {
     if copied.try_set(done).is_some() {
         return;
     }
-    TimeoutFuture::new(COPIED_SHOWN_MS).await;
+    pause(COPIED_SHOWN).await;
     copied.try_set(Copied::Not);
 }
 

@@ -33,8 +33,9 @@ The response is assembled from two kinds of source:
    confirmed chain work are read from the store, the P2P health
    counters are read from the node actor (`NodeHandle::get_p2p_health`),
    the weak pool's counters from the pool itself
-   (`NodeHandle::weak_pool_stats`), and the weak ratio and band cap from
-   the confirmed tip's header.
+   (`NodeHandle::weak_pool_stats`), the weak ratio and band cap from
+   the confirmed tip's header, and the node's checks are those of
+   `GET /node_status` (`node_status.rs`).
 
 ```
 mining.submit ---> MetricsActor (accumulated counters/gauges) --.
@@ -79,7 +80,7 @@ series count bounded:
 |---|---|---|---|
 | `shares_accepted_total` | counter | actor | Accepted share count |
 | `accepted_difficulty_total` | counter | actor | Sum of accepted share difficulty |
-| `shares_rejected_total` | counter | actor | Rejected share count |
+| `shares_rejected_total` | counter | actor | Submissions the node refused, for any reason: below the channel's target, stale, duplicate, or with a wrong job, time or version |
 | `stale_shares_dropped_total` | counter | actor (emission worker) | Found shares dropped before reaching the share chain (see below) |
 | `best_share` / `best_share_ever` | gauge | actor | Highest true difficulty (session / all-time) |
 | `pool_difficulty` | gauge | scrape-time fill from job tracker | Current pool share difficulty (the newest prepared notify's ASERT target); 0.0 until the first notify |
@@ -167,7 +168,8 @@ not in the best chain never matures.
   entries by Bitcoin Cash height. The store counts all keys for
   `found_blocks_total` and decodes only the entries it returns.
   The limit affects the Grafana table and leaves the full history in
-  the store, which `/found_blocks` and the dashboard's blocks page read.
+  the store, which `/found_blocks/summary` and the dashboard's blocks
+  page read.
   `orphaned_block_time_seconds` keeps the same limit, and
   `orphaned_blocks_total` counts every orphan.
 
@@ -246,25 +248,27 @@ periods.
 
 `work_since_last_block` accumulates the pool difficulty of each confirmed
 sharechain share (via `MetricsMessage::RecordConfirmedShare` from the
-organise worker's `record_confirmed_block`) and resets to zero
+organise worker's `record_confirmed_block`) and resets
 (`MetricsMessage::ResetBlockEffort`) after a newly recorded accepted pool
 block: a positive local submission verdict or the background verifier's
 matching chain hash, so blocks found by other nodes' miners count too. A
 share merely meeting its claimed BCH target never resets effort, and a
 duplicate acceptance resets it only once. This makes it a pool "round luck"
 metric (>100% means the pool is overdue for a block). No counter is
-persisted: at startup `work_since_last_block_from_chain` sums the difficulty
-of the confirmed shares above the last accepted find (or genesis), so work
-already done survives a restart. A find has no share when its hash met a
-minimum-difficulty target and was too weak for one, which is ordinary on
-chipnet. The sum then starts above the height the share chain had just after
-that find reset the counter, kept beside its effort snapshot (store schema
-14b).
+persisted: `ChainStoreHandle::work_since_last_block` reads the work from the
+share chain, its chain work at the confirmed tip less that at the share of
+the last accepted find (or genesis). The node reads it at startup, so work
+already done survives a restart, and the verifier after each find it
+records. A find has no share when its hash met a minimum-difficulty target and
+was too weak for one, which is ordinary on chipnet. The work then counts from
+the height the share chain had just after that find reset the counter, kept
+beside its effort snapshot (store schema 14b).
 A find without a share from before this height was kept is passed over when a
 find at a greater Bitcoin Cash height has a share or a kept height. When it
-is the newest find, the counter starts at zero with a warning: counting back
-past that find would overstate the effort. Uncles are excluded so it tracks
-the same confirmed-chain work basis as `sharechain_work_total`.
+is the newest find, the counter starts at zero with a warning, and in a
+running node it goes on as counted: counting back past that find would
+overstate the effort. Uncles are excluded so it tracks the
+same confirmed-chain work basis as `sharechain_work_total`.
 `network_difficulty` is the
 mainnet-relative difficulty (`difficulty_float`) of the chain difficulty in
 force for the latest prepared template's parent when its BCH header is known
@@ -280,33 +284,38 @@ Accumulation is **skipped while syncing** (`is_current` is false): during
 sync `record_confirmed_block` replays the whole backlog and `work_since_last_block`
 never resets (no real bitcoin block is found during replay), so it would
 balloon to the entire chain's work and report an absurd effort. Only
-real-time confirmed shares count. The acceptance verifier also skips
-effort resets for historical candidates (present at startup or seen while
-syncing), so a late verification cannot erase current-round effort. The
-startup seed is chain-derived and so counts a backlog synced before the
-start; seed and live increment agree from the moment the node is current.
+real-time confirmed shares count. Once the chain is current again the
+acceptance verifier reads the work from the share chain, so what was mined
+while the node was off or syncing counts too, from the last find on. A
+candidate verified long after it was found cannot erase current-round effort
+for the same reason.
 
 **Grafana:** Gauge or Bar gauge of
 `work_since_last_block / network_difficulty`. Values around 1.0 (100%)
 are expected luck; higher means the pool is running "unlucky" on the
 current block.
 
-**Per-block snapshots.** Each accepted block keeps the work and difficulty
-at its own effort reset (`AcceptedBlockEffort`, store schema 14b), exposed
-as `found_block_effort{blockhash,height,miner,network}`: the stored work over
-the difficulty of the header that claimed the block (its own nBits, the
-units of `network_difficulty`). Near 1.0 is expected luck; `* 100` is the
-percent the dashboards' blocks tables show, and `/found_blocks` carries it
-as `effort`. The acceptance is persisted first, then the effort resets,
-then the snapshot is attached best effort (a failure logs a warning and
-leaves the block without effort). A block with no snapshot (accepted before
-snapshots were kept, a duplicate, a historical candidate) shows no line,
-never a zero, and `effort: null`.
+**Effort of a found block.** `found_block_effort{blockhash,height,miner,network}`
+is the work the share chain gained from the pool block before it to the
+block's own share, over the difficulty of the header that claimed the block
+(its own nBits, the units of `network_difficulty`). Near 1.0 is expected
+luck; `* 100` is the percent the dashboards' blocks tables show, and
+`/found_blocks` carries it as `effort`. The work is the difference of the two
+shares' chain work, read with the block (`Store::found_block_effort`), so
+a node that was off or syncing when the block was found tells the same as the
+others, and nothing the live counter missed can enter it. An orphaned block
+counts as a block before, on the nodes that saw it accepted; the first find
+counts from the genesis share. A block whose share is not in the share chain
+(one below the pool's difficulty, which only its finder's node knows) has the
+work of the effort reset at its submission (`AcceptedBlockEffort`, store schema
+14b). The block after it counts from the height the share chain had at that
+reset. Where that height is unknown or not below its own share, it has the work
+of its own reset too. A block without that work has no line, never a zero, and
+`effort: null`.
 
-**Effort on `/found_blocks`.** The endpoint re-derives the effort
+**Effort on `/found_blocks` and the node's pages.** Both re-derive the effort
 denominator at read time (`ChainStoreHandle::effort_inputs`) rather than
-trusting the stored snapshot alone. The stored `network_difficulty`
-is the block's own nBits, which on a test network that allows
+using the block's own nBits, which on a test network that allows
 minimum-difficulty blocks can be the proof-of-work limit (difficulty 1)
 while ASERT requires far more of the height; a formula over that pair reads
 as millions of percent. So `effort.network_difficulty` is the **chain
@@ -319,10 +328,10 @@ denominator then comes from the found block's own header's bitcoin prev --
 the header feeder keeps near-tip headers independently of shares. Where
 the chain still cannot be determined
 (Bitcoin node, scalenet, unknown prev header) it falls back to the block's
-own nBits, the value as stored.
+own nBits.
 
-The correction is a read-time annotation; the stored snapshot and the
-`found_block_effort` gauge are unchanged. The live `network_difficulty`
+The correction is a read-time annotation; the
+`found_block_effort` gauge is unchanged. The live `network_difficulty`
 and effort denominator use the same chain-difficulty lookup through
 `ChainStoreHandle::chain_difficulty_for_prev`, so live effort and
 `/found_blocks` agree during a minimum-difficulty template.
@@ -430,6 +439,24 @@ Answers to block requests in sync are not counted.
 - *Bytes a relayed share message*:
   `rate(p2p_share_relay_bytes_total[5m]) / rate(p2p_share_relay_messages_total[5m])`,
   beside the same with `p2p_share_relay_whole_bytes_total`.
+
+### Node checks
+
+| Metric | Type | Source |
+|---|---|---|
+| `node_check_level{check}` | gauge | the checks of `GET /node_status`, made at scrape time |
+
+`check` is `bitcoin_node`, `share_chain`, `peers` or `mining`, and `clock`
+only while the clock is wrong. The value is 0 (good), 1 (notice: it passes,
+or is worth a look) or 2 (urgent: somebody has to act); the dashboard says
+what to do. While the node starts, and so while it waits for its Bitcoin Cash
+node, `/metrics` answers 503 and there is no series.
+
+**Grafana / alerting:**
+- *Somebody has to act*: `max by (instance) (node_check_level) == 2`.
+- *Down, or still starting*: `absent(node_check_level)` for 5 minutes. It fires
+  only when no node at all has the series, so with several nodes make one rule
+  for each: `absent(node_check_level{instance="..."})`.
 
 ### Weak shares (Bitcoin Cash)
 

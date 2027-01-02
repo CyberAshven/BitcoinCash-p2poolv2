@@ -41,9 +41,13 @@ This fork, `CyberAshven/BitcoinCash-p2poolv2`, has two branches:
      with a header timestamp no older than 7 days, at a height with one
      share only (`GET /dag`): a second one with a share on top of it makes
      a node refuse honest peers. The release workflow
-     refuses a built-in trusted share older than 7 days. After mainnet
-     starts, cut a release with a mainnet share hash on day 2 or 3, and
-     another after two weeks.
+     refuses a built-in trusted share older than 7 days. Right after a flag
+     day no share of the new chain is deep enough: the constant stays `None`,
+     and the workflow lets a release go without one for 7 days after
+     `CHIPNET_SHARE_CHAIN_STARTED`. The release after that sets one again,
+     with the `STORE_FORMAT_VERSION` of its chain as `store_format`. After
+     mainnet starts, cut a release with a mainnet share hash on day 2 or 3,
+     and another after two weeks.
   2. Merge `alpha` into `main`. The pull request for it also builds the
      node on the four machines that build a release ("Release platforms"):
      Ubuntu 22.04 on x64 and ARM, macOS and Windows. No other check
@@ -185,8 +189,10 @@ per-peer limit. Then:
    (`BCH_MESSAGE_VERSION`, `BCH_MIN_MESSAGE_VERSION`), add a row to
    "Porting spec versions" in `rule-history.md`: the next
    `sharechain-spec-N`, what changed, and what a port changes (sections,
-   vectors, extensions). A share version the vote activates keeps the rule
-   tag (`a_share_version_from_the_vote_keeps_the_rule_tag`); a message
+   vectors, extensions). Until mainnet starts there is one share version: a
+   new rule goes into version 1 by a flag day. From then on it is the next
+   share version, which the vote activates and which keeps the rule
+   tag (`a_share_version_from_the_vote_keeps_the_rule_tag`). A message
    change raises the message version, never the message tag. After the
    pull request merges, the maintainer tags the merge commit on `alpha`
    with that name, so other pool software can pin it
@@ -213,6 +219,7 @@ diff.
 | `p2poolv2_node` | Main binary: builds and runs the full node |
 | `p2poolv2_cli` | CLI utilities: share queries, address generation, auth signing |
 | `p2poolv2_api` | REST API + WebSocket server (axum) |
+| `p2poolv2_chart` | The Blocks chart of both dashboards: counts blocks by operator and lays out the ring; no dependency |
 | `p2poolv2_config` | TOML config parsing with phantom-type state machine (Raw -> Parsed) |
 | `p2poolv2_wallet` | Share chain address type: bech32m over a witness v1 (P2TR) output key, HRP `p2pool`/`tp2pool`/`sp2pool`/`rp2pool` |
 | `p2poolv2_tests` | Integration tests (multi-node P2P, stratum, API) |
@@ -340,6 +347,7 @@ Before introducing a new utility, helper, or dependency:
 - search the workspace for an existing implementation
 - reuse existing abstractions
 - avoid duplicate helper functions
+- add a package only after the steps in `docs/dependency-upgrades.md`
 
 ## Performance matters.
 

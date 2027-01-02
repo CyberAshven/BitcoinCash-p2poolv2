@@ -3,7 +3,6 @@ use crate::accounting::payout::sharechain_pplns::PplnsWindow;
 use crate::accounting::payout::{AnchorWeights, ShareChainWeights};
 use crate::config::Chain;
 use crate::shares::chain::chain_store_handle::{ConfirmedHeaderResult, MockChainStoreHandle};
-use crate::shares::share_version::BCH_SHARE_VERSION;
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 use crate::store::writer::StoreError;
 use crate::stratum::merge_disclosure::MERGE_DISCLOSURE_EXTENSION;
@@ -728,6 +727,81 @@ fn a_token_carries_the_identifiers_donation() {
     );
 }
 
+/// The coinbase limit in bytes that a token allocated for `user_identifier`
+/// carries.
+fn allocated_coinbase_limit(user_identifier: &str) -> Result<Option<usize>, String> {
+    let cache = PoolTransactionCache::new();
+    cache.set_prepared(crate::test_utils::test_bch_prepared_with_payee_count(2));
+    let mut connection = Sv2Connection::new(Arc::new(Mutex::new(JobRegistry::new(
+        cache,
+        Some(MergeMiningCommitment::empty()),
+    ))));
+    accept_message(
+        &mut connection,
+        setup(0, Protocol::JobDeclarationProtocol),
+        MESSAGE_TYPE_SETUP_CONNECTION,
+    );
+    negotiate_large_templates(&mut connection);
+    let allocated = connection.on_allocate(1, user_identifier, None)?;
+    let mut payload = response_payload(&allocated[0]);
+    let allocated = AllocateMiningJobTokenSuccess::from_bytes(&mut payload).unwrap();
+    let payout = bitcoin::Address::p2pkh(
+        bitcoin::PubkeyHash::from_byte_array([0x22; 20]),
+        bitcoin::Network::Regtest,
+    );
+    let commitment = crate::shares::share_commitment::ShareCommitment::from_mining_job_token(
+        allocated.mining_job_token.as_bytes(),
+        payout.into(),
+        p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh([0x22; 20]),
+    )
+    .unwrap();
+    Ok(commitment.coinbase_limit.bytes())
+}
+
+#[test]
+fn a_token_carries_the_identifiers_coinbase_limit() {
+    assert_eq!(
+        allocated_coinbase_limit("miner,max-coinbase=6144"),
+        Ok(Some(6_000))
+    );
+}
+
+#[test]
+fn a_token_without_a_coinbase_limit_carries_none() {
+    assert_eq!(allocated_coinbase_limit("miner"), Ok(None));
+}
+
+#[test]
+fn a_token_refuses_a_bad_coinbase_limit() {
+    assert!(
+        allocated_coinbase_limit("miner,max-coinbase=499")
+            .unwrap_err()
+            .contains("at least 500")
+    );
+}
+
+/// A Bitcoin registry builds no Bitcoin Cash share chain, so it cannot keep
+/// a miner's coinbase limit.
+#[test]
+fn a_bitcoin_token_refuses_a_coinbase_limit() {
+    let mut connection = Sv2Connection::new(Arc::new(Mutex::new(JobRegistry::new(
+        PoolTransactionCache::new(),
+        None,
+    ))));
+    accept_message(
+        &mut connection,
+        setup(0, Protocol::JobDeclarationProtocol),
+        MESSAGE_TYPE_SETUP_CONNECTION,
+    );
+
+    assert!(
+        connection
+            .on_allocate(1, "miner,max-coinbase=6144", None)
+            .unwrap_err()
+            .contains("cannot keep")
+    );
+}
+
 /// A Bitcoin registry builds no Bitcoin Cash share chain, so it cannot
 /// honour a miner's donation.
 #[test]
@@ -1144,7 +1218,7 @@ fn issuer_and_verifier_frames() -> (Vec<u8>, Vec<u8>) {
         .to_consensus();
     let prev_hash = BlockHash::from_str(&template.previousblockhash).unwrap();
     let weights = issuer_window
-        .weights_at(anchor, nbits, prev_hash, BCH_SHARE_VERSION)
+        .weights_at(anchor, nbits, prev_hash)
         .expect("the issuer's window pays the share");
     let prepared = test_bch_prepared_anchored(anchor, weights);
     let template = &prepared.template().clone();
@@ -2522,15 +2596,12 @@ fn two_connections_each_hold_their_own_tokens() {
     );
 }
 
-/// The registry's own bound counts every connection's tokens, and an
-/// allocation past it closes its connection. A connection that ends takes
-/// its tokens with it, which makes room again.
-#[test]
-fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
-    let shared = registry();
+/// Connections on `shared` that fill its registry to [`MAX_JOB_TOKENS`],
+/// each with [`MAX_SESSION_JOB_TOKENS`] tokens.
+fn connections_that_fill(shared: &Arc<Mutex<JobRegistry>>) -> Vec<Sv2Connection> {
     let mut connections = Vec::with_capacity(MAX_JOB_TOKENS / MAX_SESSION_JOB_TOKENS);
     for _ in 0..MAX_JOB_TOKENS / MAX_SESSION_JOB_TOKENS {
-        let mut connection = job_declaration_connection(&shared, 0);
+        let mut connection = job_declaration_connection(shared, 0);
         negotiate_large_templates(&mut connection);
         for request_id in 0..MAX_SESSION_JOB_TOKENS as u32 {
             allocate_token(&mut connection, request_id);
@@ -2538,12 +2609,15 @@ fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
         connections.push(connection);
     }
     assert_eq!(shared.lock().unwrap().tokens.len(), MAX_JOB_TOKENS);
-    let mut refused = job_declaration_connection(&shared, 0);
-    negotiate_large_templates(&mut refused);
-    assert_eq!(
-        refused.on_allocate(1, "miner", None).unwrap_err(),
-        "job token limit reached"
-    );
+    connections
+}
+
+/// A connection that ends takes its tokens with it, which makes room in the
+/// registry again: a new connection's token costs nobody else one.
+#[test]
+fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
+    let shared = registry();
+    let mut connections = connections_that_fill(&shared);
 
     drop(connections.pop());
 
@@ -2554,6 +2628,204 @@ fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
     let mut admitted = job_declaration_connection(&shared, 0);
     negotiate_large_templates(&mut admitted);
     allocate_token(&mut admitted, 1);
+    assert_eq!(
+        shared.lock().unwrap().tokens.len(),
+        MAX_JOB_TOKENS - MAX_SESSION_JOB_TOKENS + 1
+    );
+}
+
+/// The last free place in the registry is given without dropping a token;
+/// the next token takes the oldest place of the connections that hold the
+/// most, and the connection that asked for it keeps the one it has. The
+/// registry does not grow past its bound.
+#[test]
+fn a_token_past_the_registry_bound_takes_a_place_of_the_busiest_connection() {
+    let shared = registry();
+    let mut connections = connections_that_fill(&shared);
+    let mut shorter = connections.pop().unwrap();
+    let freed = shared
+        .lock()
+        .unwrap()
+        .drop_oldest_token(|giver| giver == shorter.session_id)
+        .is_some();
+    assert!(freed);
+    let oldest = connections[0].session_id;
+    let newest = connections.last().unwrap().session_id;
+    let mut asking = job_declaration_connection(&shared, 0);
+    negotiate_large_templates(&mut asking);
+
+    let first = allocate_token(&mut asking, 1);
+
+    {
+        let registry = shared.lock().unwrap();
+        assert_eq!(registry.tokens.len(), MAX_JOB_TOKENS);
+        assert_eq!(registry.session_tokens(oldest), MAX_SESSION_JOB_TOKENS);
+    }
+
+    let second = allocate_token(&mut asking, 2);
+
+    {
+        let registry = shared.lock().unwrap();
+        assert_eq!(registry.tokens.len(), MAX_JOB_TOKENS);
+        assert_eq!(registry.session_tokens(oldest), MAX_SESSION_JOB_TOKENS - 1);
+        assert_eq!(registry.session_tokens(newest), MAX_SESSION_JOB_TOKENS);
+        assert_eq!(
+            registry.session_tokens(shorter.session_id),
+            MAX_SESSION_JOB_TOKENS - 1
+        );
+        assert!(registry.open_token(&first).is_some());
+        assert!(registry.open_token(&second).is_some());
+    }
+
+    // A connection with a place less than the others gets its next token too.
+    allocate_token(&mut shorter, 99);
+    assert_eq!(
+        shared.lock().unwrap().session_tokens(shorter.session_id),
+        MAX_SESSION_JOB_TOKENS
+    );
+    assert_eq!(shared.lock().unwrap().tokens.len(), MAX_JOB_TOKENS);
+}
+
+/// In a full registry where every connection holds one token, the newest
+/// connection keeps both tokens it asks for, one after the other. The two
+/// oldest tokens make room.
+#[test]
+fn the_newest_connection_keeps_two_tokens_when_all_hold_one() {
+    let shared = registry();
+    let mut connections = Vec::with_capacity(MAX_JOB_TOKENS);
+    let mut tokens = Vec::with_capacity(MAX_JOB_TOKENS);
+    for _ in 0..MAX_JOB_TOKENS {
+        let mut connection = job_declaration_connection(&shared, 0);
+        negotiate_large_templates(&mut connection);
+        tokens.push(allocate_token(&mut connection, 1));
+        connections.push(connection);
+    }
+    let mut asking = job_declaration_connection(&shared, 0);
+    negotiate_large_templates(&mut asking);
+
+    let first = allocate_token(&mut asking, 1);
+    let second = allocate_token(&mut asking, 2);
+
+    let registry = shared.lock().unwrap();
+    assert_eq!(registry.tokens.len(), MAX_JOB_TOKENS);
+    assert!(registry.open_token(&first).is_some());
+    assert!(registry.open_token(&second).is_some());
+    assert!(registry.open_token(&tokens[0]).is_none());
+    assert!(registry.open_token(&tokens[1]).is_none());
+    assert!(registry.open_token(&tokens[2]).is_some());
+}
+
+/// A full registry and the connection in it that holds the most, with no
+/// open token: its oldest waits for `transaction` as declaration 9, and the
+/// others are ready. The other connections are returned to keep their tokens.
+fn full_registry_with_a_waiting_declaration(
+    transaction: &Transaction,
+) -> (
+    Arc<Mutex<JobRegistry>>,
+    Sv2Connection,
+    Vec<u8>,
+    Vec<Sv2Connection>,
+) {
+    let shared = registry();
+    let mut giver = job_declaration_connection(&shared, 1);
+    negotiate_large_templates(&mut giver);
+    let waiting = allocate_token(&mut giver, 0);
+    let wtxid = transaction.compute_wtxid().to_byte_array();
+    accept_message(
+        &mut giver,
+        DeclareMiningJob {
+            request_id: 9,
+            mining_job_token: B0255::new(&waiting).unwrap(),
+            version: 1,
+            coinbase_tx_prefix: B064K::new(&pushed_coinbase_prefix()).unwrap(),
+            coinbase_tx_suffix: B064K::new(&empty_commitment_suffix()).unwrap(),
+            wtxid_list: Seq064K::new(vec![U256::new(wtxid.as_slice()).unwrap()]).unwrap(),
+            excess_data: B064K::new(&[]).unwrap(),
+        },
+        MESSAGE_TYPE_DECLARE_MINING_JOB,
+    );
+    for lock_time in 1..MAX_SESSION_JOB_TOKENS as u32 {
+        let token = allocate_token(&mut giver, lock_time);
+        declare_ready(&mut giver, &token, &transaction_with_lock(lock_time));
+    }
+    let mut others = Vec::with_capacity(MAX_SESSION_JOB_TOKENS);
+    let mut left = MAX_JOB_TOKENS - MAX_SESSION_JOB_TOKENS;
+    while left > 0 {
+        let mut connection = job_declaration_connection(&shared, 1);
+        negotiate_large_templates(&mut connection);
+        let count = left.min(MAX_SESSION_JOB_TOKENS - 1);
+        for request_id in 0..count as u32 {
+            allocate_token(&mut connection, request_id);
+        }
+        left -= count;
+        others.push(connection);
+    }
+    assert_eq!(shared.lock().unwrap().tokens.len(), MAX_JOB_TOKENS);
+    (shared, giver, waiting, others)
+}
+
+/// Send the transaction that declaration 9 waits for.
+fn reveal_ninth(
+    connection: &mut Sv2Connection,
+    transaction: &Transaction,
+) -> Result<Vec<Vec<u8>>, String> {
+    let serialized = serialize(transaction);
+    let frame = encode_message(
+        ProvideMissingTransactionsSuccess {
+            request_id: 9,
+            transaction_list: Seq064K::new(vec![B016M::new(serialized.as_slice()).unwrap()])
+                .unwrap(),
+        },
+        MESSAGE_TYPE_PROVIDE_MISSING_TRANSACTIONS_SUCCESS,
+    )
+    .unwrap();
+    connection.accept(&frame)
+}
+
+/// The token of a pending declaration makes room for another connection's.
+/// The transactions that then arrive for it get `DeclareMiningJob.Error`,
+/// once, and the connection keeps its other tokens.
+#[test]
+fn transactions_for_a_token_another_connection_took_get_an_error() {
+    let unrevealed = transaction_with_lock(1_000);
+    let (shared, mut giver, waiting, mut others) =
+        full_registry_with_a_waiting_declaration(&unrevealed);
+
+    allocate_token(&mut others[0], 200);
+
+    assert!(!shared.lock().unwrap().tokens.contains_key(&waiting));
+    let refused = reveal_ninth(&mut giver, &unrevealed).unwrap();
+    assert_eq!(
+        declare_refusal(&refused[0]).0,
+        ERROR_CODE_DECLARE_MINING_JOB_INVALID_MINING_JOB_TOKEN
+    );
+    assert_eq!(
+        shared.lock().unwrap().session_tokens(giver.session_id),
+        MAX_SESSION_JOB_TOKENS - 1
+    );
+    assert_eq!(
+        reveal_ninth(&mut giver, &unrevealed).unwrap_err(),
+        "transactions arrived with no open declaration"
+    );
+}
+
+/// The same when the connection makes another declaration before the
+/// transactions arrive, which clears the pending ones without a token.
+#[test]
+fn a_later_declaration_keeps_the_error_for_a_token_another_connection_took() {
+    let unrevealed = transaction_with_lock(1_000);
+    let (shared, mut giver, _, mut others) = full_registry_with_a_waiting_declaration(&unrevealed);
+    allocate_token(&mut others[0], 200);
+    let token = allocate_token(&mut giver, 201);
+
+    declare_ready(&mut giver, &token, &transaction_with_lock(201));
+
+    let refused = reveal_ninth(&mut giver, &unrevealed).unwrap();
+    assert_eq!(
+        declare_refusal(&refused[0]).0,
+        ERROR_CODE_DECLARE_MINING_JOB_INVALID_MINING_JOB_TOKEN
+    );
+    assert_eq!(shared.lock().unwrap().tokens.len(), MAX_JOB_TOKENS);
 }
 
 /// A token the limit dropped is answered like an unknown one by every

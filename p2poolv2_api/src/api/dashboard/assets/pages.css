@@ -4,6 +4,62 @@
    goes here too, never in a stylesheet of their own. Nothing here needs
    JavaScript. */
 
+/* Where the keyboard is. Pico marks it with a faint glow, which a button with
+   a shadow of its own and a flattened one do not show, and it takes the mark
+   from a box that scrolls sideways, where the keyboard stops in Firefox. A
+   text field keeps Pico's coloured frame. */
+:focus-visible:not(input:not([type="radio"], [type="checkbox"]), select, textarea) {
+  outline: 2px solid var(--ms-white);
+  outline-offset: 2px;
+}
+/* The first stops of the keyboard, out of sight until it gets there. */
+.skip-link {
+  position: absolute;
+  left: -100vw;
+}
+.skip-link:focus {
+  left: 1rem;
+  top: 1rem;
+  z-index: 10;
+  padding: 0.5rem 0.9rem;
+  background: var(--ms-green);
+  color: var(--pico-primary-inverse);
+}
+/* For a screen reader alone. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* A high-contrast mode swaps a page's colours for the reader's own. Those that
+   say which line is whose, or whether all is well, stay as they are. */
+@media (forced-colors: active) {
+  header.site-header .brand img,
+  .chart-wrap .chart,
+  .chart-wrap .key::before,
+  .donut-key,
+  .legend-dot,
+  .status-dot,
+  .header-btn.active-nav {
+    forced-color-adjust: none;
+  }
+  header.site-header .brand img,
+  .chart-wrap .chart {
+    background: var(--pico-card-background-color);
+  }
+  .legend-dot {
+    outline: 1px solid CanvasText;
+  }
+  .header-btn.active-nav {
+    background: Highlight;
+    color: HighlightText;
+  }
+}
+
 header.site-header .header-search {
   display: flex;
   gap: 0.35rem;
@@ -19,6 +75,8 @@ header.site-header .header-search input[type="search"] {
   padding-inline-start: 1.8rem;
   background-position: center left 0.6rem;
   background-size: 0.8rem auto;
+  /* On a phone the placeholder is longer than the field. */
+  text-overflow: ellipsis;
 }
 /* On a narrow phone the search field gives way instead of making the page
    wider than the screen. */
@@ -27,19 +85,60 @@ header.site-header .header-right li:first-child,
 header.site-header .header-search input[type="search"] {
   min-width: 0;
 }
+/* On a page that reloads itself: the link to the search page, over the box. */
+header.site-header .search-link {
+  position: relative;
+}
+header.site-header .search-link > a {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: 5rem;
+  cursor: text;
+}
+/* Where the menu bar takes more than one row, they stand close together. */
+@media (max-width: 1199px) {
+  header.site-header nav li {
+    padding-block: 0.35rem;
+  }
+}
+/* On a phone the menu's buttons fit in one row, in line with the logo, and the
+   box takes what the button beside it leaves: all, on a page without one. */
+@media (max-width: 640px) {
+  header.site-header :is(.tabs, .header-right) {
+    margin-inline: -0.25rem;
+  }
+  header.site-header :is(.tabs, .header-right) li {
+    padding-inline: 0.25rem;
+  }
+  header.site-header .header-right {
+    flex: 1 1 100%;
+  }
+  header.site-header .auto-slot {
+    display: none;
+  }
+  header.site-header .header-right li:has(.header-search) {
+    flex: 1 1 10rem;
+  }
+  header.site-header .header-search input[type="search"] {
+    width: 100%;
+  }
+}
 header.site-header .tabs li a[aria-current="page"] {
   text-decoration: none;
 }
 /* Hidden slot that keeps the overview auto-refresh button's width on every
    other page, so Search and Admin never shift when you navigate. */
-header .header-right .auto-slot {
+header.site-header .header-right li.auto-slot {
   min-width: 6.75rem;
   visibility: hidden;
 }
 /* When the menu bar's items do not fit on one line, it wraps instead of
    scrolling the page sideways, as it does on phones. The WASM dashboard's
    bar carries a live status and its settings too. */
-header.site-header nav {
+header.site-header nav,
+header.site-header .header-right {
   flex-wrap: wrap;
   row-gap: 0.35rem;
 }
@@ -48,8 +147,22 @@ nav[aria-label="breadcrumb"] {
   font-size: 0.78rem;
   margin-bottom: 0.6rem;
 }
+/* On a phone the crumbs may take two lines: close together, both from the
+   page's edge, and each arrow in the line of the crumb before it. */
 nav[aria-label="breadcrumb"] ul {
   flex-wrap: wrap;
+  margin: 0;
+  padding: 0.75rem 0;
+}
+nav[aria-label="breadcrumb"] ul li {
+  padding: 0.25rem 0;
+}
+nav[aria-label="breadcrumb"] ul li:not(:first-child) {
+  margin: 0;
+}
+nav[aria-label="breadcrumb"] ul li:not(:last-child)::after {
+  position: static;
+  margin-right: 0;
 }
 .back-link {
   display: inline-block;
@@ -57,9 +170,54 @@ nav[aria-label="breadcrumb"] ul {
   margin-bottom: 0.6rem;
 }
 
+/* A page that reloads itself every few seconds is new each time, and so is
+   this animation: it only ends on a page that has stood still for half a
+   minute, three times as long as the overview does. The delay is a clock, not
+   a movement, so it stands against Pico, which takes every delay away for
+   people who want less motion. */
+.upgrade-banner.notice.stale-notice {
+  position: fixed;
+  inset: auto 1rem 1rem;
+  z-index: 10;
+  margin: 0;
+  background: #38321f;
+  visibility: hidden;
+  animation: show-stale-notice 1ms forwards;
+  animation-delay: 30s !important;
+}
+@keyframes show-stale-notice {
+  to {
+    visibility: visible;
+  }
+}
+
+/* What is new lights up and fades, so the eye finds it: the first row of a
+   panel, and the share chain's height. It fades in eight steps, because a
+   browser would draw a smooth one anew at every frame. */
+.panel.just-in tbody > tr:first-child > td {
+  animation: new-row 1.6s steps(8);
+}
+@keyframes new-row {
+  from {
+    background-color: rgb(10 193 142 / 30%);
+  }
+}
+.kpi-value.just-in {
+  animation: new-figure 1.6s steps(8);
+}
+@keyframes new-figure {
+  from {
+    color: var(--ms-green);
+  }
+}
+
 .kpi-card a {
   color: inherit;
   text-decoration: none;
+}
+/* The keyboard's ring falls apart around a line of text that holds a block. */
+.kpi-card > a {
+  display: block;
 }
 .kpi-card a:hover .kpi-value {
   text-decoration: underline;
@@ -73,7 +231,8 @@ nav[aria-label="breadcrumb"] ul {
 }
 /* A long value in a panel's text, such as the trusted share, breaks where the
    card ends. */
-.panel p code {
+.panel p code,
+.verdict code {
   overflow-wrap: anywhere;
 }
 .payout-note {
@@ -88,7 +247,8 @@ nav[aria-label="breadcrumb"] ul {
   gap: 0.75rem;
 }
 .more-row .page-of {
-  align-self: center;
+  text-align: center;
+  text-wrap: balance;
   font-size: 0.78rem;
   color: var(--pico-muted-color);
   margin: 0 0.6rem;
@@ -100,6 +260,150 @@ nav[aria-label="breadcrumb"] ul {
 
 tr.uncle-row {
   opacity: 0.6;
+}
+/* A shortened hash or address, an age and a badge are read at a glance, so
+   none of them breaks. In a row that is full, the badges go under each other. */
+.stacked :is(.addr, .ago, .badge-block, .badge-weak, .short-hash) {
+  white-space: nowrap;
+}
+/* A hash that is written out may take two lines, of one length. What stands
+   beside it keeps to one. */
+.stacked .whole-hash {
+  min-width: 33ch;
+  word-break: break-all;
+  text-wrap: balance;
+}
+.stacked .whole-hash ~ td {
+  white-space: nowrap;
+}
+/* The addresses in the list of miners are written out too, and a worker's name
+   may be one long word. */
+.stacked .grid-row > .addr {
+  white-space: normal;
+  text-wrap: balance;
+}
+.miners-grid .worker > .mono {
+  overflow-wrap: anywhere;
+}
+/* In a wide window the heads of a list stay in sight while its rows go by. A
+   box that can scroll sideways would take them along, and no list needs to
+   there. */
+@media screen and (min-width: 64rem) {
+  .table-wrap,
+  .table-x,
+  .grid-table {
+    overflow: visible;
+  }
+  :is(.table-wrap, .table-x) thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+}
+/* A card too narrow for one line to a row would break the hashes to pieces and
+   push the last columns out of sight. There, the cells of a row follow each
+   other like words: first those that speak for themselves, the time at the end
+   of their line, then those that take the name of their column to understand
+   (data-label). */
+.table-wrap,
+.table-x,
+.miners-grid.stacked {
+  container-type: inline-size;
+}
+/* Before it comes to that, the columns move closer together, or a row that is
+   full would stick out of its card. The fullest is a share's on mainnet, whose
+   addresses have the longest prefix. */
+@container (max-width: 59rem) {
+  .stacked :is(th, td) {
+    padding-inline: 0.4rem;
+  }
+  .stacked.hashrate-col :is(.grid-head, .grid-row) {
+    grid-template-columns:
+      1.6rem minmax(9rem, 1fr) 4.6rem 5.5rem 4.2rem 4.2rem 5.4rem 5rem
+      1rem;
+  }
+}
+@container (max-width: 50rem) {
+  .stacked,
+  .stacked tbody {
+    display: block;
+  }
+  .stacked :is(thead, .grid-head) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .stacked :is(tr, .grid-row) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    /* Closer together on a small phone: with the full gap, a share's age goes
+       to a line of its own there. */
+    gap: 0.1rem clamp(0.4rem, 2cqi, 0.7rem);
+    line-height: var(--pico-line-height);
+  }
+  .stacked tr {
+    padding: 0.6rem clamp(0.4rem, 2cqi, 0.7rem);
+    border-bottom: 1px solid var(--pico-table-border-color);
+    background: var(--pico-background-color);
+  }
+  /* What stands before it and what stands after it take lines of their own. */
+  .stacked :is(tr, .grid-row)::before {
+    content: "";
+    order: 1;
+    flex-basis: 100%;
+  }
+  .stacked td {
+    padding: 0;
+    border: 0;
+    background: none;
+    font-size: 0.8rem;
+  }
+  /* Here a new row lights up as a whole, not cell by cell. */
+  .panel.just-in .stacked tbody > tr:first-child {
+    animation: new-row 1.6s steps(8);
+  }
+  .panel.just-in .stacked tbody > tr:first-child > td {
+    animation: none;
+  }
+  .stacked td:first-child:not(.mono) {
+    font-weight: 700;
+  }
+  .stacked .whole-hash {
+    min-width: 0;
+  }
+  .stacked :is(.ago, .toggle) {
+    margin-left: auto;
+  }
+  .stacked .grid-row > .addr {
+    flex: 1;
+  }
+  .stacked .grid-row > span:empty:not(.toggle) {
+    display: none;
+  }
+  .stacked [data-label] {
+    order: 2;
+  }
+  .stacked [data-label]::before {
+    content: attr(data-label) "\00a0 ";
+    /* Pico would hand it the `middle` of its cell. */
+    vertical-align: baseline;
+    font-family: var(--pico-font-family);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--pico-muted-color);
+  }
+}
+/* On a phone, what kind of share it is starts the next line. With a badge, it
+   would push the share's age off the first. */
+@container (max-width: 25rem) {
+  .stacked .kind {
+    order: 2;
+  }
 }
 .badge-block {
   display: inline-block;
@@ -143,25 +447,72 @@ tr.uncle-row {
   font-weight: bold;
 }
 
-.stat-item .v.mono {
-  font-size: 0.8rem;
+/* The words below a tile's figure that say how to read it. */
+.stat-item .v small,
+.stat-item .d {
+  font-size: 0.72rem;
   font-weight: 400;
+  color: var(--pico-muted-color);
+  overflow-wrap: anywhere;
+}
+/* A click selects a hash or an address whole, to copy it. Safari knows only
+   the prefixed name. */
+.stat-item .v > .mono {
+  -webkit-user-select: all;
+  user-select: all;
 }
 
-/* Block-page cards size their tiles to content: short values shrink, the
-   long coinbase tag and hashes expand; rows wrap instead of squeezing. */
+/* A line or two under a panel's heading that says how to read the figures
+   below it. */
+.panel-lead {
+  font-size: 0.8rem;
+  color: var(--pico-muted-color);
+  margin: 0 0 0.7rem;
+}
+
+/* The node's status: a tile per check, a line under them for each one that
+   needs somebody. */
+.status-dot.warn {
+  background: #e0b45a;
+  box-shadow: 0 0 6px rgba(224, 180, 90, 0.8);
+}
+.node-status .stat-list {
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+}
+@media (max-width: 700px) {
+  .node-status .stat-list {
+    grid-template-columns: repeat(auto-fit, minmax(max(8.5rem, 40%), 1fr));
+  }
+}
+.node-status .stat-item .k {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.node-status progress {
+  --pico-progress-background-color: var(--ms-gray);
+  margin: 0.45rem 0 0;
+}
+.node-status .verdict {
+  font-size: 0.85rem;
+  margin: 0.7rem 0 0;
+}
+
+/* The cards of a block, a share and a miner size their tiles to content: short
+   values shrink, the long coinbase tag and hashes expand; rows wrap instead of
+   squeezing. */
 .stat-list.dynamic {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.7rem;
-}
-
-.stat-list.dynamic .stat-item {
-  flex: 0 1 auto;
 }
 
 /* Miners table: one <details> per miner, so its workers open without a
    script. */
+.miners-grid details,
+.miners-grid details[open] > summary {
+  /* Undo the room Pico leaves below: a row's line is its edge. */
+  margin-bottom: 0;
+}
 .miners-grid details > summary {
   list-style: none;
   cursor: pointer;
@@ -182,13 +533,11 @@ tr.uncle-row {
 }
 
 /* Hashrate chart time-range buttons (Hour/Day/Week/Month): plain links, no script. */
-.hashrate-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.3rem;
-}
 .range-group {
+  /* Undo what Pico does to a [role=group]: it fills the row and glows. */
+  width: auto;
+  margin-bottom: 0;
+  box-shadow: none;
   display: inline-flex;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -205,29 +554,35 @@ tr.uncle-row {
    Beats Pico's [role=button] padding, which reads --pico-form-element-spacing-
    horizontal: 2rem when the group has role="group". */
 .panel h2 .range-group .header-btn {
+  flex: none;
+  margin-left: 0;
+  border-radius: var(--pico-border-radius);
   padding: 0.15rem 0.18rem;
   font-size: 0.68rem;
   letter-spacing: normal;
   white-space: nowrap;
 }
 /* The wasm header's Reset zoom button sits at the start of the group,
-   left of the Hour/Day/Week/Month buttons; the wider margin keeps it
-   from crowding them. */
+   left of the Hour/Day/Week/Month buttons, as the server's Now does; the
+   wider margin keeps it from crowding them. */
 .panel h2 .range-group .reset-zoom {
   margin-right: 0.75rem;
 }
 
-/* The title and the range buttons share one line where they fit. On a phone
-   the buttons go to a line of their own, on the right, instead of running off
-   the card. The buttons carry their own font-size; this keeps the title at
-   .panel h2's 0.95rem, not Pico's h2 size. */
+/* The title and range buttons share a line where they fit. The buttons carry
+   their own font-size; this keeps the title at .panel h2's 0.95rem, not Pico's
+   h2 size. The gap keeps the names of the charts apart, so they do not read
+   as one title. */
 .panel h2.hashrate-head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.4rem;
+  gap: 0.4rem 1rem;
   min-width: 0;
   font-size: 0.95rem;
+}
+.panel h2.hashrate-head .panel-note {
+  margin-left: 0;
 }
 .panel h2.hashrate-head .range-group {
   margin-left: auto;
@@ -236,6 +591,19 @@ tr.uncle-row {
 .panel h2.hashrate-head .panel-note {
   flex: 1 1 0;
   min-width: 0;
+}
+
+/* Where the links of the overview's chart lead: to its card, with some room
+   above for a tip. In a wide window the card stands as low as all of it fits,
+   so the figures above it stay in view. It is a third as tall as it is wide,
+   and 7rem. */
+#chart {
+  scroll-margin-top: 2.2rem;
+}
+@media (min-width: 800px) and (hover: hover) {
+  #chart {
+    scroll-margin-top: max(2.2rem, 100svh - (min(100vw, 72rem) - 2rem) / 3 - 7.6rem);
+  }
 }
 
 /* The heading's chart-tab switch: both names side by side, the active one
@@ -275,7 +643,7 @@ tr.uncle-row {
   text-decoration: none;
 }
 .hashrate-head .head-switch:hover {
-  color: var(--pico-primary-color);
+  color: inherit;
 }
 
 /* The shares page's live view switch: a pill with a sliding thumb, in the
@@ -310,11 +678,6 @@ tr.uncle-row {
 }
 .live-switch:hover {
   color: var(--pico-muted-color);
-}
-/* The reset above removes Pico's focus box-shadow, so the keyboard gets
-   its own ring back, as .legend-chip does. */
-.live-switch:focus-visible {
-  box-shadow: 0 0 0 var(--pico-outline-width) var(--pico-primary-focus);
 }
 .live-switch-track {
   position: relative;
@@ -352,6 +715,7 @@ tr.uncle-row {
    toggle the signals (wasm) without a script. The network line is opt-in. */
 .series-toggles {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.4rem;
   margin: 0;
   padding: 0 0 0.4rem;
@@ -385,9 +749,6 @@ tr.uncle-row {
 .series-toggles .legend-chip:focus {
   box-shadow: none;
 }
-.series-toggles .legend-chip:focus-visible {
-  box-shadow: 0 0 0 var(--pico-outline-width) var(--pico-primary-focus);
-}
 .series-toggles .legend-dot {
   width: 0.45rem;
   height: 0.45rem;
@@ -408,9 +769,8 @@ tr.uncle-row {
   border-radius: 1px;
   transform: rotate(45deg);
 }
-/* Sharechain chips: the server dashboard paints these dots with inline
-   styles, the wasm one with these classes; the colours are the series
-   colours of .chart-wrap .line.* below, so chip, line and tracer agree. */
+/* Sharechain chips: the colours are the series colours of
+   .chart-wrap .line.* below, so chip, line and tracer agree. */
 .series-toggles .legend-dot.height {
   background: #ffffff;
 }
@@ -440,17 +800,62 @@ tr.uncle-row {
 .chart-wrap figure {
   margin: 0;
 }
-.chart-wrap svg {
-  height: auto;
+/* A browser that draws no SVG, like Tor Browser at its safest level, would print
+   the tips of the drawing on the page, one after the other. */
+.chart-wrap svg title {
+  display: none;
+}
+/* It would print the numbers beside the drawing too, all in one line. Text in a
+   drawing knows no such position, so where one is drawn they stay. */
+.chart-wrap svg text {
+  position: absolute;
+  left: -100vw;
 }
 .chart-wrap .grid {
   stroke: #2c2f32;
   stroke-width: 1;
 }
+/* A unit of the drawing shrinks with the window, so the numbers take more
+   units the narrower it is: 10 to 14 pixels at every width. Beside the plot
+   there is room for 12.8. */
 .chart-wrap .axis {
   fill: var(--pico-muted-color);
-  font-size: 8px;
+  font-size: clamp(8px, 30px - 2.4vw, 12.8px);
   font-family: var(--pico-font-family-monospace);
+}
+/* What the axes leave unsaid, at the end of the chips' row. */
+.series-toggles .axis-note {
+  flex: none;
+  align-self: center;
+  margin-left: auto;
+  color: var(--pico-muted-color);
+  font-size: 0.68rem;
+}
+/* A phone has no room for the numbers beside the plot: the plot takes the
+   whole card, and each number stands on its line. */
+@media (max-width: 640px) {
+  .chart-wrap:not(.donut-row) .chart {
+    position: relative;
+    width: 111.8%;
+    margin: 0.4rem 0 0 -10.87%;
+  }
+  .chart-wrap svg.zoomable {
+    overflow: visible;
+  }
+  .chart-wrap .axis {
+    font-size: calc(30px - 2.4vw);
+  }
+  .chart-wrap .axis.value {
+    text-anchor: start;
+    dominant-baseline: auto;
+    transform: translate(8px, -4px);
+    stroke: var(--pico-card-background-color);
+    stroke-width: 3px;
+    paint-order: stroke;
+  }
+  .chart-wrap .axis.wide-only {
+    display: none;
+  }
 }
 .chart-wrap .line {
   fill: none;
@@ -629,8 +1034,8 @@ tr.uncle-row {
    inner arc; at 20 it clears by ~3), the unit 11 -> 10, and the
    operators pair takes 14 / 8 -- all still ~35 / 18 / 25 / 14 CSS px
    at the operator donut's ~1.765 scale. The figure also centres on
-   the card through the row's own rule below: whenever no miniature sits
-   beside it, the 120px-shorter figure takes even margins, and the
+   the card through the row's own rule below: the 120px-shorter figure
+   takes even margins, and the
    ring's cx 360 puts it at the canvas' middle, so the ring lands dead
    centre. The ring itself takes the generic .slice rules: 1-unit
    strokes (~1.8px), the hover highlight and one native <title>
@@ -714,11 +1119,11 @@ tr.uncle-row {
    method note (.donut-note, above) so the card keeps the other tabs'
    height. The row is a query container (container-type: inline-size), so
    the figure sizes off the row's width in cqw: the operator donut takes
-   the row minus 120px -- the slot the replica's beside-the-card
-   miniature holds when it is there, even margins either side of the
-   figure when it is not -- and since its svg keeps
-   height:auto from pages.css the row's height is that width over 3 (the
-   720x240 viewBox), so switching tabs never resizes the card. Scoped to
+   the row minus 120px, with even margins either side of it whether the
+   nest ring draws or not, and since its svg keeps the shape of its
+   720x240 viewBox the row's height is that width over 3,
+   so switching tabs never resizes the card where the list
+   under the ring is hidden (.donut-list, below). Scoped to
    .donut-row: the other tabs wrap a single figure in a plain .chart-wrap
    and stay block-level. */
 .chart-wrap.donut-row {
@@ -726,15 +1131,82 @@ tr.uncle-row {
 }
 .chart-wrap.donut-row > .chart:first-child {
   width: calc(100cqw - 120px);
-}
-/* Whether that figure centres hangs on the row's own miniature: with
-   a .node-donut beside it (the replica's /donutn) the operator donut
-   stays flush left, so the miniature owns the right margin; with none
-   (the app's Blocks tab, nest ring or not) it takes even margins, so
-   the ring holds the card's axis whichever window draws -- a window
-   with no find puts the plain donut exactly where the nested one was. */
-.chart-wrap.donut-row:not(:has(> .node-donut)) > .chart:first-child {
   margin-inline: auto;
+}
+/* A long name may run into the card's margin, past the canvas. */
+.donut-row > .chart svg {
+  overflow: visible;
+}
+/* The slices of each ring once more as a list, each beside its colour with the
+   words of its tooltip. It shows where labels or tooltips are out of reach: on
+   a card under 800px, where the labels would shrink past reading, and on a
+   screen without a pointer. Everywhere else only screen readers get it. */
+.donut-list {
+  margin: 0.9rem 0 0;
+  font-size: 0.8rem;
+}
+.donut-list h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.66rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--pico-muted-color);
+}
+.donut-list ul {
+  margin: 0 0 0.9rem;
+  padding: 0;
+}
+.donut-list li {
+  display: flex;
+  gap: 0.6rem;
+  margin: 0 0 0.5rem;
+  list-style: none;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.chart-wrap .donut-key {
+  flex: none;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-top: 0.45em;
+}
+/* The inner ring has no labels, so the note names its colours. */
+.nest-name {
+  display: inline-block;
+  overflow-wrap: anywhere;
+}
+.nest-name .donut-key {
+  width: 0.6rem;
+  height: 0.6rem;
+  margin: 0 0.3rem;
+}
+@media (hover: hover) {
+  @container (min-width: 800px) {
+    .donut-list {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
+}
+/* On a card under 800px the figure is the middle third of its canvas: the
+   rings, without the label columns beside them. */
+@container (max-width: 799.98px) {
+  .chart-wrap.donut-row > .chart:first-child {
+    width: min(100%, 18rem);
+    overflow: hidden;
+  }
+  .donut-row > .chart svg {
+    width: 300%;
+    margin-left: -100%;
+  }
+  .chart-wrap .donut-leader,
+  .chart-wrap .donut-label {
+    display: none;
+  }
 }
 
 /* The hashrate chart: zoomable via SVG, and the node's own pages (plus the
@@ -743,18 +1215,11 @@ tr.uncle-row {
 .chart-wrap svg.zoomable {
   user-select: none;
 }
-.chart-wrap .crosshair {
-  stroke: var(--pico-muted-color);
-  stroke-dasharray: 2 2;
-}
 .chart-wrap .selection {
   fill: var(--ms-green);
   opacity: 0.15;
 }
-/* Positioning: the box is pinned upper-right; per-span left/right (or
-   at-left/at-right) only feed the content swap and are overridden. */
 .chart-wrap {
-  position: relative;
   z-index: 1;
   isolation: isolate;
 }
@@ -765,7 +1230,9 @@ tr.uncle-row {
   /* 8px of the 720-unit viewBox = 1/90 of the wrap width. Size zones in %
      (not a fixed 8px) so they stay exactly adjacent at any responsive width.
      A fixed 8px left a gap whenever the wrap was wider than 720px, so the
-     cursor left the zone, :hover dropped, and the tip flickered. */
+     cursor left the zone, :hover dropped, and the tip flickered. The plot
+     starts 76 units in. */
+  left: calc((76 + 8 * var(--strip)) / 720 * 100%);
   width: 1.111111%;
   margin-left: -0.555556%;
   visibility: visible;
@@ -775,120 +1242,174 @@ tr.uncle-row {
   z-index: 10;
   pointer-events: auto;
 }
+/* The strip's link to a closer look covers it for a mouse. A finger has no
+   hover: there a tap brings up the tip, which some browsers show for the
+   focus alone, and the link as a button at the foot of the strip. */
+.chart-wrap .chart-closer {
+  position: absolute;
+  font-size: 0.72rem;
+}
+@media (hover: hover) {
+  .chart-wrap .chart-hit > .chart-closer {
+    inset: 0;
+    transform: none;
+    font-size: 0;
+    cursor: zoom-in;
+  }
+}
+@media (hover: none) {
+  .pointer-only,
+  .chart-wrap .chart-closer {
+    display: none;
+  }
+  .chart-wrap .chart-hit:focus {
+    outline: none;
+  }
+  /* In front of its neighbours, which the button reaches across. */
+  .chart-wrap .chart-hit:focus-within {
+    z-index: 11;
+  }
+  .chart-wrap .chart-hit:focus-within .chart-tip {
+    opacity: 1;
+  }
+  .chart-wrap .chart-hit:focus-within .chart-closer {
+    display: block;
+    bottom: 14%;
+    padding: 0.35rem 0.6rem;
+    border: 1px solid var(--ms-green);
+    border-radius: 0.3rem;
+    background: var(--pico-card-background-color);
+    white-space: nowrap;
+    text-decoration: none;
+  }
+}
 .chart-wrap .chart-hit .chart-tip {
   position: absolute;
   z-index: 1;
   opacity: 0;
-   /* Fixed spot: just above the plot, right of the strip. The strip spans
-      top:0/bottom:0 of the chart-wrap, so bottom:100% lands the tip's bottom
-      edge exactly at the svg top -- the tip floats over the chips/head row
-      and never covers the data lines (the top of the plot is the busiest
-      band: the network line peaks 37px down). The at-left/at-right class
-      (and any inline left/right the WASM tip once carried) only feeds the
-      content swap and is overridden, so every zone's tip lands in the same
-      box -- only the hovered zone's tip paints, so the content swaps under
-      the cursor but the box never moves (no cursor-follow, no flicker). */
-  top: auto !important;
-  bottom: calc(100% - 5px) !important;
-  right: 8px !important;
-  left: auto !important;
+  /* Just above the plot: the strip spans top:0/bottom:0 of the chart, so
+     bottom:100% lands the tip's bottom edge at the svg top -- the tip floats
+     over the chips/head row and never covers the data lines (the top of the
+     plot is the busiest band: the network line peaks 37px down). */
+  top: auto;
+  bottom: calc(100% - 5px);
+}
+/* A tip, and on a touch screen the link to a closer look, slides along its
+   own width as the strips go from the first to the last, so it never leaves
+   the plot and never widens the page. */
+.chart-wrap .chart-hit > * {
+  left: 50%;
+  transform: translateX(calc(var(--strip) / 79 * -100%));
 }
 /* Only the tip of the zone actually under the cursor paints. Zones tile the
    plot exactly (width 1.111111% = 8/720, margin-left -0.555556% = -4/720,
-   step 1.111% of left%) so they are always adjacent at any width -- no gaps
+   one every 8 units) so they are always adjacent at any width -- no gaps
    for the cursor to fall through, so the tip never blinks between zones.
-   Each zone's left comes from its nth-child position, one per 8px step of
-   the 720-unit viewBox, so no page ever carries a style=" attribute. */
-.chart-wrap .chart-hit:nth-child(1) { left: 10.555556%; }
-.chart-wrap .chart-hit:nth-child(2) { left: 11.666667%; }
-.chart-wrap .chart-hit:nth-child(3) { left: 12.777778%; }
-.chart-wrap .chart-hit:nth-child(4) { left: 13.888889%; }
-.chart-wrap .chart-hit:nth-child(5) { left: 15.000000%; }
-.chart-wrap .chart-hit:nth-child(6) { left: 16.111111%; }
-.chart-wrap .chart-hit:nth-child(7) { left: 17.222222%; }
-.chart-wrap .chart-hit:nth-child(8) { left: 18.333333%; }
-.chart-wrap .chart-hit:nth-child(9) { left: 19.444444%; }
-.chart-wrap .chart-hit:nth-child(10) { left: 20.555556%; }
-.chart-wrap .chart-hit:nth-child(11) { left: 21.666667%; }
-.chart-wrap .chart-hit:nth-child(12) { left: 22.777778%; }
-.chart-wrap .chart-hit:nth-child(13) { left: 23.888889%; }
-.chart-wrap .chart-hit:nth-child(14) { left: 25.000000%; }
-.chart-wrap .chart-hit:nth-child(15) { left: 26.111111%; }
-.chart-wrap .chart-hit:nth-child(16) { left: 27.222222%; }
-.chart-wrap .chart-hit:nth-child(17) { left: 28.333333%; }
-.chart-wrap .chart-hit:nth-child(18) { left: 29.444444%; }
-.chart-wrap .chart-hit:nth-child(19) { left: 30.555556%; }
-.chart-wrap .chart-hit:nth-child(20) { left: 31.666667%; }
-.chart-wrap .chart-hit:nth-child(21) { left: 32.777778%; }
-.chart-wrap .chart-hit:nth-child(22) { left: 33.888889%; }
-.chart-wrap .chart-hit:nth-child(23) { left: 35.000000%; }
-.chart-wrap .chart-hit:nth-child(24) { left: 36.111111%; }
-.chart-wrap .chart-hit:nth-child(25) { left: 37.222222%; }
-.chart-wrap .chart-hit:nth-child(26) { left: 38.333333%; }
-.chart-wrap .chart-hit:nth-child(27) { left: 39.444444%; }
-.chart-wrap .chart-hit:nth-child(28) { left: 40.555556%; }
-.chart-wrap .chart-hit:nth-child(29) { left: 41.666667%; }
-.chart-wrap .chart-hit:nth-child(30) { left: 42.777778%; }
-.chart-wrap .chart-hit:nth-child(31) { left: 43.888889%; }
-.chart-wrap .chart-hit:nth-child(32) { left: 45.000000%; }
-.chart-wrap .chart-hit:nth-child(33) { left: 46.111111%; }
-.chart-wrap .chart-hit:nth-child(34) { left: 47.222222%; }
-.chart-wrap .chart-hit:nth-child(35) { left: 48.333333%; }
-.chart-wrap .chart-hit:nth-child(36) { left: 49.444444%; }
-.chart-wrap .chart-hit:nth-child(37) { left: 50.555556%; }
-.chart-wrap .chart-hit:nth-child(38) { left: 51.666667%; }
-.chart-wrap .chart-hit:nth-child(39) { left: 52.777778%; }
-.chart-wrap .chart-hit:nth-child(40) { left: 53.888889%; }
-.chart-wrap .chart-hit:nth-child(41) { left: 55.000000%; }
-.chart-wrap .chart-hit:nth-child(42) { left: 56.111111%; }
-.chart-wrap .chart-hit:nth-child(43) { left: 57.222222%; }
-.chart-wrap .chart-hit:nth-child(44) { left: 58.333333%; }
-.chart-wrap .chart-hit:nth-child(45) { left: 59.444444%; }
-.chart-wrap .chart-hit:nth-child(46) { left: 60.555556%; }
-.chart-wrap .chart-hit:nth-child(47) { left: 61.666667%; }
-.chart-wrap .chart-hit:nth-child(48) { left: 62.777778%; }
-.chart-wrap .chart-hit:nth-child(49) { left: 63.888889%; }
-.chart-wrap .chart-hit:nth-child(50) { left: 65.000000%; }
-.chart-wrap .chart-hit:nth-child(51) { left: 66.111111%; }
-.chart-wrap .chart-hit:nth-child(52) { left: 67.222222%; }
-.chart-wrap .chart-hit:nth-child(53) { left: 68.333333%; }
-.chart-wrap .chart-hit:nth-child(54) { left: 69.444444%; }
-.chart-wrap .chart-hit:nth-child(55) { left: 70.555556%; }
-.chart-wrap .chart-hit:nth-child(56) { left: 71.666667%; }
-.chart-wrap .chart-hit:nth-child(57) { left: 72.777778%; }
-.chart-wrap .chart-hit:nth-child(58) { left: 73.888889%; }
-.chart-wrap .chart-hit:nth-child(59) { left: 75.000000%; }
-.chart-wrap .chart-hit:nth-child(60) { left: 76.111111%; }
-.chart-wrap .chart-hit:nth-child(61) { left: 77.222222%; }
-.chart-wrap .chart-hit:nth-child(62) { left: 78.333333%; }
-.chart-wrap .chart-hit:nth-child(63) { left: 79.444444%; }
-.chart-wrap .chart-hit:nth-child(64) { left: 80.555556%; }
-.chart-wrap .chart-hit:nth-child(65) { left: 81.666667%; }
-.chart-wrap .chart-hit:nth-child(66) { left: 82.777778%; }
-.chart-wrap .chart-hit:nth-child(67) { left: 83.888889%; }
-.chart-wrap .chart-hit:nth-child(68) { left: 85.000000%; }
-.chart-wrap .chart-hit:nth-child(69) { left: 86.111111%; }
-.chart-wrap .chart-hit:nth-child(70) { left: 87.222222%; }
-.chart-wrap .chart-hit:nth-child(71) { left: 88.333333%; }
-.chart-wrap .chart-hit:nth-child(72) { left: 89.444444%; }
-.chart-wrap .chart-hit:nth-child(73) { left: 90.555556%; }
-.chart-wrap .chart-hit:nth-child(74) { left: 91.666667%; }
-.chart-wrap .chart-hit:nth-child(75) { left: 92.777778%; }
-.chart-wrap .chart-hit:nth-child(76) { left: 93.888889%; }
-.chart-wrap .chart-hit:nth-child(77) { left: 95.000000%; }
-.chart-wrap .chart-hit:nth-child(78) { left: 96.111111%; }
-.chart-wrap .chart-hit:nth-child(79) { left: 97.222222%; }
-.chart-wrap .chart-hit:nth-child(80) { left: 98.333333%; }
+   Each zone's place comes from its number, and that from its nth-child
+   position (the svg is child 1), so no page ever carries a style="
+   attribute. */
+.chart-wrap .chart-hit:nth-child(2) { --strip: 0; }
+.chart-wrap .chart-hit:nth-child(3) { --strip: 1; }
+.chart-wrap .chart-hit:nth-child(4) { --strip: 2; }
+.chart-wrap .chart-hit:nth-child(5) { --strip: 3; }
+.chart-wrap .chart-hit:nth-child(6) { --strip: 4; }
+.chart-wrap .chart-hit:nth-child(7) { --strip: 5; }
+.chart-wrap .chart-hit:nth-child(8) { --strip: 6; }
+.chart-wrap .chart-hit:nth-child(9) { --strip: 7; }
+.chart-wrap .chart-hit:nth-child(10) { --strip: 8; }
+.chart-wrap .chart-hit:nth-child(11) { --strip: 9; }
+.chart-wrap .chart-hit:nth-child(12) { --strip: 10; }
+.chart-wrap .chart-hit:nth-child(13) { --strip: 11; }
+.chart-wrap .chart-hit:nth-child(14) { --strip: 12; }
+.chart-wrap .chart-hit:nth-child(15) { --strip: 13; }
+.chart-wrap .chart-hit:nth-child(16) { --strip: 14; }
+.chart-wrap .chart-hit:nth-child(17) { --strip: 15; }
+.chart-wrap .chart-hit:nth-child(18) { --strip: 16; }
+.chart-wrap .chart-hit:nth-child(19) { --strip: 17; }
+.chart-wrap .chart-hit:nth-child(20) { --strip: 18; }
+.chart-wrap .chart-hit:nth-child(21) { --strip: 19; }
+.chart-wrap .chart-hit:nth-child(22) { --strip: 20; }
+.chart-wrap .chart-hit:nth-child(23) { --strip: 21; }
+.chart-wrap .chart-hit:nth-child(24) { --strip: 22; }
+.chart-wrap .chart-hit:nth-child(25) { --strip: 23; }
+.chart-wrap .chart-hit:nth-child(26) { --strip: 24; }
+.chart-wrap .chart-hit:nth-child(27) { --strip: 25; }
+.chart-wrap .chart-hit:nth-child(28) { --strip: 26; }
+.chart-wrap .chart-hit:nth-child(29) { --strip: 27; }
+.chart-wrap .chart-hit:nth-child(30) { --strip: 28; }
+.chart-wrap .chart-hit:nth-child(31) { --strip: 29; }
+.chart-wrap .chart-hit:nth-child(32) { --strip: 30; }
+.chart-wrap .chart-hit:nth-child(33) { --strip: 31; }
+.chart-wrap .chart-hit:nth-child(34) { --strip: 32; }
+.chart-wrap .chart-hit:nth-child(35) { --strip: 33; }
+.chart-wrap .chart-hit:nth-child(36) { --strip: 34; }
+.chart-wrap .chart-hit:nth-child(37) { --strip: 35; }
+.chart-wrap .chart-hit:nth-child(38) { --strip: 36; }
+.chart-wrap .chart-hit:nth-child(39) { --strip: 37; }
+.chart-wrap .chart-hit:nth-child(40) { --strip: 38; }
+.chart-wrap .chart-hit:nth-child(41) { --strip: 39; }
+.chart-wrap .chart-hit:nth-child(42) { --strip: 40; }
+.chart-wrap .chart-hit:nth-child(43) { --strip: 41; }
+.chart-wrap .chart-hit:nth-child(44) { --strip: 42; }
+.chart-wrap .chart-hit:nth-child(45) { --strip: 43; }
+.chart-wrap .chart-hit:nth-child(46) { --strip: 44; }
+.chart-wrap .chart-hit:nth-child(47) { --strip: 45; }
+.chart-wrap .chart-hit:nth-child(48) { --strip: 46; }
+.chart-wrap .chart-hit:nth-child(49) { --strip: 47; }
+.chart-wrap .chart-hit:nth-child(50) { --strip: 48; }
+.chart-wrap .chart-hit:nth-child(51) { --strip: 49; }
+.chart-wrap .chart-hit:nth-child(52) { --strip: 50; }
+.chart-wrap .chart-hit:nth-child(53) { --strip: 51; }
+.chart-wrap .chart-hit:nth-child(54) { --strip: 52; }
+.chart-wrap .chart-hit:nth-child(55) { --strip: 53; }
+.chart-wrap .chart-hit:nth-child(56) { --strip: 54; }
+.chart-wrap .chart-hit:nth-child(57) { --strip: 55; }
+.chart-wrap .chart-hit:nth-child(58) { --strip: 56; }
+.chart-wrap .chart-hit:nth-child(59) { --strip: 57; }
+.chart-wrap .chart-hit:nth-child(60) { --strip: 58; }
+.chart-wrap .chart-hit:nth-child(61) { --strip: 59; }
+.chart-wrap .chart-hit:nth-child(62) { --strip: 60; }
+.chart-wrap .chart-hit:nth-child(63) { --strip: 61; }
+.chart-wrap .chart-hit:nth-child(64) { --strip: 62; }
+.chart-wrap .chart-hit:nth-child(65) { --strip: 63; }
+.chart-wrap .chart-hit:nth-child(66) { --strip: 64; }
+.chart-wrap .chart-hit:nth-child(67) { --strip: 65; }
+.chart-wrap .chart-hit:nth-child(68) { --strip: 66; }
+.chart-wrap .chart-hit:nth-child(69) { --strip: 67; }
+.chart-wrap .chart-hit:nth-child(70) { --strip: 68; }
+.chart-wrap .chart-hit:nth-child(71) { --strip: 69; }
+.chart-wrap .chart-hit:nth-child(72) { --strip: 70; }
+.chart-wrap .chart-hit:nth-child(73) { --strip: 71; }
+.chart-wrap .chart-hit:nth-child(74) { --strip: 72; }
+.chart-wrap .chart-hit:nth-child(75) { --strip: 73; }
+.chart-wrap .chart-hit:nth-child(76) { --strip: 74; }
+.chart-wrap .chart-hit:nth-child(77) { --strip: 75; }
+.chart-wrap .chart-hit:nth-child(78) { --strip: 76; }
+.chart-wrap .chart-hit:nth-child(79) { --strip: 77; }
+.chart-wrap .chart-hit:nth-child(80) { --strip: 78; }
+.chart-wrap .chart-hit:nth-child(81) { --strip: 79; }
 .chart-wrap .chart-hit:hover .chart-tip {
   opacity: 1;
 }
-/* Tracer dots: chart.py draws hidden circles inside the svg, one per data
-   series per hit zone, at that zone's nearest sample vertex. The zone's strip
-   sits after the svg, so only a :has() on the figure can reach back into the
-   svg; hovering a strip reveals its circles, so a dot snaps along each data
-   line under the cursor -- still no script. data-zone and nth-child share the
-   strip's real position among the figure's children (the svg is child 1, so
-   strips start at 2), which is also what positions the strips above. */
+/* What answers the mouse lies on a sheet of its own over the drawing: the
+   found blocks' diamonds and the tracer dots. The sheet comes after the
+   strips, so a strip reaches its marks with a plain ~. Reaching back to the
+   drawing through :has() made Firefox weigh all 160 rules again for each
+   element that was still to come when it had painted a part of the page, and
+   now and then the browser stood still for seconds. */
+.chart-wrap svg.chart-marks {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+/* Tracer dots: chart.py draws hidden circles, one per data series per hit
+   zone, at that zone's nearest sample vertex. Hovering a strip reveals its
+   circles, so a dot snaps along each data line under the cursor -- still no
+   script. data-zone and nth-child share the strip's real position among the
+   figure's children (the svg is child 1, so strips start at 2), which is also
+   what positions the strips above. */
 .chart-wrap .tracer {
   opacity: 0;
   stroke-width: 1;
@@ -928,197 +1449,187 @@ tr.uncle-row {
      Without the CSS transform the attribute still renders a correct diamond. */
   transform-box: fill-box;
   transform-origin: center;
-  transform: rotate(45deg) scale(var(--cube-scale, 1));
+  transform: rotate(45deg) scale(calc(var(--cube-scale, 1) * var(--mark-size, 1)));
   transition: transform 120ms ease-out;
   --cube-scale: 1;
+}
+/* On a phone a unit of the drawing is half a pixel, so lines and marks take
+   more of them. */
+@media (max-width: 640px) {
+  .chart-wrap .line {
+    stroke-width: 2.4;
+  }
+  .chart-wrap .tracer {
+    r: 4px;
+  }
+  .chart-wrap .cube {
+    --mark-size: 2;
+  }
 }
 /* Grow the found-block diamond when the tracer lands in a zone whose
    strip overlaps it: same zone pairing as the tracer rules below, keyed
    by the cube's own data-zone token list (chart.py tags each marker with
    the zones within reach). One rule per zone, all static. */
-.chart-wrap figure:has(.chart-hit:nth-child(2):hover) .cube[data-zone~="2"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(3):hover) .cube[data-zone~="3"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(4):hover) .cube[data-zone~="4"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(5):hover) .cube[data-zone~="5"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(6):hover) .cube[data-zone~="6"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(7):hover) .cube[data-zone~="7"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(8):hover) .cube[data-zone~="8"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(9):hover) .cube[data-zone~="9"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(10):hover) .cube[data-zone~="10"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(11):hover) .cube[data-zone~="11"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(12):hover) .cube[data-zone~="12"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(13):hover) .cube[data-zone~="13"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(14):hover) .cube[data-zone~="14"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(15):hover) .cube[data-zone~="15"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(16):hover) .cube[data-zone~="16"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(17):hover) .cube[data-zone~="17"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(18):hover) .cube[data-zone~="18"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(19):hover) .cube[data-zone~="19"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(20):hover) .cube[data-zone~="20"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(21):hover) .cube[data-zone~="21"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(22):hover) .cube[data-zone~="22"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(23):hover) .cube[data-zone~="23"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(24):hover) .cube[data-zone~="24"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(25):hover) .cube[data-zone~="25"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(26):hover) .cube[data-zone~="26"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(27):hover) .cube[data-zone~="27"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(28):hover) .cube[data-zone~="28"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(29):hover) .cube[data-zone~="29"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(30):hover) .cube[data-zone~="30"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(31):hover) .cube[data-zone~="31"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(32):hover) .cube[data-zone~="32"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(33):hover) .cube[data-zone~="33"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(34):hover) .cube[data-zone~="34"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(35):hover) .cube[data-zone~="35"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(36):hover) .cube[data-zone~="36"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(37):hover) .cube[data-zone~="37"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(38):hover) .cube[data-zone~="38"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(39):hover) .cube[data-zone~="39"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(40):hover) .cube[data-zone~="40"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(41):hover) .cube[data-zone~="41"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(42):hover) .cube[data-zone~="42"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(43):hover) .cube[data-zone~="43"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(44):hover) .cube[data-zone~="44"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(45):hover) .cube[data-zone~="45"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(46):hover) .cube[data-zone~="46"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(47):hover) .cube[data-zone~="47"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(48):hover) .cube[data-zone~="48"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(49):hover) .cube[data-zone~="49"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(50):hover) .cube[data-zone~="50"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(51):hover) .cube[data-zone~="51"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(52):hover) .cube[data-zone~="52"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(53):hover) .cube[data-zone~="53"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(54):hover) .cube[data-zone~="54"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(55):hover) .cube[data-zone~="55"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(56):hover) .cube[data-zone~="56"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(57):hover) .cube[data-zone~="57"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(58):hover) .cube[data-zone~="58"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(59):hover) .cube[data-zone~="59"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(60):hover) .cube[data-zone~="60"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(61):hover) .cube[data-zone~="61"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(62):hover) .cube[data-zone~="62"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(63):hover) .cube[data-zone~="63"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(64):hover) .cube[data-zone~="64"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(65):hover) .cube[data-zone~="65"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(66):hover) .cube[data-zone~="66"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(67):hover) .cube[data-zone~="67"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(68):hover) .cube[data-zone~="68"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(69):hover) .cube[data-zone~="69"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(70):hover) .cube[data-zone~="70"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(71):hover) .cube[data-zone~="71"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(72):hover) .cube[data-zone~="72"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(73):hover) .cube[data-zone~="73"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(74):hover) .cube[data-zone~="74"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(75):hover) .cube[data-zone~="75"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(76):hover) .cube[data-zone~="76"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(77):hover) .cube[data-zone~="77"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(78):hover) .cube[data-zone~="78"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(79):hover) .cube[data-zone~="79"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(80):hover) .cube[data-zone~="80"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(81):hover) .cube[data-zone~="81"] { --cube-scale: 1.7; }
-.chart-wrap figure:has(.chart-hit:nth-child(2):hover) .tracer[data-zone="2"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(3):hover) .tracer[data-zone="3"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(4):hover) .tracer[data-zone="4"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(5):hover) .tracer[data-zone="5"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(6):hover) .tracer[data-zone="6"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(7):hover) .tracer[data-zone="7"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(8):hover) .tracer[data-zone="8"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(9):hover) .tracer[data-zone="9"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(10):hover) .tracer[data-zone="10"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(11):hover) .tracer[data-zone="11"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(12):hover) .tracer[data-zone="12"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(13):hover) .tracer[data-zone="13"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(14):hover) .tracer[data-zone="14"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(15):hover) .tracer[data-zone="15"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(16):hover) .tracer[data-zone="16"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(17):hover) .tracer[data-zone="17"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(18):hover) .tracer[data-zone="18"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(19):hover) .tracer[data-zone="19"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(20):hover) .tracer[data-zone="20"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(21):hover) .tracer[data-zone="21"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(22):hover) .tracer[data-zone="22"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(23):hover) .tracer[data-zone="23"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(24):hover) .tracer[data-zone="24"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(25):hover) .tracer[data-zone="25"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(26):hover) .tracer[data-zone="26"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(27):hover) .tracer[data-zone="27"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(28):hover) .tracer[data-zone="28"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(29):hover) .tracer[data-zone="29"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(30):hover) .tracer[data-zone="30"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(31):hover) .tracer[data-zone="31"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(32):hover) .tracer[data-zone="32"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(33):hover) .tracer[data-zone="33"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(34):hover) .tracer[data-zone="34"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(35):hover) .tracer[data-zone="35"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(36):hover) .tracer[data-zone="36"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(37):hover) .tracer[data-zone="37"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(38):hover) .tracer[data-zone="38"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(39):hover) .tracer[data-zone="39"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(40):hover) .tracer[data-zone="40"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(41):hover) .tracer[data-zone="41"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(42):hover) .tracer[data-zone="42"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(43):hover) .tracer[data-zone="43"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(44):hover) .tracer[data-zone="44"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(45):hover) .tracer[data-zone="45"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(46):hover) .tracer[data-zone="46"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(47):hover) .tracer[data-zone="47"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(48):hover) .tracer[data-zone="48"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(49):hover) .tracer[data-zone="49"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(50):hover) .tracer[data-zone="50"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(51):hover) .tracer[data-zone="51"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(52):hover) .tracer[data-zone="52"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(53):hover) .tracer[data-zone="53"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(54):hover) .tracer[data-zone="54"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(55):hover) .tracer[data-zone="55"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(56):hover) .tracer[data-zone="56"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(57):hover) .tracer[data-zone="57"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(58):hover) .tracer[data-zone="58"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(59):hover) .tracer[data-zone="59"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(60):hover) .tracer[data-zone="60"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(61):hover) .tracer[data-zone="61"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(62):hover) .tracer[data-zone="62"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(63):hover) .tracer[data-zone="63"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(64):hover) .tracer[data-zone="64"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(65):hover) .tracer[data-zone="65"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(66):hover) .tracer[data-zone="66"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(67):hover) .tracer[data-zone="67"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(68):hover) .tracer[data-zone="68"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(69):hover) .tracer[data-zone="69"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(70):hover) .tracer[data-zone="70"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(71):hover) .tracer[data-zone="71"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(72):hover) .tracer[data-zone="72"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(73):hover) .tracer[data-zone="73"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(74):hover) .tracer[data-zone="74"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(75):hover) .tracer[data-zone="75"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(76):hover) .tracer[data-zone="76"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(77):hover) .tracer[data-zone="77"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(78):hover) .tracer[data-zone="78"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(79):hover) .tracer[data-zone="79"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(80):hover) .tracer[data-zone="80"] { opacity: 1; }
-.chart-wrap figure:has(.chart-hit:nth-child(81):hover) .tracer[data-zone="81"] { opacity: 1; }
-/* WASM chart (p2poolv2_web/src/chart.rs) emits a bare .chart-tip (not inside
-   .chart-hit). Pin it to the same fixed upper-right spot; !important beats any
-   JS-set inline left so it does not follow the cursor either. The at-left /
-   at-right classes are kept for the style_guard selector check but neutralized
-   here so they cannot move the box. */
-.chart-tip.at-left {
-  top: auto !important;
-  bottom: calc(100% - 5px) !important;
-  left: auto !important;
-  right: 8px !important;
-}
-.chart-tip.at-right {
-  top: auto !important;
-  bottom: calc(100% - 5px) !important;
-  left: auto !important;
-  right: 8px !important;
-}
-.chart-wrap > .chart-tip {
-  top: auto !important;
-  bottom: calc(100% - 5px) !important;
-  right: 8px !important;
-  left: auto !important;
-}
+.chart-wrap .chart-hit:nth-child(2):hover ~ svg .cube[data-zone~="2"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(3):hover ~ svg .cube[data-zone~="3"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(4):hover ~ svg .cube[data-zone~="4"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(5):hover ~ svg .cube[data-zone~="5"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(6):hover ~ svg .cube[data-zone~="6"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(7):hover ~ svg .cube[data-zone~="7"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(8):hover ~ svg .cube[data-zone~="8"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(9):hover ~ svg .cube[data-zone~="9"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(10):hover ~ svg .cube[data-zone~="10"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(11):hover ~ svg .cube[data-zone~="11"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(12):hover ~ svg .cube[data-zone~="12"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(13):hover ~ svg .cube[data-zone~="13"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(14):hover ~ svg .cube[data-zone~="14"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(15):hover ~ svg .cube[data-zone~="15"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(16):hover ~ svg .cube[data-zone~="16"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(17):hover ~ svg .cube[data-zone~="17"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(18):hover ~ svg .cube[data-zone~="18"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(19):hover ~ svg .cube[data-zone~="19"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(20):hover ~ svg .cube[data-zone~="20"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(21):hover ~ svg .cube[data-zone~="21"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(22):hover ~ svg .cube[data-zone~="22"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(23):hover ~ svg .cube[data-zone~="23"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(24):hover ~ svg .cube[data-zone~="24"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(25):hover ~ svg .cube[data-zone~="25"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(26):hover ~ svg .cube[data-zone~="26"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(27):hover ~ svg .cube[data-zone~="27"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(28):hover ~ svg .cube[data-zone~="28"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(29):hover ~ svg .cube[data-zone~="29"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(30):hover ~ svg .cube[data-zone~="30"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(31):hover ~ svg .cube[data-zone~="31"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(32):hover ~ svg .cube[data-zone~="32"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(33):hover ~ svg .cube[data-zone~="33"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(34):hover ~ svg .cube[data-zone~="34"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(35):hover ~ svg .cube[data-zone~="35"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(36):hover ~ svg .cube[data-zone~="36"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(37):hover ~ svg .cube[data-zone~="37"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(38):hover ~ svg .cube[data-zone~="38"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(39):hover ~ svg .cube[data-zone~="39"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(40):hover ~ svg .cube[data-zone~="40"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(41):hover ~ svg .cube[data-zone~="41"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(42):hover ~ svg .cube[data-zone~="42"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(43):hover ~ svg .cube[data-zone~="43"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(44):hover ~ svg .cube[data-zone~="44"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(45):hover ~ svg .cube[data-zone~="45"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(46):hover ~ svg .cube[data-zone~="46"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(47):hover ~ svg .cube[data-zone~="47"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(48):hover ~ svg .cube[data-zone~="48"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(49):hover ~ svg .cube[data-zone~="49"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(50):hover ~ svg .cube[data-zone~="50"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(51):hover ~ svg .cube[data-zone~="51"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(52):hover ~ svg .cube[data-zone~="52"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(53):hover ~ svg .cube[data-zone~="53"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(54):hover ~ svg .cube[data-zone~="54"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(55):hover ~ svg .cube[data-zone~="55"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(56):hover ~ svg .cube[data-zone~="56"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(57):hover ~ svg .cube[data-zone~="57"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(58):hover ~ svg .cube[data-zone~="58"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(59):hover ~ svg .cube[data-zone~="59"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(60):hover ~ svg .cube[data-zone~="60"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(61):hover ~ svg .cube[data-zone~="61"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(62):hover ~ svg .cube[data-zone~="62"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(63):hover ~ svg .cube[data-zone~="63"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(64):hover ~ svg .cube[data-zone~="64"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(65):hover ~ svg .cube[data-zone~="65"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(66):hover ~ svg .cube[data-zone~="66"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(67):hover ~ svg .cube[data-zone~="67"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(68):hover ~ svg .cube[data-zone~="68"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(69):hover ~ svg .cube[data-zone~="69"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(70):hover ~ svg .cube[data-zone~="70"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(71):hover ~ svg .cube[data-zone~="71"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(72):hover ~ svg .cube[data-zone~="72"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(73):hover ~ svg .cube[data-zone~="73"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(74):hover ~ svg .cube[data-zone~="74"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(75):hover ~ svg .cube[data-zone~="75"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(76):hover ~ svg .cube[data-zone~="76"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(77):hover ~ svg .cube[data-zone~="77"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(78):hover ~ svg .cube[data-zone~="78"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(79):hover ~ svg .cube[data-zone~="79"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(80):hover ~ svg .cube[data-zone~="80"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(81):hover ~ svg .cube[data-zone~="81"] { --cube-scale: 1.7; }
+.chart-wrap .chart-hit:nth-child(2):hover ~ svg .tracer[data-zone="2"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(3):hover ~ svg .tracer[data-zone="3"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(4):hover ~ svg .tracer[data-zone="4"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(5):hover ~ svg .tracer[data-zone="5"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(6):hover ~ svg .tracer[data-zone="6"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(7):hover ~ svg .tracer[data-zone="7"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(8):hover ~ svg .tracer[data-zone="8"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(9):hover ~ svg .tracer[data-zone="9"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(10):hover ~ svg .tracer[data-zone="10"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(11):hover ~ svg .tracer[data-zone="11"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(12):hover ~ svg .tracer[data-zone="12"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(13):hover ~ svg .tracer[data-zone="13"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(14):hover ~ svg .tracer[data-zone="14"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(15):hover ~ svg .tracer[data-zone="15"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(16):hover ~ svg .tracer[data-zone="16"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(17):hover ~ svg .tracer[data-zone="17"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(18):hover ~ svg .tracer[data-zone="18"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(19):hover ~ svg .tracer[data-zone="19"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(20):hover ~ svg .tracer[data-zone="20"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(21):hover ~ svg .tracer[data-zone="21"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(22):hover ~ svg .tracer[data-zone="22"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(23):hover ~ svg .tracer[data-zone="23"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(24):hover ~ svg .tracer[data-zone="24"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(25):hover ~ svg .tracer[data-zone="25"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(26):hover ~ svg .tracer[data-zone="26"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(27):hover ~ svg .tracer[data-zone="27"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(28):hover ~ svg .tracer[data-zone="28"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(29):hover ~ svg .tracer[data-zone="29"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(30):hover ~ svg .tracer[data-zone="30"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(31):hover ~ svg .tracer[data-zone="31"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(32):hover ~ svg .tracer[data-zone="32"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(33):hover ~ svg .tracer[data-zone="33"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(34):hover ~ svg .tracer[data-zone="34"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(35):hover ~ svg .tracer[data-zone="35"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(36):hover ~ svg .tracer[data-zone="36"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(37):hover ~ svg .tracer[data-zone="37"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(38):hover ~ svg .tracer[data-zone="38"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(39):hover ~ svg .tracer[data-zone="39"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(40):hover ~ svg .tracer[data-zone="40"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(41):hover ~ svg .tracer[data-zone="41"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(42):hover ~ svg .tracer[data-zone="42"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(43):hover ~ svg .tracer[data-zone="43"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(44):hover ~ svg .tracer[data-zone="44"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(45):hover ~ svg .tracer[data-zone="45"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(46):hover ~ svg .tracer[data-zone="46"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(47):hover ~ svg .tracer[data-zone="47"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(48):hover ~ svg .tracer[data-zone="48"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(49):hover ~ svg .tracer[data-zone="49"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(50):hover ~ svg .tracer[data-zone="50"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(51):hover ~ svg .tracer[data-zone="51"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(52):hover ~ svg .tracer[data-zone="52"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(53):hover ~ svg .tracer[data-zone="53"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(54):hover ~ svg .tracer[data-zone="54"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(55):hover ~ svg .tracer[data-zone="55"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(56):hover ~ svg .tracer[data-zone="56"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(57):hover ~ svg .tracer[data-zone="57"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(58):hover ~ svg .tracer[data-zone="58"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(59):hover ~ svg .tracer[data-zone="59"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(60):hover ~ svg .tracer[data-zone="60"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(61):hover ~ svg .tracer[data-zone="61"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(62):hover ~ svg .tracer[data-zone="62"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(63):hover ~ svg .tracer[data-zone="63"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(64):hover ~ svg .tracer[data-zone="64"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(65):hover ~ svg .tracer[data-zone="65"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(66):hover ~ svg .tracer[data-zone="66"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(67):hover ~ svg .tracer[data-zone="67"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(68):hover ~ svg .tracer[data-zone="68"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(69):hover ~ svg .tracer[data-zone="69"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(70):hover ~ svg .tracer[data-zone="70"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(71):hover ~ svg .tracer[data-zone="71"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(72):hover ~ svg .tracer[data-zone="72"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(73):hover ~ svg .tracer[data-zone="73"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(74):hover ~ svg .tracer[data-zone="74"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(75):hover ~ svg .tracer[data-zone="75"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(76):hover ~ svg .tracer[data-zone="76"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(77):hover ~ svg .tracer[data-zone="77"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(78):hover ~ svg .tracer[data-zone="78"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(79):hover ~ svg .tracer[data-zone="79"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(80):hover ~ svg .tracer[data-zone="80"] { opacity: 1; }
+.chart-wrap .chart-hit:nth-child(81):hover ~ svg .tracer[data-zone="81"] { opacity: 1; }
 
 
 /* The landing page in website/. It loads these same stylesheets, so it
@@ -1131,19 +1642,6 @@ tr.uncle-row {
    (https://github.com/p2poolv2/website, Copyright (c) 2026 P2Poolv2, MIT
    License; see website/LICENSE-MIT), recoloured to the dashboard's
    variables. */
-
-.landing .skip-link {
-  position: absolute;
-  left: -100vw;
-}
-.landing .skip-link:focus {
-  left: 1rem;
-  top: 1rem;
-  z-index: 10;
-  padding: 0.5rem 0.9rem;
-  background: var(--ms-green);
-  color: var(--pico-primary-inverse);
-}
 
 /* The menu bar: the links in a row on wide screens, and on phones a Pico
    dropdown, a <details> that opens without a script. */
@@ -1182,13 +1680,6 @@ tr.uncle-row {
   .landing .landing-menu > li:first-child {
     padding-inline: 0;
   }
-}
-
-/* Pico drops a container's side padding above 576px, and the dashboard's
-   72rem cap is wider than many laptop screens, so the page keeps the menu
-   bar's 1rem gutter. */
-.landing main.container {
-  padding-inline: 1rem;
 }
 
 .landing .landing-hero {
@@ -1536,10 +2027,144 @@ tr.uncle-row {
 .help-section .copy-block {
   white-space: pre-wrap;
 }
+/* The node's own pages have no Copy button, for want of a script: a click
+   selects the whole box. Safari knows only the prefixed name. */
+.help-section .copy-whole {
+  -webkit-user-select: all;
+  user-select: all;
+}
+/* The fields of a mining device's settings page: name, then value. */
+.fields-to-copy {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.35rem 0.75rem;
+  align-items: center;
+  margin: 0 0 1rem;
+}
+.fields-to-copy dt {
+  font-size: 0.78rem;
+  font-weight: normal;
+  color: var(--pico-muted-color);
+}
+.fields-to-copy dd,
+.fields-to-copy code {
+  margin: 0;
+}
 /* The builder's Pickaxe line sits indented under the template source it
    belongs to. */
 .help-section .builder-pickaxe {
   margin-left: 1.75rem;
+}
+
+/* A line to copy, such as the overview's trusted share: it breaks anywhere, or
+   its hash would make the whole page wider than a phone. */
+.panel > p code {
+  word-break: break-word;
+}
+
+/* The settings builder of the Help page (pages/miner_settings.rs). Above its
+   form a wallet can fill the two addresses in. */
+.from-wallet {
+  font-size: 0.86rem;
+  line-height: 1.55;
+  margin: 0 0 0.9rem;
+}
+.from-wallet p {
+  margin: 0.45rem 0;
+}
+.from-wallet button {
+  width: auto;
+  font-size: 0.8rem;
+  padding: 0.45rem 1rem;
+}
+.settings-form legend {
+  font-size: 0.78rem;
+  color: var(--pico-muted-color);
+}
+.settings-form fieldset {
+  margin-bottom: 0.6rem;
+}
+/* A choice too long for one line goes on beside its circle, not under it. */
+.settings-form fieldset label {
+  display: flex;
+  font-size: 0.86rem;
+}
+.settings-form fieldset input {
+  flex: none;
+  margin-top: 0;
+}
+.settings-form .pickaxe-choice {
+  margin-left: 1.75rem;
+}
+.settings-form .fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 0.6rem 1rem;
+}
+.settings-form .fields label {
+  font-size: 0.78rem;
+  color: var(--pico-muted-color);
+  margin: 0;
+}
+.settings-form .fields input {
+  font-family: var(--pico-font-family-monospace);
+  font-size: 0.75rem;
+  height: auto;
+  padding: 0.5rem 0.7rem;
+  margin: 0.2rem 0 0;
+}
+.settings-form button {
+  width: auto;
+  font-size: 0.8rem;
+  padding: 0.45rem 1rem;
+  margin: 0.9rem 0 0;
+}
+.settings-form .form-note,
+.settings-answer .form-note {
+  font-size: 0.78rem;
+  color: var(--pico-muted-color);
+}
+.settings-form .form-note {
+  margin: 0.6rem 0 0.9rem;
+}
+.settings-form .fields + p {
+  margin: 0.9rem 0 0;
+}
+/* What the choices do not call for: a Job Declaration mode and Knuth's
+   address without a node to match, and Pickaxe's where nothing goes through
+   it. Pickaxe is a choice only for a Stratum V2 device on Knuth. */
+.settings-form:has([value="this_instance"]:checked) .jd-choice,
+.settings-form:not(:has([value="knuth"]:checked)) .knuth-host,
+.settings-form:not(:has([value="knuth"]:checked)) .pickaxe-choice,
+.settings-form:has([value="sv1"]:checked) .pickaxe-choice,
+.settings-form:has([value="sv2"]:checked):has([value="this_instance"]:checked) .pickaxe-host,
+.settings-form:has([value="sv2"]:checked):has([value="knuth"]:checked):not(:has([name="via_pickaxe"]:checked)) .pickaxe-host {
+  display: none;
+}
+.settings-answer {
+  scroll-margin-top: 0.8rem;
+}
+/* A choice made or a line typed since the settings were drawn: they are not for
+   it. A box the page drew as ticked is :default, and a line is :user-valid once
+   somebody changed it and went on. That one has rules of its own: a browser that
+   does not know it leaves out the whole rule. */
+.settings-answer .changed-since {
+  display: none;
+  color: var(--ms-white);
+}
+.settings-form:has(input:checked:not(:default)) + .settings-answer .changed-since,
+.settings-form:has(input:default:not(:checked)) + .settings-answer .changed-since {
+  display: block;
+}
+.settings-form:has([type="text"]:user-valid) + .settings-answer .changed-since {
+  display: block;
+}
+.settings-form:has(input:checked:not(:default)) + .settings-answer > :not(.changed-since),
+.settings-form:has(input:default:not(:checked)) + .settings-answer > :not(.changed-since) {
+  opacity: 0.4;
+}
+.settings-form:has([type="text"]:user-valid) + .settings-answer > :not(.changed-since) {
+  opacity: 0.4;
 }
 
 /* "Get a transaction mined" (pages/out_of_band.rs): a box to paste into,
@@ -1555,8 +2180,11 @@ tr.uncle-row {
   font-size: 0.78rem;
   color: var(--pico-muted-color);
 }
+.transaction-form [type="submit"] {
+  scroll-margin-top: 0.8rem;
+}
 .transaction-form textarea,
-.transaction-form input {
+.transaction-form input:not([type="checkbox"]) {
   font-family: var(--pico-font-family-monospace);
   font-size: 0.75rem;
   line-height: 1.4;
@@ -1565,7 +2193,7 @@ tr.uncle-row {
   margin: 0.2rem 0 0;
   word-break: break-all;
 }
-.transaction-form input {
+.transaction-form input:not([type="checkbox"]) {
   margin-bottom: 0.7rem;
 }
 .transaction button,
@@ -1581,9 +2209,32 @@ tr.uncle-row {
   color: var(--pico-muted-color);
   margin: 0.45rem 0 0.8rem;
 }
-/* One click takes all of an id, an address or a line to sign. */
-.transaction-form .form-note .mono {
+/* One click takes all of an id, an address or a line to sign. Safari knows
+   only the prefixed name. */
+.transaction-form :is(.form-note .mono, .whole-hash) {
   word-break: break-all;
+  -webkit-user-select: all;
+  user-select: all;
+}
+/* On a phone the list of shares is wider than the screen: its table moves
+   sideways, and each share keeps one row. */
+.shares-to-give td,
+.shares-to-give th {
+  white-space: nowrap;
+}
+/* The line that gives shares away is what their owner has to read, so it
+   breaks between words. */
+.transaction-form .line-to-sign {
+  font-size: 0.78rem;
+  line-height: 1.6;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--pico-border-color);
+  border-radius: 0.45rem;
+  background: var(--pico-code-background-color);
+  overflow-wrap: anywhere;
+}
+.transaction-form .line-to-sign,
+.transaction-form p code {
   user-select: all;
 }
 .transaction-form details,
@@ -1629,6 +2280,16 @@ tr.uncle-row {
   flex: 1 1 18rem;
   margin: 0;
 }
+/* The buttons under a field for a signature. */
+.sign-with {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 0.9rem;
+  margin-bottom: 1.4rem;
+}
+.sign-with button {
+  margin: 0;
+}
 .how-far {
   min-width: 11rem;
 }
@@ -1636,7 +2297,26 @@ tr.uncle-row {
   .way {
     margin: 1.1rem 0;
   }
-  .way button {
+  :is(.way, .sign-with) button {
     width: 100%;
+  }
+}
+
+/* On paper a browser leaves the dark grounds out, so the letters are dark. The
+   menu has no use there, and a line to copy breaks: it cannot scroll. */
+@media print {
+  :root[data-theme="dark"] {
+    --pico-color: #111;
+    --pico-code-color: #111;
+    --pico-muted-color: #555;
+    --ms-green: #06694d;
+    --ms-white: #111;
+  }
+  header.site-header {
+    display: none;
+  }
+  .help-section code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 }

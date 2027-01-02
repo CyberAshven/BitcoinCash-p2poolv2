@@ -449,9 +449,16 @@ p2poolv2_cli bch-share-address --network mainnet bitcoincash:q...
 The command only changes the prefix and checksum. It takes no private key
 and rejects a P2SH address, because a share is owned by a P2PKH script.
 
-A node does the same at `GET /share_address` and in the form on
-`/dashboard/help`, which runs no script. Both also write out the miner's login
-([API](../../p2poolv2_api/README.md#get-share_address)).
+A node does the same at `GET /share_address`
+([API](../../p2poolv2_api/README.md#get-share_address)), and the settings
+builder on `/dashboard/help` writes the whole login into the settings for a
+miner, without a script. It can read the addresses from a connected wallet
+([Connecting a miner](../connecting-a-miner.md#the-two-addresses)).
+
+The miner names it in its Stratum V2 user,
+`<payout address>.<worker>,p2p=<share address>`
+([Miner options](../miner-options.md#user-identity)). The password described
+above is Stratum V1's, and the node has no Stratum V1 port.
 
 The share owner's key signs share transactions the way a Bitcoin Cash
 wallet does (`SIGHASH_FORKID`, ECDSA or Bitcoin Cash Schnorr), checked by
@@ -459,7 +466,9 @@ this fork's own interpreter (`shares/bch_script.rs`), not `bitcoinconsensus`;
 the script and output rules are on
 [Share transactions](../sharechain/transactions.md).
 `p2poolv2_cli bch-trade` builds and signs those transactions with a key the
-owner's wallet exports.
+owner's wallet exports. Or the wallet signs a line of text, and the key stays
+in it
+([Moving shares by signing a line of text](../sharechain/signed-lines.md)).
 
 ### `p2p=self`
 

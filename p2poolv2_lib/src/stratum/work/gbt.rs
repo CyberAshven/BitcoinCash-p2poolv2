@@ -19,7 +19,7 @@ use tracing::{debug, error, info, instrument, warn};
 /// answers miners "lost contact with bitcoind". Past it, the latest template
 /// may no longer build on the node's tip. Polls come every 10 seconds, so
 /// this is six failed fetches in a row.
-pub(crate) const LOST_CONTACT_AFTER: Duration = Duration::from_secs(60);
+pub const LOST_CONTACT_AFTER: Duration = Duration::from_secs(60);
 
 /// First wait before asking the node for a block template again after a
 /// failed fetch. Doubles on each consecutive failure (`500 ms`, `1 s`, `2 s`,
@@ -225,8 +225,7 @@ enum LightFallback {
     NoLightTemplateRpc,
     /// `getblocktemplatelight` failed.
     LightTemplateFailed,
-    /// The light template has no `job_id` or no `merkle`, as Knuth's has no
-    /// `merkle` today, or it is malformed.
+    /// The light template has no `job_id` or no `merkle`, or it is malformed.
     LightTemplateUnusable,
     /// `getmininginfo` failed or reports no `miningblocksizelimit`, without
     /// which a block on a light template has no size bound (BCHD, Knuth).
@@ -369,11 +368,12 @@ fn finish_bch_full_template(
 /// Fetch a light template for `template_source = "rpc_light"`, or the
 /// node's full template when it gives no usable light one: per template,
 /// so a node that gains or loses light templates is followed. BCHN gives
-/// light templates; BCHD and Knuth give none usable today.
+/// light templates. BCHD has none, and Knuth's cannot be used while its
+/// `getmininginfo` has no `miningblocksizelimit`.
 ///
 /// Each fallback reason is warned about the first time only. `Ok(None)`
-/// when the node has no `getblocktemplate` either, as Knuth, which is
-/// logged once until the node gives a template again.
+/// when the node has no `getblocktemplate` either, which is logged once
+/// until the node gives a template again.
 #[cfg_attr(not(test), allow(dead_code))]
 async fn get_bch_light_or_full_template(
     bitcoind: &BitcoindRpcClient,
@@ -837,13 +837,15 @@ mod gbt_load_tests {
         "height": 122
     }"#;
 
-    /// A light template with only the fields Knuth's `getblocktemplatelight`
-    /// sends today (no `merkle`, `coinbaseaux`, `longpollid` or
+    /// A light template with the fields that Knuth 1.11.0's
+    /// `getblocktemplatelight` sends (no `coinbaseaux`, `longpollid` or
     /// `sigoplimit`; `sigchecklimit` instead), with regtest values.
     const KNUTH_SHAPED_LIGHT_TEMPLATE: &str = r#"{
         "version": 536870912,
         "previousblockhash": "21806fe2b8639db291436084f7663fccb43eb9bfcfb4adb3fa3c74495b17a2b3",
         "height": 122,
+        "ticks": 73200,
+        "target_time": 600,
         "coinbasevalue": 5000000000,
         "target": "7fffff0000000000000000000000000000000000000000000000000000000000",
         "bits": "207fffff",
@@ -853,8 +855,20 @@ mod gbt_load_tests {
         "sigchecklimit": 226950,
         "noncerange": "00000000ffffffff",
         "mutable": ["time", "transactions", "prevblock"],
-        "job_id": "ec631dfd0a785808f1341c9c6596d8bd25c3e13a"
+        "job_id": "136546dc0ebd4818c47a09b3a92e8495c97b97d987a64db6e9940577e9a36416",
+        "merkle": [
+            "05c5afd435dd1721f47af7256f88de898f20fdc0c2291c354cb1fef66a6e0be4",
+            "3a08f3692fe21e4e24a4cdbea262370850ae531ac130c8373ca43f7b79e453a5"
+        ]
     }"#;
+
+    /// The same without `merkle`, as Knuth sent it before its 1.6.0.
+    fn light_template_without_merkle() -> String {
+        let mut json: serde_json::Value =
+            serde_json::from_str(KNUTH_SHAPED_LIGHT_TEMPLATE).unwrap();
+        json.as_object_mut().unwrap().remove("merkle").unwrap();
+        json.to_string()
+    }
 
     /// The node's `merkle` reads as the branch the full path computes from
     /// the same transactions' IDs, in the same order and byte order.
@@ -916,12 +930,9 @@ mod gbt_load_tests {
 
     #[test]
     fn a_light_template_without_coinbaseaux_longpollid_or_sigoplimit_parses() {
-        let mut json: serde_json::Value =
-            serde_json::from_str(KNUTH_SHAPED_LIGHT_TEMPLATE).unwrap();
-        json["merkle"] = serde_json::json!([]);
         let (template, _, merkle_branch) =
-            parse_bch_light_block_template(&json.to_string()).unwrap();
-        assert!(merkle_branch.is_empty());
+            parse_bch_light_block_template(KNUTH_SHAPED_LIGHT_TEMPLATE).unwrap();
+        assert_eq!(merkle_branch.len(), 2);
         assert_eq!(template.sigoplimit, 226_950);
         assert!(template.coinbaseaux.is_empty());
         template.validate_bch().unwrap();
@@ -934,7 +945,7 @@ mod gbt_load_tests {
             &server,
             "getblocktemplatelight",
             serde_json::json!([{"capabilities": ["coinbasevalue", "coinbase/append", "workid"]}]),
-            KNUTH_SHAPED_LIGHT_TEMPLATE.to_string(),
+            light_template_without_merkle(),
         )
         .await;
         mock_method(
@@ -988,6 +999,7 @@ mod gbt_load_tests {
         assert_eq!(log.warned, vec![LightFallback::NoLightTemplateRpc]);
     }
 
+    /// Knuth 1.11.0: a whole light template, but no `miningblocksizelimit`.
     #[tokio::test]
     async fn a_node_without_a_mining_size_limit_gives_the_full_template() {
         let (server, config) = setup_mock_bitcoin_rpc().await;
@@ -995,14 +1007,18 @@ mod gbt_load_tests {
             &server,
             "getblocktemplatelight",
             serde_json::json!([{"capabilities": ["coinbasevalue", "coinbase/append", "workid"]}]),
-            BCHN_LIGHT_TEMPLATE.to_string(),
+            KNUTH_SHAPED_LIGHT_TEMPLATE.to_string(),
         )
         .await;
         mock_method(
             &server,
             "getmininginfo",
             serde_json::json!([]),
-            r#"{"blocks": 121, "chain": "regtest"}"#.into(),
+            r#"{"blocks": 121, "difficulty": 0, "ticks": 72600, "target_time": 600,
+                "next_target_time": 600, "pooledtx": 2, "chain": "regtest",
+                "transitioninprogress": false, "caughtup": true, "fresh": true,
+                "warnings": ""}"#
+                .into(),
         )
         .await;
         mock_method(
@@ -1023,7 +1039,7 @@ mod gbt_load_tests {
         assert_eq!(log.warned, vec![LightFallback::NoMiningSizeLimit]);
     }
 
-    /// Knuth today: a light template without `merkle` and no
+    /// Knuth before its 1.6.0: a light template without `merkle` and no
     /// `getblocktemplate`. No template, reported once, not an error each poll.
     #[tokio::test]
     async fn a_node_with_neither_usable_template_gives_none() {
@@ -1032,7 +1048,7 @@ mod gbt_load_tests {
             &server,
             "getblocktemplatelight",
             serde_json::json!([{"capabilities": ["coinbasevalue", "coinbase/append", "workid"]}]),
-            KNUTH_SHAPED_LIGHT_TEMPLATE.to_string(),
+            light_template_without_merkle(),
         )
         .await;
         Mock::given(method("POST"))
@@ -1103,9 +1119,9 @@ mod gbt_load_tests {
         );
     }
 
-    /// A full template with the fields Knuth's `getblocktemplate` sends
-    /// (k-nuth/kth 5b230a17, `render_block_template`): no `longpollid`,
-    /// since Knuth serves no long polling, with regtest values.
+    /// A full template with the fields that Knuth's `getblocktemplate` sent
+    /// before its 1.8.0 (k-nuth/kth 5b230a17, `render_block_template`): no
+    /// `longpollid`, since it served no long polling then, with regtest values.
     const KNUTH_SHAPED_FULL_TEMPLATE: &str = r#"{
         "capabilities": [],
         "version": 536870912,
@@ -1125,7 +1141,7 @@ mod gbt_load_tests {
     }"#;
 
     /// A node without long polling sends no `longpollid`. Requiring it made
-    /// every Knuth template fail to parse, so the node gave miners no work.
+    /// every template of that Knuth fail to parse, so miners got no work.
     #[tokio::test]
     async fn a_full_template_without_longpollid_flows_through_rpc_and_validation() {
         let (server, config) = setup_mock_bitcoin_rpc().await;

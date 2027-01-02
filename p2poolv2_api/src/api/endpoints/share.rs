@@ -442,7 +442,8 @@ fn lookup_by_height(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::server::{AppConfig, AppState};
+    use crate::api::node_status::NodeWatch;
+    use crate::api::server::{AppConfig, AppState, MinerTerms};
     use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
     use crate::api::test_utils::response_json;
     use axum::extract::{Query, State};
@@ -486,9 +487,11 @@ mod tests {
             sv2_pubkey: None,
             node_fee_bp: 0,
             donation_bp: 0,
+            miner_terms: MinerTerms::default(),
             pplns_window: None,
             out_of_band: None,
             store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+            node_watch: NodeWatch::default(),
         });
         (state, temp_dir)
     }

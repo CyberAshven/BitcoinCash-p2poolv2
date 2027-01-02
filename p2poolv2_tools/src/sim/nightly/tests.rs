@@ -158,3 +158,34 @@ fn bchn_fallback_fee_is_one_sat_per_byte() {
 
     assert!(arguments.contains(&"-fallbackfee=0.00001".to_string()));
 }
+
+#[test]
+fn prebuilt_binary_unset_is_none() {
+    assert_eq!(prebuilt_binary("VERIFY_CHAIN_BIN", None).unwrap(), None);
+}
+
+#[test]
+fn prebuilt_binary_reads_an_existing_file() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = directory.path().join("verify_chain");
+    std::fs::write(&path, b"binary").expect("write binary");
+    let value = path.to_string_lossy().into_owned();
+    assert_eq!(
+        prebuilt_binary("VERIFY_CHAIN_BIN", Some(value)).unwrap(),
+        Some(path)
+    );
+}
+
+#[test]
+fn prebuilt_binary_rejects_a_path_that_is_no_file() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = directory.path().join("missing");
+    let error = prebuilt_binary(
+        "VERIFY_CHAIN_BIN",
+        Some(path.to_string_lossy().into_owned()),
+    )
+    .unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("VERIFY_CHAIN_BIN"), "{message}");
+    assert!(message.contains("missing"), "{message}");
+}

@@ -181,9 +181,11 @@ async fn serve_dashboard() -> (String, tempfile::TempDir, tempfile::TempDir) {
         sv2_pubkey: None,
         node_fee_bp: 0,
         donation_bp: 0,
+        miner_terms: MinerTerms::default(),
         pplns_window: Some(Arc::new(MinerWindowSource::new(Arc::clone(&window)))),
         out_of_band: None,
         store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+        node_watch: NodeWatch::default(),
     });
     let genesis_block = genesis_for_tests();
     state
@@ -307,6 +309,12 @@ async fn a_visitor_can_open_every_page_the_overview_links_to() {
             .entry(page_kind(link))
             .or_insert_with(|| link.clone());
     }
+    //* The overview's other charts, which the overview's own address does not
+    //* show.
+    let sharechain = "/dashboard?chart=sharechain".to_string();
+    one_of_each.insert(sharechain.clone(), sharechain);
+    let blocks = "/dashboard?chart=blocks".to_string();
+    one_of_each.insert(blocks.clone(), blocks);
     let mut renders = tokio::task::JoinSet::new();
     for link in one_of_each.values() {
         let browser = browser.clone();
@@ -332,6 +340,11 @@ async fn a_visitor_can_open_every_page_the_overview_links_to() {
         assert!(
             !page.log.contains("Failed to load resource"),
             "{link} loads every resource: {}",
+            page.log
+        );
+        assert!(
+            !page.log.contains("Content Security Policy"),
+            "{link} has nothing its own headers forbid: {}",
             page.log
         );
         further.extend(page_links(&page.document));

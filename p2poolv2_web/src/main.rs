@@ -11,14 +11,16 @@ mod api;
 mod app;
 mod chart;
 mod connect;
-mod distribution;
 mod donut;
 mod format;
 mod layout;
 mod route;
 mod views;
 
+use leptos::{logging, mount};
+use std::panic;
+
 fn main() {
-    console_error_panic_hook::set_once();
-    leptos::mount::mount_to_body(app::App);
+    panic::set_hook(Box::new(|panic| logging::error!("{panic}")));
+    mount::mount_to_body(app::App);
 }

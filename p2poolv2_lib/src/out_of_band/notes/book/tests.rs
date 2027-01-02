@@ -48,6 +48,13 @@ fn key(seed: u8) -> TradeKey {
     TradeKey::new(PrivateKey::from_slice(&[seed; 32], NetworkKind::Test).unwrap())
 }
 
+/// A key of its own for each `index`, for more keys than a byte names.
+fn many_key(index: u32) -> TradeKey {
+    let mut secret = [0u8; 32];
+    secret[..4].copy_from_slice(&(index + 1).to_le_bytes());
+    TradeKey::new(PrivateKey::from_slice(&secret, NetworkKind::Test).unwrap())
+}
+
 fn hash_of(seed: u8) -> KeyHash {
     key(seed).pubkey_hash()
 }
@@ -115,7 +122,19 @@ fn signed(claim: Claim, signer: u8) -> SignedClaim {
 
 /// A note for `payload` by the key of `signer`, claiming `fee`.
 fn note(payload: &Payload, signer: u8, fee: u64) -> SignedClaim {
-    signed(claim(payload, fee), signer)
+    note_by_key(payload, &key(signer), fee)
+}
+
+/// A note for `payload` by `signer`, claiming `fee`.
+fn note_by_key(payload: &Payload, signer: &TradeKey, fee: u64) -> SignedClaim {
+    claim(payload, fee)
+        .sign(
+            Purpose::Note,
+            signer,
+            settings().network,
+            settings().genesis,
+        )
+        .unwrap()
 }
 
 /// `claim`, signed in the wallet of `signer` for `purpose` on the share
@@ -486,6 +505,177 @@ fn a_note_needs_a_key_with_something_left() {
     // A week after the first was lost it may lose one again.
     pool.now += LEDGER_SPAN;
     assert!(!pool.note(peer, &note(&payloads[2], 1, 5_000)).is_empty());
+}
+
+/// A peer that announces a ticket of a key with no counted work yet is asked
+/// once more when the next count gives that key work.
+#[test]
+fn a_workless_note_asks_its_peer_again_once_when_the_key_gets_work() {
+    let mut pool = Pool::with_work(Vec::new());
+    let peers = pool.peers(2);
+    let payload = payload(1);
+    let note = note(&payload, 1, 5_000);
+    let other_key = many_key(0);
+    let other = note_by_key(&payload, &other_key, 5_000);
+    assert_eq!(pool.note(peers[0], &note), Vec::new());
+    assert_eq!(pool.note(peers[1], &other), Vec::new());
+    // The next count gives the first key work: its peer is asked once more.
+    pool.book
+        .on_work(ShareWork::of([(hash_of(1), 100)]), pool.now);
+    assert_eq!(
+        pool.book.take_actions(),
+        vec![Action::Send(peers[0], OutOfBandMessage::GetNotes)]
+    );
+    // The other key still had no work at that count, so it was forgotten;
+    // the next count gives it work and asks nobody.
+    pool.book.on_work(
+        ShareWork::of([(hash_of(1), 100), (other_key.pubkey_hash(), 100)]),
+        pool.now,
+    );
+    assert_eq!(pool.book.take_actions(), Vec::new());
+    // A later count asks nothing more.
+    pool.book
+        .on_work(ShareWork::of([(hash_of(1), 101)]), pool.now);
+    assert_eq!(pool.book.take_actions(), Vec::new());
+    // The peer's note now fetches the payload.
+    assert_eq!(pool.note(peers[0], &note), vec![ask(peers[0], &payload, 0)]);
+}
+
+/// A key that used up its tickets is not remembered as one without work; a
+/// key that has no work yet is.
+#[test]
+fn a_key_that_used_up_its_tickets_is_not_remembered() {
+    let mut pool = Pool::with_work(vec![(hash_of(1), 1)]);
+    let peers = pool.peers(2);
+    let payloads = [payload(1), payload(2), payload(3)];
+    assert_eq!(
+        pool.note(peers[0], &note(&payloads[0], 1, 5_000)),
+        vec![ask(peers[0], &payloads[0], 0)]
+    );
+    pool.serve(peers[0], &payloads[0], 0);
+    pool.refuse(&payloads[0], under_bar());
+    assert_eq!(
+        pool.note(peers[0], &note(&payloads[1], 1, 5_000)),
+        vec![ask(peers[0], &payloads[1], 0)]
+    );
+    pool.serve(peers[0], &payloads[1], 0);
+    pool.refuse(&payloads[1], under_bar());
+    assert_eq!(pool.left(1), 0);
+    assert_eq!(
+        pool.note(peers[0], &note(&payloads[2], 1, 5_000)),
+        Vec::new()
+    );
+    let fresh_key = many_key(0);
+    let fresh = note_by_key(&payloads[2], &fresh_key, 5_000);
+    assert_eq!(pool.note(peers[1], &fresh), Vec::new());
+    pool.book.on_work(
+        ShareWork::of([(hash_of(1), 1), (fresh_key.pubkey_hash(), 100)]),
+        pool.now,
+    );
+    assert_eq!(
+        pool.book.take_actions(),
+        vec![Action::Send(peers[1], OutOfBandMessage::GetNotes)]
+    );
+}
+
+/// One key has one entry in the list of keys without work, pointing at the
+/// first peer that announced it.
+#[test]
+fn one_key_has_one_entry_in_the_workless_list() {
+    let mut pool = Pool::with_work(Vec::new());
+    let peers = pool.peers(2);
+    let payload = payload(1);
+    let note = note(&payload, 1, 5_000);
+    assert_eq!(pool.note(peers[0], &note), Vec::new());
+    assert_eq!(pool.note(peers[1], &note), Vec::new());
+    pool.book
+        .on_work(ShareWork::of([(hash_of(1), 100)]), pool.now);
+    assert_eq!(
+        pool.book.take_actions(),
+        vec![Action::Send(peers[0], OutOfBandMessage::GetNotes)]
+    );
+}
+
+/// A workless key's entry leaves the list when its peer leaves, and the next
+/// announcement makes a new one.
+#[test]
+fn a_workless_entry_leaves_when_its_peer_leaves() {
+    let mut pool = Pool::with_work(Vec::new());
+    let peers = pool.peers(2);
+    let payload = payload(1);
+    let note = note_by_key(&payload, &many_key(0), 5_000);
+    assert_eq!(pool.note(peers[0], &note), Vec::new());
+    pool.book.on_peer_left(peers[0], pool.now);
+    assert_eq!(pool.note(peers[1], &note), Vec::new());
+    pool.book
+        .on_work(ShareWork::of([(many_key(0).pubkey_hash(), 100)]), pool.now);
+    assert_eq!(
+        pool.book.take_actions(),
+        vec![Action::Send(peers[1], OutOfBandMessage::GetNotes)]
+    );
+}
+
+/// The list of keys without work holds one key fewer than its size: the
+/// oldest key is still remembered.
+#[test]
+fn workless_notes_list_holds_one_key_fewer_than_its_size() {
+    let mut pool = Pool::with_work(Vec::new());
+    let peers = pool.peers(1);
+    let payload = payload(1);
+    for index in 0..(MAX_NOTES_PER_MESSAGE as u32 - 1) {
+        let note = note_by_key(&payload, &many_key(index), 5_000);
+        assert_eq!(pool.note(peers[0], &note), Vec::new());
+    }
+    pool.book
+        .on_work(ShareWork::of([(many_key(0).pubkey_hash(), 100)]), pool.now);
+    assert_eq!(
+        pool.book.take_actions(),
+        vec![Action::Send(peers[0], OutOfBandMessage::GetNotes)]
+    );
+}
+
+/// The list of keys without work holds its full size: the oldest key is
+/// still remembered.
+#[test]
+fn workless_notes_list_holds_its_full_size() {
+    let mut pool = Pool::with_work(Vec::new());
+    let peers = pool.peers(1);
+    let payload = payload(1);
+    for index in 0..(MAX_NOTES_PER_MESSAGE as u32) {
+        let note = note_by_key(&payload, &many_key(index), 5_000);
+        assert_eq!(pool.note(peers[0], &note), Vec::new());
+    }
+    pool.book
+        .on_work(ShareWork::of([(many_key(0).pubkey_hash(), 100)]), pool.now);
+    assert_eq!(
+        pool.book.take_actions(),
+        vec![Action::Send(peers[0], OutOfBandMessage::GetNotes)]
+    );
+}
+
+/// One key more than the list's size drops the oldest key and keeps the
+/// newest.
+#[test]
+fn workless_notes_list_at_its_size_and_one_more_drops_the_oldest() {
+    let mut pool = Pool::with_work(Vec::new());
+    let peers = pool.peers(2);
+    let payload = payload(1);
+    for index in 0..(MAX_NOTES_PER_MESSAGE as u32) {
+        let note = note_by_key(&payload, &many_key(index), 5_000);
+        assert_eq!(pool.note(peers[0], &note), Vec::new());
+    }
+    let newest = many_key(MAX_NOTES_PER_MESSAGE as u32);
+    let note = note_by_key(&payload, &newest, 5_000);
+    assert_eq!(pool.note(peers[1], &note), Vec::new());
+    let oldest = many_key(0);
+    pool.book.on_work(
+        ShareWork::of([(oldest.pubkey_hash(), 100), (newest.pubkey_hash(), 100)]),
+        pool.now,
+    );
+    assert_eq!(
+        pool.book.take_actions(),
+        vec![Action::Send(peers[1], OutOfBandMessage::GetNotes)]
+    );
 }
 
 #[test]
@@ -1638,8 +1828,8 @@ fn peers_are_asked_for_their_notes() {
         let second = PeerId::random();
         pool.book.on_peer_joined(second, false, pool.now);
         assert_eq!(pool.actions(), pool_idle(&[second]));
-        // Ten minutes after the last question, the peer asked longest ago.
-        pool.now += ASK_EVERY - Duration::from_secs(1);
+        // Ten minutes after the first question, the peer asked longest ago.
+        pool.now += ASK_EVERY - Duration::from_secs(61);
         assert_eq!(pool.actions(), Vec::new());
         pool.now += Duration::from_secs(1);
         assert_eq!(pool.actions(), pool_idle(&[first]));
@@ -1651,6 +1841,82 @@ fn peers_are_asked_for_their_notes() {
     pool.book
         .on_work(ShareWork::of([(hash_of(1), 101)]), pool.now);
     assert_eq!(pool.actions(), Vec::new());
+}
+
+/// A workless question from on_work does not move the ten-minute round.
+#[test]
+fn a_workless_question_does_not_move_the_round_clock() {
+    let mut pool = Pool::with_work(Vec::new());
+    let peers = pool.peers(2);
+    pool.now += ASK_EVERY;
+    let round = pool.actions();
+    assert_eq!(round.len(), 1, "{round:?}");
+    assert!(matches!(
+        round[0],
+        Action::Send(_, OutOfBandMessage::GetNotes)
+    ));
+    pool.now += Duration::from_secs(9 * 60);
+    let payload = payload(1);
+    let note = note(&payload, 1, 5_000);
+    assert_eq!(pool.note(peers[0], &note), Vec::new());
+    pool.book
+        .on_work(ShareWork::of([(hash_of(1), 100)]), pool.now);
+    assert_eq!(
+        pool.book.take_actions(),
+        vec![Action::Send(peers[0], OutOfBandMessage::GetNotes)]
+    );
+    pool.now += Duration::from_secs(60) - Duration::from_secs(1);
+    assert_eq!(pool.actions(), Vec::new());
+    pool.now += Duration::from_secs(1);
+    assert_eq!(
+        pool.actions(),
+        vec![Action::Send(peers[1], OutOfBandMessage::GetNotes)]
+    );
+}
+
+/// A peer that joins nine minutes after the round does not move its clock.
+#[test]
+fn a_late_peer_joining_does_not_move_the_round_clock() {
+    let mut pool = Pool::with_work(Vec::new());
+    let first = pool.peers(1)[0];
+    pool.now += ASK_EVERY;
+    assert_eq!(
+        pool.actions(),
+        vec![Action::Send(first, OutOfBandMessage::GetNotes)]
+    );
+    pool.now += Duration::from_secs(9 * 60);
+    let second = PeerId::random();
+    pool.book.on_peer_joined(second, false, pool.now);
+    assert_eq!(
+        pool.actions(),
+        vec![Action::Send(second, OutOfBandMessage::GetNotes)]
+    );
+    pool.now += Duration::from_secs(60) - Duration::from_secs(1);
+    assert_eq!(pool.actions(), Vec::new());
+    pool.now += Duration::from_secs(1);
+    assert_eq!(
+        pool.actions(),
+        vec![Action::Send(first, OutOfBandMessage::GetNotes)]
+    );
+}
+
+/// A count while there is no template asks nobody for a workless key; the
+/// peers are asked when the template comes back.
+#[test]
+fn a_workless_key_waits_for_a_template_before_its_peer_is_asked() {
+    let mut pool = Pool::with_work(Vec::new());
+    let peers = pool.peers(2);
+    let payload = payload(1);
+    let note = note(&payload, 1, 5_000);
+    assert_eq!(pool.note(peers[0], &note), Vec::new());
+    pool.book.on_tip(None, pool.now);
+    assert_eq!(pool.actions(), Vec::new());
+    pool.book
+        .on_work(ShareWork::of([(hash_of(1), 100)]), pool.now);
+    assert_eq!(pool.book.take_actions(), Vec::new());
+    pool.book.on_tip(tip(NEXT, Vec::new()), pool.now);
+    let actions = pool.book.take_actions();
+    assert_eq!(told(actions, &OutOfBandMessage::GetNotes), sorted(&peers));
 }
 
 /// An envelope's bytes are taken from any peer that has them once its

@@ -64,7 +64,7 @@ environment:
   - name: P2POOL_STRATUM__MINER_ADDRESS
     services:
       - p2pool
-    note: "Share address (tp2pool:q... on chipnet, p2pool:q... on mainnet) that owns every share this node mines, made with p2poolv2_cli bch-share-address. Leave it unset when each miner sends p2p=<share address> in its Stratum password."
+    note: "Share address (tp2pool:q... on chipnet, p2pool:q... on mainnet) that owns every share this node mines, made with p2poolv2_cli bch-share-address. Leave it unset when each miner adds ,p2p=<share address> to its user identity."
   - name: P2POOL_NETWORK__EXTERNAL_ADDRESS
     services:
       - p2pool

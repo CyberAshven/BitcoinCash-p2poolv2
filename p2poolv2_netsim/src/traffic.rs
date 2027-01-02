@@ -108,9 +108,11 @@ pub fn stratum_job_bytes(
 }
 
 /// Jobs a miner gets per second: one for each new share-chain tip (the
-/// payout changes), one for each template poll and one for each BCH block.
+/// payout changes) and one for each BCH block. New transactions come with
+/// these; only after a minute without a share do they bring a job of their
+/// own, which is not counted.
 pub fn stratum_jobs_per_second(share_interval_seconds: f64) -> f64 {
-    1.0 / share_interval_seconds + 1.0 / TEMPLATE_POLL_SECONDS + 1.0 / BCH_BLOCK_INTERVAL_SECONDS
+    1.0 / share_interval_seconds + 1.0 / BCH_BLOCK_INTERVAL_SECONDS
 }
 
 /// What a node's BCHN carries, on average, for blocks of `block_bytes`.

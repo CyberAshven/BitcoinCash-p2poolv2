@@ -1,0 +1,21 @@
+[package]
+name = "p2poolv2_chart"
+description = "The Blocks chart of both dashboards: who found the blocks of a stretch of time, counted and laid out as plain data, with no dependency"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+readme.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "p2poolv2_chart"
+path = "src/lib.rs"
+
+[lints]
+workspace = true

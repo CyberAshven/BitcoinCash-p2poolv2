@@ -74,9 +74,10 @@ the hidden branch. Three defenses address this (#374):
   for pool blocks whose share this node does not hold, and alarms from two
   unknown blocks within 14 days.
 - **Trusted share checkpoints (#378):** chipnet releases carry a built-in
-  share hash (mainnet will add one after launch; scalenet and regtest have
-  `None`; the release workflow refuses a built-in hash older than 7 days),
-  and operators on any network can set `[network] trusted_share = "HEIGHT:HASH"`
+  share hash (none in the first 7 days after its share chain starts anew;
+  mainnet will add one after launch; scalenet and regtest have `None`; the
+  release workflow refuses a built-in hash older than 7 days), and operators
+  on any network can set `[network] trusted_share = "HEIGHT:HASH"`
   from a node they trust. It protects new nodes, old-tip nodes, and young
   chains without skipping validation.
 - **Deep-split stop (#379):** a node that is behind (`!is_current()`), sees
@@ -145,6 +146,12 @@ count in red at zero.
   ranked by share units burned per byte, then arrival (decision 15). A full
   pool evicts the lowest only for one that outranks it; a conflicting spend
   is refused (first seen wins).
+- Visitors of a public node send share transactions from its page "Give shares
+  away", one a second and 20 at once for all of them together. A conflicting
+  spend does not count, so one share is not enough to hold the others off.
+  Somebody who moves a few shares of their own to and fro all the time still can,
+  on several nodes at once. Peers have a limit of their own, and
+  `POST /share_transaction` on one's own node has none.
 - Vardiff sums saturate, and `maximum_difficulty` defaults to 2^32, so a
   very large `d=` cannot overflow.
 
@@ -207,8 +214,9 @@ coinbase root instead of stalling a syncing node
   (`public_dashboard = true`); the Ansible nginx role does this. It also holds a
   slow upload until it is complete, so nobody can keep the 16 places for
   visitors who send a transaction busy that way. Only the proxy can tell the
-  visitors apart and limit the connections of each (`limit_conn` in nginx,
-  which the role does not set).
+  visitors apart and limit the connections of each (`limit_conn` in nginx, 20
+  in the role, where all addresses of an IPv6 /64 are one visitor). Someone
+  with more than 160 IPv4 addresses or IPv6 /64s can still fill the web port.
 - Set the API login (`p2poolv2_cli gen-auth`) also on a node whose API listens on
   localhost only. A web page open in a browser on the same machine can point a
   name of its own at that address (DNS rebinding), and without a login the

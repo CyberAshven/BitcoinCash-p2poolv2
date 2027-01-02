@@ -1,6 +1,26 @@
 # P2Poolv2 nginx config -- managed by Ansible
 
-limit_req_zone $binary_remote_addr zone=p2poolv2_api:10m rate={{ p2poolv2_nginx_rate_limit }};
+# One visitor is an IPv4 address or an IPv6 /64, which a single host can have
+# to itself. The address is in binary here, 4 or 16 bytes.
+map $binary_remote_addr $p2poolv2_visitor {
+    "~(?s)^(?<p2poolv2_net64>.{8}).{8}\z" $p2poolv2_net64;
+    default $binary_remote_addr;
+}
+
+# nginx keeps its zones over a reload and refuses the new config when one of them
+# has another key than before, so a zone with a new key gets a new name.
+limit_req_zone $p2poolv2_visitor zone=p2poolv2_requests:10m rate={{ p2poolv2_nginx_rate_limit }};
+limit_conn_zone $p2poolv2_visitor zone=p2poolv2_visitors:10m;
+
+# Where the overview is kept for a second. The node draws it a little
+# differently for each kind of browser
+# (p2poolv2_api/src/api/dashboard/reload.rs).
+proxy_cache_path /var/lib/nginx/p2poolv2 keys_zone=p2poolv2_pages:1m max_size=50m inactive=10s use_temp_path=off;
+map $http_user_agent $p2poolv2_browser {
+    default other;
+    ~Firefox/ firefox;
+    ~Chrome/ chromium;
+}
 
 # --- P2Poolv2 API and dashboard ---
 
@@ -12,8 +32,10 @@ server {
     }
 
     location / {
-        limit_req zone=p2poolv2_api burst={{ p2poolv2_nginx_rate_burst }} nodelay;
+        limit_req zone=p2poolv2_requests burst={{ p2poolv2_nginx_rate_burst }} nodelay;
         limit_req_status 429;
+        limit_conn p2poolv2_visitors {{ p2poolv2_nginx_connections_each }};
+        limit_conn_status 429;
         client_max_body_size {{ p2poolv2_nginx_max_body_size }};
 
         # The node takes whoever has its login for its operator, so a visitor's
@@ -31,7 +53,23 @@ server {
         # WebSocket support
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
+
+        # Every open overview loads again every ten seconds. The node draws a URL
+        # once a second at most for each kind of browser, however many visitors
+        # ask for it. Whoever is signed in gets their own.
+        location = /dashboard {
+            proxy_pass http://127.0.0.1:{{ p2poolv2_api_port }};
+            proxy_cache p2poolv2_pages;
+            proxy_cache_key "$request_uri $p2poolv2_browser $http_accept_encoding";
+            proxy_cache_valid 200 1s;
+            proxy_cache_lock on;
+            proxy_cache_use_stale updating;
+            proxy_cache_bypass $http_authorization;
+            proxy_no_cache $http_authorization;
+        }
     }
+
+{% include 'p2poolv2_away.conf.j2' %}
 
     listen [::]:443 ssl ipv6only=on;
     listen 443 ssl;

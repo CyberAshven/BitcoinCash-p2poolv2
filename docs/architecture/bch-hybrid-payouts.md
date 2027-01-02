@@ -136,6 +136,7 @@ bytes. The smallest payee comes first.
 |---|---|---|
 | No-token share | `D` = 1,000,000 bytes (`BCH_MAX_TX_SIZE`) | BCH consensus `MAX_TX_SIZE`. Not a P2Pool number. |
 | Token share | `T` = 3,072 bytes (`BCH_TOKEN_SHARE_COINBASE_LIMIT`) | The token claim must hash the coinbase in the VM (section 4). |
+| Either, when its header sets a lower limit | 500 to 96,000 bytes (`CoinbaseLimit`) | The miner's device cannot read a longer coinbase ([Pool size](../sharechain/pool-size.md#a-shares-own-limit)). |
 
 `S` = 367 bytes (`BCH_COINBASE_BYTES_BESIDE_PAYOUTS`) is the most a P2Pool
 coinbase can take besides its PPLNS payouts, every field at its worst case,
@@ -195,8 +196,10 @@ function of the weights, the amount and the payees' scripts.
 - **Tree leaves below dust.** A tree payee whose net amount (section 5.3) at
   3 sat/byte, the highest permitted rate, is below its dust threshold is
   removed from the tree and its `a_i` is added to the last payee. Repeat
-  until no leaf is below dust; the count only falls, so this ends. Since tree
-  payees are the largest, this needs every payee below about 700 satoshis.
+  until no leaf is below dust; the count only falls, so this ends. That takes a
+  payee below about 700 satoshis in a large tree, or below about 2,000 in a
+  tree of two, whose payees share the fixed part of the fee; and since tree
+  payees are the largest, every payee paid directly is smaller still.
   If the final merged payee still cannot fund its fee at 3 sat/byte and its
   dust threshold, the whole merged tail is paid directly to that payee in
   the tree output's place: the same value, and never a zero-value or

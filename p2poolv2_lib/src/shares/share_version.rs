@@ -2,8 +2,14 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The share-version vote: how a later share-chain rule change activates on
-//! a live Bitcoin Cash share chain, without a flag day on a fresh chain.
+//! The share-version vote: how a share-chain rule change activates on a live
+//! Bitcoin Cash share chain, without a flag day on a fresh chain.
+//!
+//! Version 1 ([`BCH_SHARE_VERSION`]) is every rule of the share chain as it is
+//! when mainnet starts, and chipnet and mainnet both start at it. Until then a
+//! new rule goes into version 1, and chipnet starts its share chain anew. From
+//! then on a new rule is the next version: the vote brings it in on chipnet
+//! first and on mainnet later, under the same number.
 //!
 //! The idea is P2Pool v1's (lessons doc, V17), reimplemented here: every
 //! share says which rule version it follows (`version`) and which version
@@ -30,11 +36,9 @@
 //! Work is each share's own (`2^256 / (target + 1)` of its share target), as
 //! the PPLNS window weighs it. Uncles are not counted.
 //!
-//! Version 1 is the rule set a share chain starts at, and version 2
-//! ([`BCH_SHARE_VERSION_2`]) the first the vote can switch to. A share, an
-//! uncle and a weak share are each held to the rules of the version in their
-//! own header, whenever they are checked, so a node that syncs the chain
-//! after a switch agrees with one that was there before it.
+//! A share, an uncle and a weak share are each held to the rules of the
+//! version in their own header, whenever they are checked, so a node that
+//! syncs the chain after a switch agrees with one that was there before it.
 
 use super::bch_asert::U256;
 use bitcoin::consensus::{Decodable, Encodable};
@@ -42,32 +46,15 @@ use bitcoin::{Target, Work};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The share rule version every Bitcoin Cash share chain starts at, which its
-/// shares follow until a vote moves the chain on: the 2026-10-24 rule batch
-/// on its fresh share chain.
+/// The share rule version every Bitcoin Cash share chain starts at: every rule
+/// there is before mainnet starts. Its shares follow it until a vote moves the
+/// chain on.
 pub const BCH_SHARE_VERSION: u32 = 1;
 
-/// Share rule version 2, the first a vote can switch to. A share of it, or of
-/// a newer version, follows every rule of version 1 with three changes:
-///
-/// - **Canonical targets.** Its `bits` and `wanted_bits` are each the
-///   canonical compact form of a target above zero
-///   (`shares::canonical_compact`).
-/// - **A majority main chain.** When its own Bitcoin Cash chain holds less
-///   than half of the window's work, its coinbase also pays the window's main
-///   chain only if that chain holds more than half
-///   (`PplnsWindow::paid_bch_prevs`). Version 1 pays the chain with the most
-///   work, which can be less than half.
-/// - **Token shares by their own block.** The nBits of a token share's block
-///   are checked with the ticks of the Bitcoin Cash block it builds on, once
-///   that block is known, and never with the switch heights a release pins
-///   (`DefaultShareValidator::validate_token_share_asert`).
-pub const BCH_SHARE_VERSION_2: u32 = 2;
-
 /// The newest share rule version this build implements, which its shares
-/// desire. A later rule change raises it and keeps the old rules for shares
-/// of the old version.
-pub const MAX_SUPPORTED_SHARE_VERSION: u32 = BCH_SHARE_VERSION_2;
+/// desire. A rule change after the mainnet start raises it and keeps the old
+/// rules for shares of the old version.
+pub const MAX_SUPPORTED_SHARE_VERSION: u32 = BCH_SHARE_VERSION;
 
 /// Shares below a parent that a vote reaches: three days of 10-second
 /// shares, the span P2Pool v1 on Bitcoin Cash used (its `CHAIN_LENGTH`).
@@ -110,18 +97,6 @@ impl ShareVersion {
         version: BCH_SHARE_VERSION,
         desired_version: BCH_SHARE_VERSION,
     };
-
-    /// Whether a share follows a version only a vote can bring in.
-    ///
-    /// The vote on such a share is checked before the share is stored or
-    /// relayed, and on every uncle beside it. A share of version 1 or older is
-    /// checked only when its own block is validated, as nodes that implement
-    /// version 1 alone do: they store one that claims version 0, and accept a
-    /// nephew naming it, so refusing either any earlier would split the chain
-    /// before a vote carries.
-    pub fn follows_a_voted_version(&self) -> bool {
-        self.version > BCH_SHARE_VERSION
-    }
 }
 
 impl Default for ShareVersion {

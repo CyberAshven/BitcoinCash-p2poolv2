@@ -10,6 +10,7 @@ use crate::utils::time_provider::TimeProvider;
 use libp2p::PeerId;
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tower::limit::RateLimit;
 use tower::{Service, ServiceBuilder, ServiceExt, limit::RateLimitLayer};
 use tracing::{debug, error};
@@ -77,11 +78,12 @@ fn build_rate_limited_service(max_requests_per_second: u64) -> RateLimit<P2PServ
 /// Spawn a per-peer service task and return a handle to send requests.
 ///
 /// Creates a bounded channel and a rate-limited service, then spawns
-/// a tokio task that processes requests from the channel. The task
-/// exits when the channel closes (peer disconnected) or when the
+/// a task into `services` that processes requests from the channel. The
+/// task exits when the channel closes (peer disconnected) or when the
 /// service fails (rate limit timeout or processing error), sending a
 /// disconnect command in the latter case.
 pub fn spawn_peer_service<C, T>(
+    services: &mut JoinSet<()>,
     peer_id: PeerId,
     max_requests_per_second: u64,
     swarm_tx: mpsc::Sender<SwarmSend<C>>,
@@ -94,7 +96,7 @@ where
     let service = build_rate_limited_service(max_requests_per_second);
     let (sender, receiver) = mpsc::channel(capacity);
 
-    tokio::spawn(run_peer_service(
+    services.spawn(run_peer_service(
         service,
         receiver,
         peer_id,
@@ -273,8 +275,9 @@ mod tests {
         let (swarm_tx, mut swarm_rx) = mpsc::channel(8);
         let peer_id = PeerId::random();
 
+        let mut services = JoinSet::new();
         let handle: PeerHandle<oneshot::Sender<Message>, TestTimeProvider> =
-            spawn_peer_service(peer_id, 10, swarm_tx.clone());
+            spawn_peer_service(&mut services, peer_id, 10, swarm_tx.clone());
 
         // Drop the handle -- channel closes, task should exit
         drop(handle);
@@ -368,8 +371,9 @@ mod tests {
         let (swarm_tx, _swarm_rx) = mpsc::channel(8);
         let peer_id = PeerId::random();
 
+        let mut services = JoinSet::new();
         let handle: PeerHandle<oneshot::Sender<Message>, TestTimeProvider> =
-            spawn_peer_service(peer_id, 10, swarm_tx.clone());
+            spawn_peer_service(&mut services, peer_id, 10, swarm_tx.clone());
 
         let (response_tx, _response_rx) = oneshot::channel::<Message>();
         let ctx = make_test_context(peer_id, swarm_tx.clone(), response_tx);

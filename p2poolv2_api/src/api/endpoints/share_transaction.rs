@@ -14,7 +14,9 @@ use crate::api::server::AppState;
 use axum::{Json, extract::State};
 use bitcoin::consensus::encode;
 use p2poolv2_lib::node::actor::ShareTransactionSubmitError;
-use p2poolv2_lib::shares::transaction_pool::{MAX_POOL_TRANSACTION_SIZE, SubmitOutcome};
+use p2poolv2_lib::shares::transaction_pool::{
+    MAX_POOL_TRANSACTION_SIZE, SubmitOutcome, TransactionSource,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -47,7 +49,7 @@ pub(crate) async fn submit(
         .map_err(|error| ApiError::BadRequest(format!("Invalid transaction: {error}")))?;
     let outcome = state
         .node_handle
-        .submit_share_transaction(transaction)
+        .submit_share_transaction(transaction, TransactionSource::Local)
         .map_err(|error| match error {
             ShareTransactionSubmitError::NoPool => ApiError::ServiceUnavailable(error.to_string()),
             ShareTransactionSubmitError::Rejected(rejection) => {
@@ -67,7 +69,8 @@ pub(crate) async fn submit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::server::AppConfig;
+    use crate::api::node_status::NodeWatch;
+    use crate::api::server::{AppConfig, MinerTerms};
     use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
     use bitcoin::consensus::serialize;
     use bitcoin::hashes::Hash;
@@ -112,9 +115,11 @@ mod tests {
             sv2_pubkey: None,
             node_fee_bp: 0,
             donation_bp: 0,
+            miner_terms: MinerTerms::default(),
             pplns_window: None,
             out_of_band: None,
             store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+            node_watch: NodeWatch::default(),
         });
         (state, metrics_temp)
     }

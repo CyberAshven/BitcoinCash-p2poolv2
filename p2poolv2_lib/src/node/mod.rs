@@ -5,6 +5,7 @@
 mod address_filter;
 pub mod bch_header_feeder;
 pub mod behaviour;
+pub mod bitcoin_node_watch;
 pub mod connection_tracker;
 mod dial_filter;
 mod dns_seeds;
@@ -27,6 +28,7 @@ pub mod payout_tree_executor;
 pub mod payout_tree_folder;
 mod peer_book;
 pub mod peer_reconnector;
+pub mod relay_socket;
 pub mod request_response_handler;
 pub mod request_sender;
 pub mod response_worker;
@@ -1540,7 +1542,7 @@ impl Node {
                 connection_id,
             } => {
                 info!(
-                    "Identified Peer {} on connection {} with protocol version {}",
+                    "Identified Peer {} on connection {} with protocol version {:?}",
                     peer_id, connection_id, info.protocol_version
                 );
                 self.connection_tracker

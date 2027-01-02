@@ -4,25 +4,30 @@
 
 //! Line charts drawn as SVG on the server.
 //!
-//! Every point carries an SVG `<title>`, which browsers show as a tooltip,
-//! and the figure carries CSS-only hit zones (`.chart-hit`) whose styled tip
+//! The figure carries CSS-only hit zones (`.chart-hit`) whose styled tip
 //! names the nearest sample, so hovering needs no script. Each zone also has
-//! a hidden tracer circle (`.tracer`) inside the SVG at that zone's nearest
-//! sample vertex, revealed by the same hover, so a dot snaps along each line
-//! under the cursor. Series are averaged down to a bounded number of points,
-//! so a page stays small however long the history is.
+//! a hidden tracer circle (`.tracer`) at that zone's nearest sample vertex,
+//! revealed by the same hover, so a dot snaps along each line under the
+//! cursor. The circles lie with the found blocks' diamonds on a second SVG
+//! over the first (`.chart-marks`). Series are averaged down to a bounded
+//! number of points, so a page stays small however long the history is.
 //!
 //! The value axis is log10: the network hashrate line (TH/s) shares the plot
 //! with the pool (GH/s) and node (MH/s) lines, and a linear axis would
 //! flatten the smaller ones to the baseline. Gridlines land on whole decades
 //! (1 H/s, 10 H/s, ...), capped at MAX_DECADES so a stray near-zero sample
-//! cannot crowd them.
+//! cannot crowd them. Where the axis has one or two decades there are lines at
+//! 2 and 5 of each too, or all the data would lie between two of them.
 
+use super::history::SAMPLE_INTERVAL;
 use maud::{Html, html};
 use std::collections::HashMap;
 
-/// Most points drawn per series.
+/// Most points drawn per series, give or take one.
 const MAX_POINTS: usize = 240;
+
+/// As many moments draw nearly the same line as every minute: twenty to a point.
+pub(crate) const ENOUGH_MOMENTS: usize = 20 * MAX_POINTS;
 
 const WIDTH: f64 = 720.0;
 const HEIGHT: f64 = 240.0;
@@ -55,9 +60,16 @@ const SLICE_PX: f64 = 12.0;
 const TOOLTIP_BLOCK_LIMIT: usize = 3;
 /// Intermediate x-axis ticks between the start/end edge labels.
 const X_TICK_COUNT: u32 = 4;
+const DAY_SECS: u64 = 86_400;
 /// Horizontal room each edge label claims, in viewBox units; a tick closer
 /// to an edge than this is skipped so labels never collide.
 const TICK_LABEL_WIDTH: f64 = 90.0;
+/// The same on a phone, where `pages.css` draws the labels larger and skips
+/// the ticks that are too close for that (`.wide-only`).
+const PHONE_TICK_LABEL_WIDTH: f64 = 125.0;
+/// Vertical room a number on its line takes on a phone, in viewBox units.
+/// Where lines are closer, only the powers of ten keep theirs there.
+const PHONE_LINE_GAP: f64 = 24.0;
 /// Minimum log10 span before the tight-domain rule switches from linear
 /// ticks (a narrow data band within a decade) to 1/2/5 x 10^k gridlines
 /// (the band spans at least half a decade, like the Sharechain tab's height
@@ -75,6 +87,58 @@ fn nice_time_step(span: f64) -> u64 {
         .find(|step| span / (**step as f64) <= f64::from(X_TICK_COUNT))
         .copied()
         .unwrap_or(STEPS[STEPS.len() - 1])
+}
+
+/// Whether `value` is 1, 10, 100 and so on, or 0.1, 0.01 and so on.
+fn is_power_of_ten(value: f64) -> bool {
+    let decades = value.log10();
+    (decades - decades.round()).abs() < 1e-9
+}
+
+/// A value of the series `class` in words. Those of `integer_classes` count
+/// whole things.
+fn value_text(
+    class: &str,
+    value: f64,
+    integer_classes: &[&str],
+    format_value: fn(f64) -> String,
+) -> String {
+    if integer_classes.contains(&class) {
+        format!("{}", value.round() as i64)
+    } else {
+        format_value(value)
+    }
+}
+
+/// The chart in a few sentences, for who cannot see it: its title, where each
+/// series ends and between which values it runs, and the blocks on it.
+fn in_words(
+    title: &str,
+    series: &[Series],
+    block_count: usize,
+    integer_classes: &[&str],
+    format_value: fn(f64) -> String,
+) -> String {
+    let runs = series.iter().filter_map(|line| {
+        let values = line.points.iter().map(|(_, value)| *value);
+        let newest = values.clone().next_back()?;
+        let lowest = values.clone().reduce(f64::min)?;
+        let highest = values.reduce(f64::max)?;
+        let text = |value| value_text(line.class, value, integer_classes, format_value);
+        Some(format!(
+            " {}: {} at the end, from {} to {}.",
+            line.label,
+            text(newest),
+            text(lowest),
+            text(highest)
+        ))
+    });
+    let blocks = match block_count {
+        0 => String::new(),
+        1 => " 1 block found.".to_string(),
+        count => format!(" {count} blocks found."),
+    };
+    format!("{title}.{}{blocks}", runs.collect::<String>())
 }
 
 /// Fill colour under a series' line, keyed by the series' CSS class.
@@ -110,12 +174,18 @@ pub(crate) struct Series {
     pub(crate) points: Vec<(u64, f64)>,
 }
 
+impl Series {
+    /// Whether there is a line to draw: one point alone makes none.
+    pub(crate) fn is_drawn(&self) -> bool {
+        self.points.len() > 1
+    }
+}
+
 /// One drawn series with its markup, computed outside the `html!` block.
 struct DrawnMarkup {
     grad: Html,
     area: Html,
     polyline: Html,
-    dots: Vec<Html>,
 }
 
 /// A block the pool found, as the chart needs it: a `Block height` row in
@@ -144,15 +214,25 @@ struct BlockSlice {
     heights: Vec<u64>,
 }
 
-/// Average `points` down to at most `max` points, one per equal slice of
-/// the input, keeping their order.
+/// How many seconds a point stands for in a line of about `max` points that is
+/// `span` seconds long: whole minutes, as there is a sample a minute.
+pub(crate) fn secs_per_point(span: u64, max: usize) -> u64 {
+    let minute = SAMPLE_INTERVAL.as_secs();
+    minute * span.div_ceil(minute * max as u64).max(1)
+}
+
+/// Average `points`, oldest first, down to `max` points or one more, each for
+/// an equal stretch of time. The stretches start at the same moments on every
+/// load: counted from the first point, each new sample would shift them all, and
+/// the line would change its shape.
 pub(crate) fn downsample(points: &[(u64, f64)], max: usize) -> Vec<(u64, f64)> {
     if points.len() <= max || max == 0 {
         return points.to_vec();
     }
-    let slice = points.len().div_ceil(max);
+    let span = points[points.len() - 1].0.saturating_sub(points[0].0);
+    let secs = secs_per_point(span, max);
     points
-        .chunks(slice)
+        .chunk_by(|(before, _), (after, _)| before / secs == after / secs)
         .map(|chunk| {
             let count = chunk.len() as f64;
             let time = chunk.iter().map(|(time, _)| *time as f64).sum::<f64>() / count;
@@ -291,9 +371,11 @@ fn tight_domain(values: &[f64]) -> (f64, f64, Vec<f64>) {
 /// axis over the drawn points' decades.
 ///
 /// `format_value` labels the value axis and tooltips; `format_time` labels
-/// tooltips; `format_tick` labels intermediate x-axis ticks; `format_edge`
-/// labels the start/end of the x axis. With no points at all it shows a
-/// note instead of an empty frame.
+/// tooltips; `format_day` labels the x axis when its ticks are days apart,
+/// `format_hour` when they are closer. With no line to draw, which takes two
+/// points, it shows a note instead of an empty frame. `closer_href` is where
+/// a click on the chart at a moment leads, a closer look at it, or `None`
+/// for no link.
 ///
 /// `blocks` are the pool's found blocks, bucketed into time slices
 /// [SLICE_PX] wide: each slice draws one green diamond on the pool line,
@@ -302,6 +384,9 @@ fn tight_domain(values: &[f64]) -> (f64, f64, Vec<f64>) {
 /// a block outside the plotted window (possible when a page's sample
 /// history is shorter than its range) is skipped rather than drawn off the
 /// axis.
+///
+/// A line stops where the node has no samples for a while, as it was off or
+/// did not know the value. A point alone between two such times is a dash.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn line_chart(
     title: &str,
@@ -309,8 +394,9 @@ pub(crate) fn line_chart(
     blocks: &[ChartBlock],
     format_value: fn(f64) -> String,
     format_time: fn(u64) -> String,
-    format_tick: fn(u64) -> String,
-    format_edge: fn(u64) -> String,
+    format_hour: fn(u64) -> String,
+    format_day: fn(u64) -> String,
+    closer_href: &dyn Fn(u64) -> Option<String>,
 ) -> Html {
     line_chart_with(
         title,
@@ -318,25 +404,26 @@ pub(crate) fn line_chart(
         blocks,
         format_value,
         format_time,
-        format_tick,
-        format_edge,
+        format_hour,
+        format_day,
         None,
         &[],
         &[],
         "decades",
+        closer_href,
     )
 }
 
 /// Like [`line_chart`] but with callbacks to tune domain, gridlines, and
 /// integer formatting for non-hashrate series.
 ///
-/// `floor` pins the bottom of the value axis to a fixed value: its log10
-/// is used as the floor decade, and points below it clamp to the floor.
+/// `floor` pins the bottom of a `"tight"` value axis to a fixed value, and
+/// points below it clamp to the floor.
 /// `None` selects the data-driven domain. `integer_classes` lists the CSS
-/// classes whose values are whole integers; their dot tooltips and hit-zone
-/// rows format without a decimal point. `tags` names the series (class,
-/// label) whose nearest points fill each hit zone's tip and tracer rows;
-/// when empty, the hashrate order (pool/local/network) drives them.
+/// classes whose values are whole integers; their hit-zone rows format
+/// without a decimal point. `tags` names the series (class, label) whose
+/// nearest points fill each hit zone's tip and tracer rows; when empty, the
+/// hashrate order (pool/local/network) drives them.
 /// `domain` is `"tight"` for a data-tight log10 band with 1/2/5 x 10^k
 /// gridlines instead of the default whole-decade rule.
 #[allow(clippy::too_many_arguments)]
@@ -346,17 +433,18 @@ pub(crate) fn line_chart_with(
     blocks: &[ChartBlock],
     format_value: fn(f64) -> String,
     format_time: fn(u64) -> String,
-    format_tick: fn(u64) -> String,
-    format_edge: fn(u64) -> String,
+    format_hour: fn(u64) -> String,
+    format_day: fn(u64) -> String,
     floor: Option<f64>,
     integer_classes: &[&str],
     tags: &[(&'static str, &'static str)],
     domain: &str,
+    closer_href: &dyn Fn(u64) -> Option<String>,
 ) -> Html {
     let drawn: Vec<(&Series, Vec<(u64, f64)>)> = series
         .iter()
+        .filter(|line| line.is_drawn())
         .map(|line| (line, downsample(&line.points, MAX_POINTS)))
-        .filter(|(_, points)| !points.is_empty())
         .collect();
     let all = || drawn.iter().flat_map(|(_, points)| points.iter());
     let (Some(start), Some(end)) = (
@@ -368,6 +456,9 @@ pub(crate) fn line_chart_with(
         };
     };
     let span = (end.saturating_sub(start)).max(1) as f64;
+    //* A value stands until the next point, but for three usual steps at most.
+    let usual_step = secs_per_point(end - start, MAX_POINTS);
+    let reach = 3 * usual_step;
     // The value axis's log10 domain and its gridline values.  Two modes:
     // "tight" rounds out to the drawn data's own range with 1/2/5 x 10^k
     // gridlines (the Sharechain tab); the default "decades" uses whole
@@ -401,27 +492,12 @@ pub(crate) fn line_chart_with(
         }
         (lo, hi, ticks)
     } else {
-        let (lo_int, hi_int) = if floor.is_some() {
-            let mut domain_top = f64::NEG_INFINITY;
-            for (_, value) in all() {
-                if *value > 0.0 {
-                    domain_top = domain_top.max(value.log10().ceil());
-                }
-            }
-            if !domain_top.is_finite() {
-                domain_top = data_floor.log10().floor() + 1.0;
-            }
-            let top = domain_top as i32;
-            let floor_log = data_floor.log10().floor() as i32;
-            if top - floor_log > MAX_DECADES {
-                (top - MAX_DECADES, top)
-            } else {
-                (floor_log, top)
-            }
+        let (lo_int, hi_int) = log_domain(all().map(|(_, value)| *value));
+        let grid = if hi_int - lo_int <= 2 {
+            tight_log_ticks(lo_int.into(), hi_int.into())
         } else {
-            log_domain(all().map(|(_, value)| *value))
+            (lo_int..=hi_int).map(|d| 10.0_f64.powi(d)).collect()
         };
-        let grid: Vec<f64> = (lo_int..=hi_int).map(|d| 10.0_f64.powi(d)).collect();
         (lo_int as f64, hi_int as f64, grid)
     };
     let plot_width = WIDTH - PAD_LEFT - PAD_RIGHT;
@@ -461,25 +537,26 @@ pub(crate) fn line_chart_with(
                 baseline = baseline,
                 color = color
             ));
-            let coords: Vec<(f64, f64)> = points
-                .iter()
-                .map(|(time, value)| (x(*time), y(*value)))
+            let parts: Vec<(f64, f64, String)> = points
+                .chunk_by(|(before, _), (after, _)| after.saturating_sub(*before) <= reach)
+                .filter_map(|part| {
+                    let (time, value) = part.first()?;
+                    let from = time.saturating_sub(usual_step).max(start);
+                    let dash = [(from, *value), (from + usual_step, *value)];
+                    let part = if part.len() > 1 { part } else { &dash };
+                    let coords: Vec<String> = part
+                        .iter()
+                        .map(|(time, value)| format!("{:.1},{:.1}", x(*time), y(*value)))
+                        .collect();
+                    Some((x(part.first()?.0), x(part.last()?.0), coords.join(" ")))
+                })
                 .collect();
-            let points_attr = coords
+            let area_d: String = parts
                 .iter()
-                .map(|(cx, cy)| format!("{cx:.1},{cy:.1}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let first_x = coords.first().map(|(cx, _)| *cx).unwrap_or(PAD_LEFT);
-            let last_x = coords.last().map(|(cx, _)| *cx).unwrap_or(PAD_LEFT);
-            let area_d = format!(
-                "M {} {last_x:.1},{baseline:.1} {first_x:.1},{baseline:.1} Z",
-                coords
-                    .iter()
-                    .map(|(cx, cy)| format!("{cx:.1},{cy:.1}"))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            );
+                .map(|(first_x, last_x, coords)| {
+                    format!("M {coords} {last_x:.1},{baseline:.1} {first_x:.1},{baseline:.1} Z")
+                })
+                .collect();
             // XSS-SAFETY: internal series class, formatted coordinates, and gradient id.
             let area = Html::from_already_escaped(format!(
                 "<path class=\"area {class}\" d=\"{d}\" fill=\"url(#{id})\"></path>",
@@ -488,7 +565,9 @@ pub(crate) fn line_chart_with(
                 id = grad_id
             ));
             let polyline = html! {
-                polyline class=(format!("line {}", line.class)) points=(points_attr) {}
+                @for (_, _, coords) in &parts {
+                    polyline class=(format!("line {}", line.class)) points=(coords) {}
+                }
             };
             // The count lines draw stroke-only: their empty grad/area never
             // reach the figure (see [no_fill]).
@@ -497,26 +576,10 @@ pub(crate) fn line_chart_with(
             } else {
                 (grad, area)
             };
-            let dots = points
-                .iter()
-                .map(|(time, value)| {
-                    let formatted = if integer_classes.contains(&line.class) {
-                        format!("{}", value.round() as i64)
-                    } else {
-                        format_value(*value)
-                    };
-                    html! {
-                        circle class=(format!("dot {}", line.class)) cx=(format!("{:.1}", x(*time))) cy=(format!("{:.1}", y(*value))) r="0.5" {
-                            title { (line.label) ": " (formatted) " at " (format_time(*time)) }
-                        }
-                    }
-                })
-                .collect();
             DrawnMarkup {
                 grad,
                 area,
                 polyline,
-                dots,
             }
         })
         .collect();
@@ -530,12 +593,12 @@ pub(crate) fn line_chart_with(
         .iter()
         .filter_map(|block| {
             let time = u64::from(block.time);
-            if time < start || time > end {
+            if time < start || time > end + reach {
                 return None;
             }
             let points = first_drawn_points?;
             let (_, sample_value) = nearest_point(points, time as f64)?;
-            Some((*block, x(time), y(sample_value)))
+            Some((*block, x(time.min(end)), y(sample_value)))
         })
         .collect();
     // Bucket the window blocks into time slices [SLICE_PX] wide -- the
@@ -588,6 +651,7 @@ pub(crate) fn line_chart_with(
         &window_slices,
         start,
         span,
+        reach,
         plot_width,
         format_value,
         format_time,
@@ -641,6 +705,7 @@ pub(crate) fn line_chart_with(
         .collect();
     // Tracer circles live inside the svg, after the series, keyed to each
     // zone's nth-child index so pages.css can reveal them per hover.
+    //* That svg is the second one, which comes after the strips.
     let tracers: Vec<Html> = zones
         .iter()
         .flat_map(|zone| {
@@ -653,41 +718,68 @@ pub(crate) fn line_chart_with(
             circles
         })
         .collect();
+    let block_count = window_slices.iter().map(|slice| slice.heights.len()).sum();
+    let words = in_words(title, series, block_count, integer_classes, format_value);
+    let is_crowded = grid_values
+        .windows(2)
+        .any(|pair| (y(pair[0]) - y(pair[1])).abs() < PHONE_LINE_GAP);
+    //* The day the chart ends in is named at its edge, not by a tick too.
+    let tick_step = nice_time_step(span);
+    let (format_axis, ticks_end) = if tick_step < DAY_SECS {
+        (format_hour, end)
+    } else {
+        (format_day, end - end % DAY_SECS)
+    };
 
     html! {
         figure.chart {
-            svg class="zoomable" viewBox=(format!("0 0 {WIDTH} {HEIGHT}")) role="img" aria-label=(title) {
-                @for series in &series_markup {
-                    (series.grad.clone())
-                    (series.area.clone())
-                }
-                @for value in &grid_values {
-                    @let line_y = format!("{:.1}", y(*value));
-                    line.grid x1=(PAD_LEFT) x2=(WIDTH - PAD_RIGHT) y1=(line_y) y2=(line_y) {}
-                    text.axis x=(PAD_LEFT - 6.0) y=(line_y) text-anchor="end" dominant-baseline="middle" {
-                        (format_value(*value))
+            svg class="zoomable" viewBox=(format!("0 0 {WIDTH} {HEIGHT}")) role="img" aria-label=(words) {
+                g aria-hidden="true" {
+                    @for series in &series_markup {
+                        (series.grad.clone())
+                        (series.area.clone())
                     }
-                }
-                text.axis x=(PAD_LEFT) y=(HEIGHT - 6.0) text-anchor="start" { (format_edge(start)) }
-                text.axis x=(WIDTH - PAD_RIGHT) y=(HEIGHT - 6.0) text-anchor="end" { (format_edge(end)) }
-                @let tick_step = nice_time_step(span);
-                @let first_tick = (start / tick_step + 1) * tick_step;
-                @for tick in (first_tick..end).step_by(tick_step as usize) {
-                    @let tick_x = x(tick);
-                    @let in_middle = tick_x - PAD_LEFT >= TICK_LABEL_WIDTH
-                        && WIDTH - PAD_RIGHT - tick_x >= TICK_LABEL_WIDTH;
-                    @if in_middle {
-                        text.axis x=(format!("{:.1}", tick_x)) y=(HEIGHT - 6.0) text-anchor="middle" {
-                            (format_tick(tick))
+                    @for value in &grid_values {
+                        @let line_y = format!("{:.1}", y(*value));
+                        line.grid x1=(PAD_LEFT) x2=(WIDTH - PAD_RIGHT) y1=(line_y) y2=(line_y) {}
+                    }
+                    text.axis x=(PAD_LEFT) y=(HEIGHT - 6.0) text-anchor="start" { (format_axis(start)) }
+                    text.axis x=(WIDTH - PAD_RIGHT) y=(HEIGHT - 6.0) text-anchor="end" { (format_axis(end)) }
+                    @let first_tick = (start / tick_step + 1) * tick_step;
+                    @for tick in (first_tick..ticks_end).step_by(tick_step as usize) {
+                        @let tick_x = x(tick);
+                        @let room = (tick_x - PAD_LEFT).min(WIDTH - PAD_RIGHT - tick_x);
+                        @if room >= TICK_LABEL_WIDTH {
+                            text.axis.wide-only[room < PHONE_TICK_LABEL_WIDTH]
+                                x=(format!("{:.1}", tick_x)) y=(HEIGHT - 6.0) text-anchor="middle" {
+                                (format_axis(tick))
+                            }
+                        }
+                    }
+                    @for series in &series_markup {
+                        (series.polyline.clone())
+                    }
+                    //* After the lines, which cross the numbers where those stand in the plot.
+                    @for value in &grid_values {
+                        text.axis.value.wide-only[is_crowded && !is_power_of_ten(*value)]
+                            x=(PAD_LEFT - 6.0) y=(format!("{:.1}", y(*value)))
+                            text-anchor="end" dominant-baseline="middle" {
+                            (format_value(*value))
                         }
                     }
                 }
-                @for series in &series_markup {
-                    (series.polyline.clone())
-                    @for dot in &series.dots {
-                        (dot.clone())
+            }
+            @for zone in &zones {
+                span class="chart-hit" tabindex="-1" aria-hidden="true" {
+                    span.chart-tip { (zone.tip.clone()) }
+                    @if let Some(href) = closer_href(zone.time) {
+                        //* Out of the tab order: eighty stops would bury the rest of the page.
+                        a.chart-closer href=(href) tabindex="-1" { "Look closer" }
                     }
                 }
+            }
+            //* What a strip lights up comes after it: `pages.css` looks forward only.
+            svg.chart-marks viewBox=(format!("0 0 {WIDTH} {HEIGHT}")) aria-hidden="true" {
                 @for cube in &cubes {
                     (cube.clone())
                 }
@@ -695,18 +787,16 @@ pub(crate) fn line_chart_with(
                     (tracer.clone())
                 }
             }
-            @for zone in &zones {
-                span class="chart-hit" data-left=(format!("{:.6}%", zone.left)) {
-                    span class=(format!("chart-tip {}", zone.at_class)) { (zone.tip.clone()) }
-                }
-            }
         }
     }
 }
 
-/// Nearest point of `points` to `target`, by absolute time distance.
+/// Nearest point of `points`, oldest first, to `target`, by absolute time
+/// distance.
 fn nearest_point(points: &[(u64, f64)], target: f64) -> Option<(u64, f64)> {
-    points.iter().copied().min_by(|(time_a, _), (time_b, _)| {
+    let after = points.partition_point(|(time, _)| (*time as f64) < target);
+    let around = &points[after.saturating_sub(1)..points.len().min(after + 1)];
+    around.iter().copied().min_by(|(time_a, _), (time_b, _)| {
         let dist_a = (*time_a as f64 - target).abs();
         let dist_b = (*time_b as f64 - target).abs();
         dist_a.total_cmp(&dist_b)
@@ -714,15 +804,13 @@ fn nearest_point(points: &[(u64, f64)], target: f64) -> Option<(u64, f64)> {
 }
 
 /// One `.chart-hit` zone: a strip of the plot whose `.chart-tip` names the
-/// nearest sample of each tagged series. `left` is a percentage of the
-/// figure width (emitted without inline styles; `pages.css` pins each
-/// nth-child). `zone` is the strip's `nth-child` among the figure's children
-/// (the svg is child 1, so the first strip is 2); its tracer circles carry
-/// that number as `data-zone`, and `pages.css` reveals them off the same
-/// index.
+/// nearest sample of each tagged series. `zone` is the strip's `nth-child`
+/// among the figure's children (the svg is child 1, so the first strip is 2),
+/// by which `pages.css` places it; its tracer circles carry that number as
+/// `data-zone`, and `pages.css` reveals them off the same index.
 struct HitZone {
-    left: f64,
-    at_class: &'static str,
+    /// The moment at the strip's middle, in unix seconds.
+    time: u64,
     tip: Html,
     zone: usize,
     /// Tags in tip-display order, each with its nearest sample at this zone.
@@ -747,6 +835,7 @@ fn hit_zones(
     window_slices: &[BlockSlice],
     start: u64,
     span: f64,
+    reach: u64,
     plot_width: f64,
     format_value: fn(f64) -> String,
     format_time: fn(u64) -> String,
@@ -766,7 +855,7 @@ fn hit_zones(
             let fx = (PAD_LEFT + index as f64 * STEP_PX).min(WIDTH - PAD_RIGHT);
             let time_at = start as f64 + ((fx - PAD_LEFT) / plot_width) * span;
             // Nearest sample per tag at this zone's x position.
-            let nearests: Vec<(&str, Option<(u64, f64)>)> = effective_tags
+            let mut nearests: Vec<(&str, Option<(u64, f64)>)> = effective_tags
                 .iter()
                 .map(|(class, _label)| {
                     let nearest = by_class
@@ -775,17 +864,16 @@ fn hit_zones(
                     (*class, nearest)
                 })
                 .collect();
-            let at_class = if fx > WIDTH / 2.0 {
-                "at-left"
-            } else {
-                "at-right"
-            };
             let mut tip = String::from("<b>");
             // The time header follows the first tag with a nearest sample.
             let header_time = nearests
                 .iter()
                 .find_map(|(_, nearest)| nearest.map(|(time, _)| time))
                 .unwrap_or(start);
+            //* The nearest value of a line that stops here is from another time.
+            nearests.retain(|(_, nearest)| {
+                nearest.is_none_or(|(time, _)| time.abs_diff(header_time) <= reach)
+            });
             tip.push_str(&format_time(header_time));
             tip.push_str("</b><br>");
             // One row per tag whose series is drawn (has a nearest sample),
@@ -798,11 +886,7 @@ fn hit_zones(
                         .find(|(c, _)| *c == *class)
                         .map(|(_, l)| l)
                         .unwrap_or(class);
-                    let formatted = if integer_classes.contains(class) {
-                        format!("{}", nearest_val.round() as i64)
-                    } else {
-                        format_value(*nearest_val)
-                    };
+                    let formatted = value_text(class, *nearest_val, integer_classes, format_value);
                     rows.push(format!(
                         "<span class=\"key {class}\">{label}</span> <b>{formatted}</b>"
                     ));
@@ -844,8 +928,7 @@ fn hit_zones(
                 }
             }
             HitZone {
-                left: fx / WIDTH * 100.0,
-                at_class,
+                time: time_at.round() as u64,
                 // XSS-SAFETY: rows are built from static labels, internal classes and formatted numbers.
                 tip: Html::from_already_escaped(tip),
                 zone: index + 2,
@@ -881,15 +964,38 @@ mod tests {
     fn downsample_keeps_short_series_and_averages_long_ones() {
         let short = vec![(1, 1.0), (2, 3.0)];
         assert_eq!(downsample(&short, 10), short);
-        let long: Vec<(u64, f64)> = (0..100).map(|i| (i, i as f64)).collect();
+        let long: Vec<(u64, f64)> = (0..100).map(|i| (60 * i, i as f64)).collect();
         let averaged = downsample(&long, 10);
         assert_eq!(averaged.len(), 10);
-        assert_eq!(averaged[0], (5, 4.5));
+        assert_eq!(averaged[0], (270, 4.5));
+    }
+
+    /// Only its two ends change: the oldest sample falls out, the newest comes in.
+    #[test]
+    fn a_new_sample_leaves_the_line_as_it_was() {
+        let samples: Vec<(u64, f64)> = (0..101)
+            .map(|minute| (60 * minute, (minute * minute) as f64))
+            .collect();
+        let before = downsample(&samples[..100], 10);
+        let after = downsample(&samples[1..], 10);
+        assert_eq!(before[1..], after[1..10]);
+        assert_eq!(after[10], (6_000, 10_000.0));
+    }
+
+    #[test]
+    fn the_nearest_point_is_the_one_before_or_the_one_after() {
+        let points = [(100, 1.0), (160, 2.0), (220, 3.0)];
+        assert_eq!(nearest_point(&points, 0.0), Some(points[0]));
+        assert_eq!(nearest_point(&points, 129.0), Some(points[0]));
+        assert_eq!(nearest_point(&points, 131.0), Some(points[1]));
+        assert_eq!(nearest_point(&points, 900.0), Some(points[2]));
+        assert_eq!(nearest_point(&[], 100.0), None);
     }
 
     #[test]
     fn an_empty_chart_shows_a_note() {
-        let markup = line_chart("Hashrate", &[], &[], value, time, time, time).into_string();
+        let markup =
+            line_chart("Hashrate", &[], &[], value, time, time, time, &|_| None).into_string();
         assert!(markup.contains("Collecting data"));
         assert!(!markup.contains("<svg"));
     }
@@ -900,6 +1006,56 @@ mod tests {
         assert_eq!(nice_time_step(86_400.0), 21_600);
         assert_eq!(nice_time_step(2_592_000.0), 604_800);
         assert_eq!(nice_time_step(604_801.0), 172_800);
+    }
+
+    #[test]
+    fn a_chart_of_days_names_each_day_once() {
+        let line = Series {
+            label: "Pool",
+            class: "pool",
+            points: vec![(10 * DAY_SECS + 21_600, 1.0), (13 * DAY_SECS + 43_200, 2.0)],
+        };
+        let day = |time| format!("day {}", time / DAY_SECS);
+        let markup =
+            line_chart("Hashrate", &[line], &[], value, time, time, day, &|_| None).into_string();
+        assert_eq!(markup.matches(">day 10</text>").count(), 1);
+        assert_eq!(markup.matches(">day 11</text>").count(), 1);
+        assert_eq!(markup.matches(">day 12</text>").count(), 1);
+        assert_eq!(markup.matches(">day 13</text>").count(), 1);
+        assert!(!markup.contains("text-anchor=\"middle\">t"));
+    }
+
+    /// A node that is a day old has a day to show, whatever range is asked for.
+    #[test]
+    fn a_chart_of_hours_names_the_time_of_day() {
+        let line = Series {
+            label: "Pool",
+            class: "pool",
+            points: vec![(10 * DAY_SECS, 1.0), (11 * DAY_SECS, 2.0)],
+        };
+        let day = |_| "day".to_string();
+        let markup =
+            line_chart("Hashrate", &[line], &[], value, time, time, day, &|_| None).into_string();
+        assert!(markup.contains(">t864000</text>"));
+        assert!(markup.contains(">t907200</text>"));
+        assert!(!markup.contains(">day</text>"));
+    }
+
+    /// The first tick stands 100 units from the edge: enough for its label on
+    /// a wide screen, and too little on a phone.
+    #[test]
+    fn a_tick_close_to_the_edge_is_left_to_wide_screens() {
+        let start = 10 * DAY_SECS - 13_671;
+        let line = Series {
+            label: "Pool",
+            class: "pool",
+            points: vec![(start, 1.0), (start + DAY_SECS, 2.0)],
+        };
+        let markup =
+            line_chart("Hashrate", &[line], &[], value, time, time, time, &|_| None).into_string();
+        assert!(markup.contains("class=\"axis wide-only\" x=\"176.0\""));
+        assert_eq!(markup.matches("wide-only").count(), 1);
+        assert!(markup.contains("class=\"axis\" x=\"334.0\""));
     }
 
     #[test]
@@ -916,12 +1072,79 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         assert!(markup.contains("<svg"));
         assert!(markup.contains("polyline"));
-        assert!(markup.contains("<title>Pool: 20 at t160</title>"));
+        assert!(markup.contains("<b>t160</b><br><span class=\"key pool\">Pool</span> <b>20</b>"));
         assert!(!markup.contains("<script"));
+    }
+
+    /// Nobody knows what the values were in between.
+    #[test]
+    fn a_line_stops_where_the_node_was_off() {
+        let draw = |times: &[u64]| {
+            line_chart(
+                "Hashrate",
+                &[Series {
+                    label: "Pool",
+                    class: "pool",
+                    points: times.iter().map(|time| (*time, 10.0)).collect(),
+                }],
+                &[],
+                value,
+                time,
+                time,
+                time,
+                &|_| None,
+            )
+            .into_string()
+        };
+        let restarted = draw(&[0, 60, 240, 300]);
+        assert_eq!(restarted.matches("<polyline").count(), 1);
+        //* On for one sample, later for another and at last for two.
+        let mostly_off = draw(&[0, 600, 1_140, 1_200]);
+        assert!(mostly_off.contains(
+            "<polyline class=\"line pool\" points=\"76.0,214.0 107.6,214.0\"></polyline>\
+             <polyline class=\"line pool\" points=\"360.4,214.0 392.0,214.0\"></polyline>\
+             <polyline class=\"line pool\" points=\"676.4,214.0 708.0,214.0\"></polyline>"
+        ));
+        assert!(mostly_off.contains(
+            "d=\"M 76.0,214.0 107.6,214.0 107.6,214.0 76.0,214.0 Z\
+             M 360.4,214.0 392.0,214.0 392.0,214.0 360.4,214.0 Z\
+             M 676.4,214.0 708.0,214.0 708.0,214.0 676.4,214.0 Z\""
+        ));
+    }
+
+    #[test]
+    fn a_tip_gives_no_value_from_another_time() {
+        let markup = line_chart(
+            "Hashrate",
+            &[
+                Series {
+                    label: "Pool",
+                    class: "pool",
+                    points: (0..=20).map(|minute| (60 * minute, 10.0)).collect(),
+                },
+                Series {
+                    label: "Network",
+                    class: "network",
+                    points: vec![(0, 50.0), (60, 50.0)],
+                },
+            ],
+            &[],
+            value,
+            time,
+            time,
+            time,
+            &|_| None,
+        )
+        .into_string();
+        assert_eq!(markup.matches("class=\"key pool\"").count(), 80);
+        //* The strips up to three minutes after its last value.
+        assert_eq!(markup.matches("class=\"key network\"").count(), 18);
+        assert_eq!(markup.matches("class=\"tracer network\"").count(), 18);
     }
 
     #[test]
@@ -938,16 +1161,62 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         assert!(markup.matches("class=\"chart-hit\"").count() == 80);
         assert!(!markup.contains(" style="));
         assert!(markup.contains("svg class=\"zoomable\""));
-        assert!(markup.contains("class=\"dot pool\""));
+    }
+
+    /// Eighty tooltips and hundreds of marks would bury the page for a screen
+    /// reader. It gets the chart in a few sentences instead.
+    #[test]
+    fn a_screen_reader_gets_the_chart_in_words_and_no_mark_of_it() {
+        let pool = Series {
+            label: "Pool",
+            class: "pool",
+            points: vec![(100, 30.0), (160, 10.0), (220, 20.0)],
+        };
+        let silent = Series {
+            label: "Network",
+            class: "network",
+            points: Vec::new(),
+        };
+        let blocks = [ChartBlock {
+            time: 160,
+            height: 7,
+        }];
+        let markup = line_chart(
+            "Hashrate, the last hour",
+            &[pool, silent],
+            &blocks,
+            value,
+            time,
+            time,
+            time,
+            &|_| Some("/closer".to_string()),
+        )
+        .into_string();
+        assert!(markup.contains(
+            "role=\"img\" aria-label=\"Hashrate, the last hour. Pool: 20 at the end, \
+             from 10 to 30. 1 block found.\"><g aria-hidden=\"true\">"
+        ));
+        assert!(
+            markup.contains(
+                "<svg class=\"chart-marks\" viewBox=\"0 0 720 240\" aria-hidden=\"true\">"
+            )
+        );
+        assert_eq!(
+            markup
+                .matches("tabindex=\"-1\" aria-hidden=\"true\">")
+                .count(),
+            80
+        );
     }
 
     #[test]
-    fn a_chart_draws_one_tracer_per_zone_per_series_inside_the_svg() {
+    fn a_chart_draws_one_tracer_per_zone_per_series_after_the_strips() {
         let markup = line_chart(
             "Hashrate",
             &[
@@ -959,7 +1228,7 @@ mod tests {
                 Series {
                     label: "This node",
                     class: "local",
-                    points: vec![(100, 5.0)],
+                    points: vec![(100, 5.0), (160, 5.0)],
                 },
             ],
             &[],
@@ -967,28 +1236,21 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         assert_eq!(markup.matches("class=\"tracer pool\"").count(), 80);
         assert_eq!(markup.matches("class=\"tracer local\"").count(), 80);
+        assert!(markup.contains("<span class=\"key local\">Node</span> <b>5</b>"));
         assert!(!markup.contains(" style="));
-        let svg_end = markup.find("</svg>").expect("chart draws an svg");
-        assert!(
-            markup.contains("class=\"tracer pool\""),
-            "tracers are emitted"
-        );
-        assert!(
-            markup[..svg_end].contains("class=\"tracer pool\""),
-            "tracer circles sit inside the svg"
-        );
-        assert!(
-            !markup[..svg_end].contains("class=\"chart-hit\""),
-            "hit zones follow the svg"
-        );
-        assert!(
-            markup[svg_end..].contains("class=\"chart-hit\""),
-            "hit zones follow the svg"
-        );
+        let drawing_end = markup.find("</svg>").expect("chart draws an svg");
+        let first_strip = markup.find("class=\"chart-hit\"").expect("strips");
+        let last_strip = markup.rfind("class=\"chart-hit\"").expect("strips");
+        let marks = markup.find("<svg class=\"chart-marks\"").expect("marks");
+        let first_tracer = markup.find("class=\"tracer").expect("tracers");
+        assert!(drawing_end < first_strip, "strips follow the drawing");
+        assert!(last_strip < marks, "marks follow the strips");
+        assert!(marks < first_tracer, "tracer circles sit with the marks");
     }
 
     #[test]
@@ -1005,6 +1267,7 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         let zones: Vec<usize> = markup
@@ -1051,20 +1314,76 @@ mod tests {
             &[Series {
                 label: "Pool",
                 class: "pool",
-                points: vec![(100, 10.0), (160, 20.0)],
+                points: vec![(100, 10.0), (160, 2_000.0)],
             }],
             &[],
             value,
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         assert!(
             markup.contains(">10</text>") && markup.contains(">100</text>"),
             "gridlines land on 10 and 100"
         );
-        assert!(!markup.contains(">15</text>"), "no fractional decades");
+        assert_eq!(markup.matches("class=\"grid\"").count(), 4);
+        assert!(!markup.contains(">20</text>"), "no fractional decades");
+    }
+
+    #[test]
+    fn a_chart_of_one_decade_has_lines_between_its_ends() {
+        let markup = line_chart(
+            "Hashrate",
+            &[Series {
+                label: "Pool",
+                class: "pool",
+                points: vec![(100, 30.0), (160, 40.0)],
+            }],
+            &[],
+            value,
+            time,
+            time,
+            time,
+            &|_| None,
+        )
+        .into_string();
+        assert_eq!(markup.matches("class=\"grid\"").count(), 4);
+        assert!(markup.contains(">20</text>") && markup.contains(">50</text>"));
+        assert!(!markup.contains("wide-only"), "a phone has room for them");
+    }
+
+    /// The lines at 1, 2, 5, 10 and so on up to 2000 are closer than a phone's
+    /// numbers are tall. The three within one decade are not.
+    #[test]
+    fn a_phone_keeps_the_powers_of_ten_where_lines_are_crowded() {
+        let draw = |highest: f64| {
+            let line = Series {
+                label: "Height",
+                class: "height",
+                points: vec![(100, 1.0), (160, highest)],
+            };
+            line_chart_with(
+                "Share chain",
+                &[line],
+                &[],
+                value,
+                time,
+                time,
+                time,
+                Some(1.0),
+                &[],
+                &[("height", "Height")],
+                "tight",
+                &|_| None,
+            )
+            .into_string()
+        };
+        let crowded = draw(2_000.0);
+        assert_eq!(crowded.matches("class=\"axis value\"").count(), 4);
+        assert_eq!(crowded.matches("class=\"axis value wide-only\"").count(), 7);
+        assert!(!draw(5.0).contains("class=\"axis value wide-only\""));
     }
 
     #[test]
@@ -1088,12 +1407,13 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         assert_eq!(markup.matches("class=\"tracer network\"").count(), 80);
         assert!(markup.contains("polyline class=\"line network\""));
         assert!(markup.contains("class=\"area network\""));
-        assert!(markup.contains("<title>Network: 4000000 at t100</title>"));
+        assert!(markup.contains("<span class=\"key network\">Network</span> <b>4000000</b>"));
         assert!(markup.contains("<span class=\"key network\">Network</span> <b>5000000</b>"));
         // The tooltip reads Pool then Network.
         assert!(markup.contains("<span class=\"key pool\">Pool</span>"));
@@ -1106,8 +1426,9 @@ mod tests {
         assert!(pool_row < network_row, "pool row comes first");
     }
 
+    /// One sample makes no line: the note stays until the second.
     #[test]
-    fn a_chart_keeps_its_svg_titles_beside_the_hit_zones() {
+    fn a_chart_waits_for_a_second_sample() {
         let markup = line_chart(
             "Hashrate",
             &[
@@ -1127,13 +1448,11 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
-        assert!(markup.contains("<title>Pool: 10 at t100</title>"));
-        assert!(markup.contains("<title>This node: 5 at t100</title>"));
-        assert!(markup.contains("<span class=\"key local\">Node</span>"));
-        assert!(markup.matches("class=\"chart-hit\"").count() == 80);
-        assert!(!markup.contains("<script"));
+        assert!(markup.contains("Collecting data"));
+        assert!(!markup.contains("<svg"));
     }
 
     #[test]
@@ -1153,18 +1472,13 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         let cube = markup.find("class=\"cube\"").expect("a diamond is drawn");
-        let svg_end = markup.find("</svg>").expect("the svg ends");
-        let hit = markup
-            .find("class=\"chart-hit\"")
-            .expect("hit zones follow");
-        assert!(
-            cube < svg_end && svg_end < hit,
-            "cubes sit inside the svg, before the strips"
-        );
-        let diamond = &markup[cube..svg_end];
+        let marks = markup.find("<svg class=\"chart-marks\"").expect("marks");
+        assert!(marks < cube, "diamonds sit with the marks");
+        let diamond = &markup[cube..];
         // A 5.6 px square centred at x(150) = 76 + 316 on the pool line's
         // y = 214, rotated into a diamond about that centre.
         assert!(diamond.contains("x=\"389.2\""));
@@ -1191,6 +1505,7 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         // Marker centre at x = 392; strips at x = 388 and x = 396 are
@@ -1216,6 +1531,7 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         assert!(
@@ -1247,6 +1563,7 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         // x(151) = 398.32 lands in slice 26, x(152) = 404.64 in slice 27,
@@ -1256,14 +1573,8 @@ mod tests {
         assert!(markup.contains("Block 43 \u{b7} t152"));
         // Strip 41 sits at x = 404, within reach of both markers (5.68 and
         // 0.64 away), so its tip names both blocks, newest first.
-        let strip = markup
-            .find("data-left=\"56.111111%")
-            .expect("strip 41 exists");
-        let after = markup[strip + 1..]
-            .find("data-left=\"")
-            .map(|offset| strip + 1 + offset)
-            .unwrap_or(markup.len());
-        let tip = &markup[strip..after];
+        let mut parts = markup.split("class=\"chart-hit\"");
+        let tip = parts.nth(42).expect("strip 41 exists");
         let newest_row = tip
             .find("<span class=\"key blocks\">Block</span> <b>43</b>")
             .expect("the newer block rides in");
@@ -1296,6 +1607,7 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         // x = 392 and x = 398.32 share slice 26 (a 12 px slice), so one
@@ -1304,14 +1616,8 @@ mod tests {
         assert_eq!(markup.matches("class=\"cube\"").count(), 1);
         assert!(markup.contains("2 blocks \u{b7} t151"));
         assert!(!markup.contains("Block 42 \u{b7}"));
-        let strip = markup
-            .find("data-left=\"55.000000%")
-            .expect("strip 40 exists");
-        let after = markup[strip + 1..]
-            .find("data-left=\"")
-            .map(|offset| strip + 1 + offset)
-            .unwrap_or(markup.len());
-        let tip = &markup[strip..after];
+        let mut parts = markup.split("class=\"chart-hit\"");
+        let tip = parts.nth(41).expect("strip 40 exists");
         let newest_row = tip
             .find("<span class=\"key blocks\">Block</span> <b>43</b>")
             .expect("the newest block rides in");
@@ -1356,6 +1662,7 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         // All five seconds fall in slice 0 (a slice spans ~19 s here), so
@@ -1364,14 +1671,8 @@ mod tests {
         assert!(markup.contains("5 blocks \u{b7} t104"));
         // The reaching strip's tip lists at most three Block rows, the
         // newest first, and folds the two past the cap into one line.
-        let strip = markup
-            .find("data-left=\"10.555556%")
-            .expect("strip 0 exists");
-        let after = markup[strip + 1..]
-            .find("data-left=\"")
-            .map(|offset| strip + 1 + offset)
-            .unwrap_or(markup.len());
-        let tip = &markup[strip..after];
+        let mut parts = markup.split("class=\"chart-hit\"");
+        let tip = parts.nth(1).expect("strip 0 exists");
         assert!(tip.contains("<span class=\"key blocks\">Block</span> <b>44</b>"));
         assert!(tip.contains("<span class=\"key blocks\">Block</span> <b>43</b>"));
         assert!(tip.contains("<span class=\"key blocks\">Block</span> <b>42</b>"));
@@ -1425,6 +1726,7 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         // t100/t101 share slice 0 and t119/t120 slice 1 (both titled with
@@ -1459,14 +1761,48 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         assert!(!markup.contains("class=\"cube\""));
         assert!(!markup.contains("Block 42"));
     }
 
+    /// The last point is the average of the newest samples, or the newest one,
+    /// up to a minute old. A block may be newer than either.
     #[test]
-    fn a_chart_draws_diamonds_before_tracers_inside_the_svg() {
+    fn the_newest_block_stands_at_the_end_of_the_line() {
+        let markup = line_chart(
+            "Hashrate",
+            &[Series {
+                label: "Pool",
+                class: "pool",
+                points: vec![(200, 10.0), (300, 10.0)],
+            }],
+            &[
+                ChartBlock {
+                    height: 42,
+                    time: 350,
+                },
+                ChartBlock {
+                    height: 43,
+                    time: 500,
+                },
+            ],
+            value,
+            time,
+            time,
+            time,
+            &|_| None,
+        )
+        .into_string();
+        assert_eq!(markup.matches("class=\"cube\"").count(), 1);
+        assert!(markup.contains("transform=\"rotate(45 708.0 214.0)\""));
+        assert!(markup.contains("Block 42 \u{b7} t350"));
+    }
+
+    #[test]
+    fn a_chart_draws_diamonds_before_tracers() {
         let markup = line_chart(
             "Hashrate",
             &[Series {
@@ -1482,12 +1818,12 @@ mod tests {
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         let cube = markup.find("class=\"cube\"").expect("a diamond is drawn");
         let tracer = markup.find("class=\"tracer").expect("a tracer is drawn");
-        let svg_end = markup.find("</svg>").expect("the svg ends");
-        assert!(cube < tracer && tracer < svg_end);
+        assert!(cube < tracer);
     }
 
     #[test]
@@ -1497,13 +1833,14 @@ mod tests {
             &[Series {
                 label: "Pool",
                 class: "pool",
-                points: vec![(100, 1.0)],
+                points: vec![(100, 1.0), (160, 1.0)],
             }],
             &[],
             |_| "<x".to_string(),
             time,
             time,
             time,
+            &|_| None,
         )
         .into_string();
         assert!(!markup.contains("<x>"));

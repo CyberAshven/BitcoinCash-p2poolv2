@@ -152,8 +152,8 @@ pub fn calculate_asert(
 /// The ticks of the block at `parent_height`, counted from the ASERT
 /// anchor's, and the interval of a block built on it, by the deployment's
 /// pinned switch: 600 ticks a block up to the switch block and the switch's
-/// interval after it. P2Pool's header gate reads the same two numbers from
-/// its pins (`TickSchedule::tick_info` in `p2poolv2_lib`).
+/// interval after it. P2Pool's own pins give the same interval, and the same
+/// ticks counted from genesis (`TickSchedule::tick_info` in `p2poolv2_lib`).
 pub fn tick_delta_and_interval(parameters: &NetworkParameters, parent_height: i64) -> (i64, i64) {
     let switch = parameters.switch_constants();
     let spacing = i64::from(BCH_BLOCK_SPACING);

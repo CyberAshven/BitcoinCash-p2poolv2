@@ -141,7 +141,6 @@ pub(crate) async fn prepare(
             anchor,
             request.nbits,
             previous_hash,
-            commitment.share_version.version,
             &state.chain_store_handle,
         )
         .await?
@@ -195,7 +194,8 @@ pub(crate) async fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::server::AppConfig;
+    use crate::api::node_status::NodeWatch;
+    use crate::api::server::{AppConfig, MinerTerms};
     use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
@@ -314,9 +314,11 @@ mod tests {
             sv2_pubkey: None,
             node_fee_bp: 0,
             donation_bp: 0,
+            miner_terms: MinerTerms::default(),
             pplns_window: None,
             out_of_band: None,
             store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+            node_watch: NodeWatch::default(),
         });
         let request = PrepareRequest {
             version: 2,

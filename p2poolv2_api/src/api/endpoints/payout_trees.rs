@@ -14,7 +14,7 @@ use axum::{
     response::Response,
 };
 use bitcoin::consensus::encode::serialize_hex;
-use bitcoin::{Network, Txid};
+use bitcoin::{Network, Script, Txid};
 use p2poolv2_lib::accounting::payout::payout_tree::{
     BCH_TREE_EXECUTION_FEE_RATE, BCH_TREE_FEE_RATES,
 };
@@ -45,7 +45,7 @@ pub struct PayoutTreeSummary {
 #[derive(Serialize, Debug, PartialEq)]
 pub struct PayoutTreePayee {
     /// The payee's address, or its locking script in hex when no address
-    /// type here can spell it (P2SH32).
+    /// type here can spell it.
     pub address: String,
     pub script_hex: String,
     /// Satoshis the coinbase owes the payee, before its share of the fee.
@@ -90,6 +90,18 @@ pub struct PayoutTreeQuery {
     pub coinbase_txid: String,
 }
 
+/// The address a coinbase or a tree pays with `script`, or the script itself
+/// in hex when no address type here can spell it.
+pub(crate) fn payee_address(
+    script: &Script,
+    network: Network,
+    cash_network: Option<BchShareNetwork>,
+) -> String {
+    PayoutAddress::from_script(script, network)
+        .map(|address| payout_address_string(&address, cash_network))
+        .unwrap_or_else(|_| script.to_hex_string())
+}
+
 fn summary(tree: &StoredPayoutTree) -> PayoutTreeSummary {
     PayoutTreeSummary {
         coinbase_txid: tree.coinbase_txid.to_string(),
@@ -115,9 +127,7 @@ fn detail(
         .payees
         .iter()
         .map(|payee| PayoutTreePayee {
-            address: PayoutAddress::from_script(&payee.script_pubkey, network)
-                .map(|address| payout_address_string(&address, cash_network))
-                .unwrap_or_else(|_| payee.script_pubkey.to_hex_string()),
+            address: payee_address(&payee.script_pubkey, network, cash_network),
             script_hex: payee.script_pubkey.to_hex_string(),
             amount: payee.amount,
         })

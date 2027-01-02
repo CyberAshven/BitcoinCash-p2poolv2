@@ -27,7 +27,7 @@ API report a different network.
 | P2Pool Status: Overview | network, share chain and candidate tip, total work, pool, node and network hashrate, the last hour's pool hashrate, the pool's extra fees from out-of-band transactions and what waits for a block, live feed state | `/network`, `/chain_info`, `/hashrate?window=3600`, `/out_of_band` |
 | P2Pool Status: Shares | the newest shares, live | `/shares?num=25`, `/ws` topic `shares` |
 | P2Pool Status: Miners | miners on this node and their workers, then one miner's place in the PPLNS window | `/miners?page=1`, `/miner?address=` |
-| P2Pool Status: Blocks | blocks the pool found | `/found_blocks` |
+| P2Pool Status: Blocks | the newest blocks the pool found | `/found_blocks?num=100` |
 | P2Pool Status: Peers | share chain peers and live connects and disconnects | `/peers`, `/ws` topic `peers` |
 | P2Pool Status: System | the node's systemd user service, whether it runs, and keys to start, stop and restart it | `systemctl --user` |
 | Settings | the node config file and where these settings are kept | `settings.toml` |

@@ -18,12 +18,13 @@ p2poolv2_lib = { workspace = true }
 bitcoin = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
-tokio-stream = { workspace = true }
+futures = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+p2poolv2_lib = { workspace = true, features = ["test-utils"] }
 tokio-test = { workspace = true }
 
 [lib]

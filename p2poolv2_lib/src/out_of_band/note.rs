@@ -28,7 +28,11 @@
 //! so a signature is good for one claim and one share chain fork only, and
 //! cannot be passed off as a request when it was a note, or the other way. The
 //! signed message digest uses Bitcoin's prefix, not the share chain's, so no
-//! message signature can be replayed as a spend of shares or the reverse.
+//! message signature is ever that of a share transaction signed with a key.
+//! A line that moves shares has the same prefix
+//! ([`crate::shares::bch_message_spend`]), and the words keep the two apart:
+//! after the genesis tag a ticket says "my shares", and such a line "give",
+//! "lock", "claim" or "take back".
 
 use crate::config::BitcoinCashNetwork;
 use crate::out_of_band::voucher::{key_hash_of, signature_from_base64, ticket_text};

@@ -167,7 +167,8 @@ pub enum Commands {
     /// refund transactions on either chain, offline
     ///
     /// See docs/atomic-swap/bch-share-trading.md for the protocol. Keys are
-    /// read from a WIF file or a hidden prompt and never generated.
+    /// read from a WIF file or a hidden prompt and never generated; `line`
+    /// needs none, because the owner's wallet signs.
     BchTrade {
         #[command(subcommand)]
         command: bch_trade::TradeCommand,

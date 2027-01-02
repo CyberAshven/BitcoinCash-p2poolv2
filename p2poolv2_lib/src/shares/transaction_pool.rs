@@ -26,6 +26,7 @@ use crate::accounting::payout::sharechain_pplns::payout_rights::has_share_transa
 use crate::accounting::payout::sharechain_pplns::pplns_window::{
     BCH_COINBASE_MATURITY, BCH_PAYOUT_DEPTH,
 };
+use crate::shares::bch_message_spend::{self, LineChain, LineSource};
 use crate::shares::bch_script::{self, BchScriptError};
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::share_block::ShareTransaction;
@@ -62,6 +63,10 @@ pub const MAX_SHARE_TRANSACTIONS: usize = TXS_COUNT_LIMIT as usize - 1;
 pub const PEER_TRANSACTIONS_PER_SECOND: u64 = 10;
 /// Most transactions the pool admits from peers in one burst.
 pub const PEER_TRANSACTION_BURST: u64 = 100;
+/// Average transactions a second the pool admits from visitors, all together.
+pub const VISITOR_TRANSACTIONS_PER_SECOND: u64 = 1;
+/// Most transactions the pool admits from visitors in one burst.
+pub const VISITOR_TRANSACTION_BURST: u64 = 20;
 /// Accepted transactions waiting for the node actor to relay them.
 pub const RELAY_CHANNEL_CAPACITY: usize = 256;
 /// Most shares between the confirmed tip and a mining base whose spends
@@ -73,6 +78,9 @@ const MAX_BRANCH_WALK: usize = 100;
 pub enum TransactionSource {
     /// This node's own API or CLI. Not rate limited.
     Local,
+    /// A page of this node's dashboard, which a public node opens to anyone.
+    /// Rate limited.
+    Visitor,
     /// A peer relayed it. Rate limited, and not relayed back to it.
     Peer(PeerId),
 }
@@ -140,7 +148,7 @@ pub enum PoolRejection {
     NotFinal { height: u32, error: BchScriptError },
     #[error("transaction executes {sig_checks} SigChecks, over the {limit} a transaction may")]
     TooManySigChecks { sig_checks: usize, limit: usize },
-    #[error("too many transactions from peers; try again later")]
+    #[error("too many transactions at once; try again later")]
     RateLimited,
     #[error(
         "the pool is full and this transaction does not outbid the ones it would evict, \
@@ -271,6 +279,7 @@ struct PoolState {
     /// Confirmed transactions, newest first.
     recently_confirmed: VecDeque<PoolEntry>,
     peer_tokens: TokenBucket,
+    visitor_tokens: TokenBucket,
 }
 
 impl PoolState {
@@ -288,6 +297,11 @@ impl PoolState {
             peer_tokens: TokenBucket::full(
                 PEER_TRANSACTIONS_PER_SECOND,
                 PEER_TRANSACTION_BURST,
+                now_millis,
+            ),
+            visitor_tokens: TokenBucket::full(
+                VISITOR_TRANSACTIONS_PER_SECOND,
+                VISITOR_TRANSACTION_BURST,
                 now_millis,
             ),
         }
@@ -480,10 +494,12 @@ impl ShareTransactionPool {
     /// (`Priority`: share units burned per byte, then arrival), and refuses
     /// it with `PoolRejection::PoolFull` otherwise.
     ///
-    /// Transactions from peers are rate limited, except copies of one the
-    /// pool already has, which several peers relay. A transaction already in
-    /// the pool is reported as such and not relayed again, which is what ends
-    /// a relay.
+    /// Transactions from peers and from visitors are rate limited, each
+    /// apart from the other, except what one look at the pool settles: copies
+    /// of a transaction it already has, which several peers relay, and second
+    /// spends, or one share would do to use up what the others may send. A
+    /// transaction already in the pool is reported as such and not relayed
+    /// again, which is what ends a relay.
     pub fn submit(
         &self,
         transaction: Transaction,
@@ -495,16 +511,19 @@ impl ShareTransactionPool {
             if state.contains(&txid) {
                 return Ok(SubmitOutcome::AlreadyInPool(txid));
             }
-            if let TransactionSource::Peer(_) = source
-                && !state.peer_tokens.try_take(now_millis())
-            {
-                return Err(PoolRejection::RateLimited);
-            }
             if let Some((outpoint, conflicting)) = state.conflict(&transaction) {
                 return Err(PoolRejection::Conflict {
                     outpoint,
                     txid: conflicting,
                 });
+            }
+            let tokens = match source {
+                TransactionSource::Local => None,
+                TransactionSource::Visitor => Some(&mut state.visitor_tokens),
+                TransactionSource::Peer(_) => Some(&mut state.peer_tokens),
+            };
+            if tokens.is_some_and(|tokens| !tokens.try_take(now_millis())) {
+                return Err(PoolRejection::RateLimited);
             }
         }
         let size = check_transaction_shape(&transaction)?;
@@ -545,7 +564,7 @@ impl ShareTransactionPool {
         let relay = RelayTransaction {
             transaction,
             source: match source {
-                TransactionSource::Local => None,
+                TransactionSource::Local | TransactionSource::Visitor => None,
                 TransactionSource::Peer(peer) => Some(peer),
             },
         };
@@ -565,9 +584,9 @@ impl ShareTransactionPool {
     /// dropped. A transaction is chosen when it is valid in a share on
     /// `mining_base`: its inputs unspent on the confirmed chain and by every
     /// share from the confirmed tip up to `mining_base`, and it is final and
-    /// mature at the share's height. A store failure gives an empty set
-    /// rather than stop the notifier: the share is then simply built without
-    /// pool transactions.
+    /// mature at the share's height. A store failure gives an empty set rather
+    /// than stop the notifier: the share is then simply built without pool
+    /// transactions.
     pub fn select_for_share(&self, mining_base: BlockHash) -> Vec<ShareTransaction> {
         match self.try_select_for_share(mining_base) {
             Ok(selected) => selected,
@@ -866,7 +885,9 @@ fn check_against_confirmed_chain(
     )? {
         return Err(PoolRejection::Prevout(rejection));
     }
-    bch_script::verify_transaction(transaction, &spent_outputs).map_err(PoolRejection::Script)?;
+    let line_source = line_source(chain_store_handle, transaction)?;
+    bch_message_spend::verify_transaction(transaction, &spent_outputs, line_source.as_ref())
+        .map_err(PoolRejection::Script)?;
     bch_script::verify_outputs(transaction).map_err(PoolRejection::Script)?;
 
     let inputs = spent_outputs
@@ -887,6 +908,30 @@ fn check_against_confirmed_chain(
         sig_checks,
         fee: (inputs - outputs).to_sat(),
     })
+}
+
+/// What the line of `transaction` is written from, or `None` when it is not
+/// signed as one or this node cannot name its share chain.
+fn line_source(
+    chain_store_handle: &ChainStoreHandle,
+    transaction: &Transaction,
+) -> Result<Option<LineSource>, PoolRejection> {
+    if !bch_message_spend::is_signed_as_a_line(transaction) {
+        return Ok(None);
+    }
+    let height_of = |outpoint: &OutPoint| {
+        let (_output, origin) = chain_store_handle.get_output_with_origin(outpoint)?;
+        origin.coinbase_root_height().ok_or(PoolRejection::Prevout(
+            PrevoutRejection::UnknownCoinbaseRoot(*outpoint),
+        ))
+    };
+    chain_store_handle
+        .bitcoin_cash_network()
+        .zip(chain_store_handle.get_genesis_blockhash())
+        .map(|(network, genesis)| {
+            LineSource::read(LineChain { network, genesis }, transaction, height_of)
+        })
+        .transpose()
 }
 
 /// What `check_against_confirmed_chain` learns of an admissible transaction.
@@ -925,24 +970,79 @@ fn now_millis() -> u64 {
 mod tests {
     use super::*;
     use crate::address::share_owner::ShareOwner;
+    use crate::config::BitcoinCashNetwork;
     use crate::shares::bch_htlc::{HtlcContract, secret_hash};
+    use crate::shares::bch_message_spend::ShareCoin;
     #[cfg(not(feature = "sim"))]
     use crate::shares::bch_trade::build_refund_transaction;
     use crate::shares::bch_trade::{Coin, TradeKey, build_lock_transaction};
     use crate::shares::share_block::ShareBlock;
-    use crate::test_utils::{
-        TRADE_BUYER_SECRET_KEY, TRADE_SECRET, TRADE_SELLER_SECRET_KEY,
-        build_confirmed_chain_owned_from, setup_test_chain_store_handle, test_coinbase_transaction,
-    };
     #[cfg(not(feature = "sim"))]
-    use crate::test_utils::{TestShareBlockBuilder, confirm_test_block};
+    use crate::test_utils::confirm_test_block;
+    use crate::test_utils::{
+        TRADE_BUYER_SECRET_KEY, TRADE_SECRET, TRADE_SELLER_SECRET_KEY, TestShareBlockBuilder,
+        build_confirmed_chain_owned_from, coinbase_outpoint, give_with_a_signed_line,
+        setup_test_bitcoin_cash_chain_store_handle, setup_test_chain_store_handle,
+        test_coinbase_transaction, test_funding_transaction,
+    };
     use bitcoin::hashes::Hash;
     use bitcoin::{
         NetworkKind, PrivateKey, ScriptBuf, Sequence, TxIn, Witness, absolute, transaction,
     };
+    use tempfile::TempDir;
 
     /// Units in one share coinbase output.
     const SHARE_UNITS: u64 = 100_000_000;
+
+    /// A chipnet node on a chain of 101 shares. The seller owns the share of
+    /// height 1, and it is mature.
+    struct ChipnetNode {
+        chain_store_handle: ChainStoreHandle,
+        blocks: Vec<ShareBlock>,
+        _directory: TempDir,
+    }
+
+    impl ChipnetNode {
+        async fn new() -> Self {
+            let (chain_store_handle, directory) =
+                setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+            let blocks = build_confirmed_chain_owned_from(
+                &chain_store_handle,
+                ShareOwner::CashP2pkh(seller().pubkey_hash()),
+                100,
+            )
+            .await;
+            Self {
+                chain_store_handle,
+                blocks,
+                _directory: directory,
+            }
+        }
+
+        fn pool(&self) -> (ShareTransactionPool, RelayReceiver) {
+            ShareTransactionPool::new(self.chain_store_handle.clone())
+        }
+
+        /// The seller's share given to the buyer with a line that names it by
+        /// `height`.
+        fn gift(&self, height: u32) -> Transaction {
+            self.gift_of(coinbase_outpoint(&self.blocks[1]), height)
+        }
+
+        /// The output at `outpoint` given to the buyer with a line that names
+        /// it by `height`.
+        fn gift_of(&self, outpoint: OutPoint, height: u32) -> Transaction {
+            let coin = Coin {
+                outpoint,
+                value: Amount::from_sat(SHARE_UNITS),
+            };
+            let chain = LineChain {
+                network: BitcoinCashNetwork::Chipnet,
+                genesis: self.blocks[0].block_hash(),
+            };
+            give_with_a_signed_line(&[ShareCoin { coin, height }], &chain)
+        }
+    }
 
     fn seller() -> TradeKey {
         TradeKey::new(PrivateKey::from_slice(&TRADE_SELLER_SECRET_KEY, NetworkKind::Test).unwrap())
@@ -1271,6 +1371,88 @@ mod tests {
     }
 
     #[test]
+    fn the_visitors_rate_limit_refuses_past_the_burst_and_refills_with_time() {
+        let mut bucket = PoolState::new(PoolLimits::default(), 0).visitor_tokens;
+        let admitted_in_burst = (0..VISITOR_TRANSACTION_BURST + 5)
+            .filter(|_| bucket.try_take(0))
+            .count() as u64;
+
+        assert_eq!(admitted_in_burst, VISITOR_TRANSACTION_BURST);
+        assert!(!bucket.try_take(1_000 / VISITOR_TRANSACTIONS_PER_SECOND - 1));
+        assert!(bucket.try_take(1_000 / VISITOR_TRANSACTIONS_PER_SECOND));
+        assert!(!bucket.try_take(1_000 / VISITOR_TRANSACTIONS_PER_SECOND));
+    }
+
+    /// Anyone can send from the page of a public node. Whoever sends too much
+    /// there keeps neither the peers nor the node's own API waiting.
+    #[tokio::test]
+    async fn visitors_use_up_nobody_elses_rate_limit() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let (pool, _relay_rx) = ShareTransactionPool::new(chain_store_handle);
+        let is_rate_limited = |value: u64, source: TransactionSource| {
+            let transaction = test_funding_transaction(outpoint(1), value);
+            matches!(
+                pool.submit(transaction, source),
+                Err(PoolRejection::RateLimited)
+            )
+        };
+
+        let admitted = (0..10 * VISITOR_TRANSACTION_BURST)
+            .take_while(|value| !is_rate_limited(*value, TransactionSource::Visitor))
+            .count() as u64;
+
+        assert!((VISITOR_TRANSACTION_BURST..10 * VISITOR_TRANSACTION_BURST).contains(&admitted));
+        assert!(!is_rate_limited(
+            1_000,
+            TransactionSource::Peer(PeerId::random())
+        ));
+        assert!(!is_rate_limited(1_001, TransactionSource::Local));
+    }
+
+    /// One share, given to a new address each time, would otherwise be enough
+    /// to keep everybody else from using the page of a public node.
+    #[tokio::test]
+    async fn a_second_spend_uses_up_no_rate_limit() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_chain_owned_from(
+            &chain_store_handle,
+            ShareOwner::CashP2pkh(seller().pubkey_hash()),
+            100,
+        )
+        .await;
+        let (pool, _relay_rx) = ShareTransactionPool::new(chain_store_handle);
+        let lock = |amount| pool.submit(lock_of(&blocks[1], amount), TransactionSource::Visitor);
+        lock(40_000_000).unwrap();
+
+        let is_a_conflict =
+            |more: u64| matches!(lock(40_000_000 + more), Err(PoolRejection::Conflict { .. }));
+
+        assert!((1..=10 * VISITOR_TRANSACTION_BURST).all(is_a_conflict));
+    }
+
+    /// A visitor is no peer that has the transaction already, so every peer
+    /// gets it.
+    #[tokio::test]
+    async fn a_visitors_transaction_goes_to_every_peer() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_chain_owned_from(
+            &chain_store_handle,
+            ShareOwner::CashP2pkh(seller().pubkey_hash()),
+            100,
+        )
+        .await;
+        let (pool, mut relay_rx) = ShareTransactionPool::new(chain_store_handle);
+        let lock = lock_of(&blocks[1], 40_000_000);
+
+        pool.submit(lock.clone(), TransactionSource::Visitor)
+            .unwrap();
+
+        let relay = relay_rx.try_recv().unwrap();
+        assert_eq!(relay.transaction, lock);
+        assert_eq!(relay.source, None);
+    }
+
+    #[test]
     fn selection_stops_at_the_share_byte_budget() {
         let small = entry(&[outpoint(1)], 1_000, 0);
         let large = entry(&[outpoint(2)], MAX_SHARE_TRANSACTION_BYTES, 0);
@@ -1551,6 +1733,63 @@ mod tests {
         let selected = pool.select_for_share(blocks[100].block_hash());
 
         assert_eq!(selected, vec![ShareTransaction(lock)]);
+    }
+
+    #[tokio::test]
+    async fn a_signed_line_goes_into_a_share() {
+        let node = ChipnetNode::new().await;
+        let (pool, _relay_rx) = node.pool();
+        let gift = node.gift(1);
+
+        let outcome = pool.submit(gift.clone(), TransactionSource::Local).unwrap();
+
+        assert_eq!(outcome, SubmitOutcome::Accepted(gift.compute_txid()));
+        assert_eq!(
+            pool.select_for_share(node.blocks[100].block_hash()),
+            vec![ShareTransaction(gift)]
+        );
+    }
+
+    /// The pool names the height it has stored, not the one the signer saw.
+    #[tokio::test]
+    async fn a_signed_line_that_names_another_height_is_refused() {
+        let node = ChipnetNode::new().await;
+        let (pool, _relay_rx) = node.pool();
+
+        let refused = pool.submit(node.gift(2), TransactionSource::Local);
+
+        let reason = refused.unwrap_err().to_string();
+        assert!(
+            reason.contains("did not sign this line")
+                && reason.contains(" share units, height 1, digest "),
+            "{reason}"
+        );
+    }
+
+    /// `check_prevouts` refuses such an output before anybody asks for its
+    /// height, so this looks at the height alone.
+    #[tokio::test]
+    async fn an_output_of_unknown_root_has_no_height_for_a_line() {
+        let node = ChipnetNode::new().await;
+        let missing = OutPoint::new(Txid::from_byte_array([0x42; 32]), 0);
+        let rootless = test_funding_transaction(missing, SHARE_UNITS);
+        let outpoint = OutPoint::new(rootless.compute_txid(), 0);
+        let share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(node.blocks[100].block_hash().to_string())
+            .time(1_700_000_101)
+            .add_transaction(rootless)
+            .build();
+        node.chain_store_handle
+            .add_share_block(share)
+            .await
+            .unwrap();
+
+        let refused = line_source(&node.chain_store_handle, &node.gift_of(outpoint, 1));
+
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            PrevoutRejection::UnknownCoinbaseRoot(outpoint).to_string()
+        );
     }
 
     #[cfg(not(feature = "sim"))]

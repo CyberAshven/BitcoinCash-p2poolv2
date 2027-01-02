@@ -56,10 +56,10 @@ share (tag `0x23`, only when the root is not the empty one) or in
 so one proof of work stands behind one root. Every peer rebuilds output 0
 byte for byte and checks only its format: no peer knows the tokens behind a
 root, and share validity never depends on them. The rule tag
-`mm2-roots-asert8-ticks` names this header format with the ASERT band
-below (`8`: the test networks' eighth to
-eight times; `-ticks`: the band follows the CHIP-2025-03 ticks and next
-block interval of the block the share builds on, see
+`mm2-roots-asert8-ticks-prev` names this header format with the ASERT band
+below (`8`: the test networks' eighth to eight times; `-ticks-prev`: the band
+follows the CHIP-2025-03 ticks and next block interval of the known block the
+share builds on, see
 [Mining on the current chain](sharechain/current-chain.md#one-minute-blocks)).
 
 A share is a **token share** when its commitment is anything but the exact
@@ -211,16 +211,14 @@ chipnet header pairs up to mainnet 974,001 and chipnet 329,001, with
 chipnet's minimum-difficulty block 300,001.
 
 **Where P2Pool runs it.** On every proof `AuxProof::verify` checks with a
-network, and on every **token share's** bitcoin header, with the node's
-`bitcoin_cash_network`: at the header gate peers run
-(`validate_header_on_arrival`), and again in
-`validate_share_block`, which a share the node mined itself reaches
-without that gate. The gate reads no store and counts ticks by the network's
-pinned switch heights, so it checks only shares that follow share version 1.
-`validate_share_block` counts them from the known block the share builds on,
-and from share version 2 on that is the only check, so the share chain needs
-no pin for mainnet's switch
-([Share validation](sharechain/validation.md#share-versions-follow-a-vote)). A node builds no token job on a template whose nBits
+network, and in `validate_share_block` on every **token share's** bitcoin
+header, with the node's `bitcoin_cash_network`. For a share the ticks are
+those of the known block it builds on, so the share chain needs no pin for
+mainnet's switch
+([Share validation](sharechain/validation.md#token-shares-pass-the-asert-header-check)).
+The checks on arrival read no store and leave it out. `AuxProof::verify` knows
+no chain either, so it counts ticks by the network's pinned switch heights
+(`TickSchedule`). A node builds no token job on a template whose nBits
 fail the band at its height and `curtime`; it mines that template without
 tokens. Stratum V2 checks a declared token job's nBits and requested
 minimum time before proposal validation or installation
@@ -434,7 +432,7 @@ state, the claim's payout and revealed `leaf_target_bits`, and the split's
 `ext`), checks `leaf_target <= T_claim` and the header's work against
 `leaf_target`, folds both branches, checks the header's nBits against ASERT
 at the coinbase's BIP34 height (the band above, in CHIP-2025-03's ticks
-from the same pinned switch as the header gate of share version 1), adjusts the target with
+from the same pinned switch as `AuxProof::verify`), adjusts the target with
 SplitCap-ASERT (6-hour half-life, 1-day next-state cap,
 [DAA analysis](difficulty_adjustment/safa-daa-analysis.md)), binds that
 height with `OP_CHECKLOCKTIMEVERIFY` (the lock height's ticks in 600-tick

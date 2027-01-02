@@ -17,6 +17,8 @@
 //! as its owner, never filled in from the payout address
 //! (`docs/architecture/address-format.md`).
 
+use std::net::Ipv4Addr;
+
 const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const GENERATOR: [u64; 5] = [
     0x98f2bc8e61,
@@ -334,7 +336,8 @@ pub fn plan(choices: &Choices, node: &Node) -> Plan {
             } else if keyless {
                 notes.push(
                     "This public P2Pool instance has no authority key, so its Stratum V2 port is not \
-                     encrypted: mine at it only over a network you trust."
+                     encrypted: mine at it only over a network you trust. A Bitaxe always encrypts, \
+                     so it cannot connect."
                         .to_string(),
                 );
             }
@@ -378,7 +381,7 @@ pub fn plan(choices: &Choices, node: &Node) -> Plan {
                     Block {
                         title: "Knuth's config".to_string(),
                         body: knuth_jd_config(
-                            knuth_host.unwrap_or("0.0.0.0"),
+                            knuth_host.map_or("0.0.0.0", listen_address),
                             payout.as_deref().unwrap_or(PAYOUT_PLACEHOLDER),
                             &upstream,
                             key,
@@ -416,7 +419,7 @@ pub fn plan(choices: &Choices, node: &Node) -> Plan {
                     Block {
                         title: "Knuth's config".to_string(),
                         body: knuth_jd_config(
-                            knuth,
+                            knuth_host.map_or("127.0.0.1", listen_address),
                             payout.as_deref().unwrap_or(PAYOUT_PLACEHOLDER),
                             &upstream,
                             key,
@@ -469,7 +472,8 @@ pub fn plan(choices: &Choices, node: &Node) -> Plan {
             _ => "Pickaxe",
         };
         let other_way = if choices.device == Device::Sv2 {
-            " An SV2 device can still mine at it straight, with no node of your own."
+            " An SV2 device that needs no encryption can still mine at it straight, with no node \
+             of your own."
         } else {
             ""
         };
@@ -499,6 +503,16 @@ enum Listen<'a> {
     Sv2(Option<&'a str>),
 }
 
+/// Where a program listens on the computer `host`: at that address, or at every
+/// one when `host` is a name, as Pickaxe and Knuth can listen at no name.
+fn listen_address(host: &str) -> &str {
+    if host.parse::<Ipv4Addr>().is_ok() {
+        host
+    } else {
+        "0.0.0.0"
+    }
+}
+
 /// The `pickaxe stratum-v2 serve` command on one line, so it pastes the same
 /// in every shell. The upstream is this public P2Pool instance or the miner's
 /// Knuth; `jd` makes Pickaxe declare the jobs itself, in that mode.
@@ -512,11 +526,12 @@ fn pickaxe_block(
     let listen = match listen {
         Listen::Sv1(host) => format!(
             "--sv1-listen {}:{PICKAXE_SV1_PORT}",
-            host.unwrap_or("0.0.0.0")
+            host.map_or("0.0.0.0", listen_address)
         ),
-        Listen::Sv2(host) => {
-            format!("--listen {}:{PICKAXE_SV2_PORT}", host.unwrap_or("0.0.0.0"))
-        }
+        Listen::Sv2(host) => format!(
+            "--listen {}:{PICKAXE_SV2_PORT}",
+            host.map_or("0.0.0.0", listen_address)
+        ),
     };
     let mut command = format!(
         "pickaxe stratum-v2 serve {listen} --upstream {upstream} --upstream-key {key} \
@@ -582,9 +597,9 @@ fn knuth_jd_config(
     )
 }
 
-const KNUTH_NOTE: &str = "Knuth prints its own authority key when it starts. \
-                          sv2.mining.address is where blocks pay while this public P2Pool instance \
-                          can't be reached.";
+const KNUTH_NOTE: &str = "Knuth can serve miners only in a version after v1.11.0. It prints its \
+                          own authority key when it starts. sv2.mining.address is where blocks pay \
+                          while this public P2Pool instance can't be reached.";
 
 const PICKAXE_KEY_NOTE: &str =
     "Pickaxe's own key is on its dashboard: press i for Connection info.";
@@ -1121,6 +1136,18 @@ mod tests {
         let remote = plan(&choices, &chipnet_node());
         assert!(text(&remote).contains("sv2.bind                           = 192.168.1.30"));
         assert!(text(&remote).contains("--upstream 192.168.1.30:8442"));
+    }
+
+    /// Pickaxe and Knuth read an address where they listen, and nothing else.
+    #[test]
+    fn test_a_computer_given_by_its_name_listens_at_every_address() {
+        let mut choices = choices(Device::Sv1, Templates::Knuth);
+        choices.pickaxe_host = "pickaxe.lan".to_string();
+        choices.knuth_host = "knuth.lan".to_string();
+        let text = text(&plan(&choices, &chipnet_node()));
+        assert!(text.contains("sv2.bind                           = 0.0.0.0"));
+        assert!(text.contains("--sv1-listen 0.0.0.0:3333 --upstream knuth.lan:8442 "));
+        assert!(text.contains("URL:      stratum+tcp://pickaxe.lan:3333"));
     }
 
     #[test]

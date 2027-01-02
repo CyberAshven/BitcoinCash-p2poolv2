@@ -9,6 +9,7 @@ use crate::accounting::payout::payout_tree::PayoutTree;
 use crate::shares::share_block::ShareTransaction;
 use crate::shares::share_commitment::ShareCommitment;
 use crate::shares::weak::WeakShare;
+use crate::stratum::work::coinbase::EXTRANONCE_SEPARATOR;
 use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 use crate::stratum::work::tracker::coinbase2::Coinbase2;
 use bitcoin::BlockHash;
@@ -93,6 +94,11 @@ pub struct JobDetails {
 }
 
 impl JobDetails {
+    /// Bytes of the coinbase a miner puts together from this job.
+    pub(crate) fn coinbase_size(&self) -> usize {
+        self.coinbase1.len() / 2 + EXTRANONCE_SEPARATOR.len() + self.coinbase2.size()
+    }
+
     /// The merkle root a miner hashes on this job with its extranonce.
     ///
     /// The coinbase is hashed as its parts lie in the job, without putting it
@@ -422,9 +428,9 @@ impl JobTracker {
 
     /// Drop `job_id`, whose holder takes no more work on it.
     ///
-    /// The latest job this node built stays, since its coinbase metrics,
-    /// `/miner` and `/jd_prepare` read it, until the next time a latest job
-    /// is released: one released job is kept at most.
+    /// The latest job this node built stays, since its coinbase metrics and
+    /// `/jd_prepare` read it, until the next time a latest job is released:
+    /// one released job is kept at most.
     fn release_job(&self, job_id: JobId) {
         let released = if job_id == self.get_latest_job_id() {
             self.released_latest

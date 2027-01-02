@@ -13,9 +13,7 @@ use crate::accounting::payout::simple_pplns::SimplePplnsShare;
 use crate::shares::bch_headers::KnownBchHeader;
 use crate::shares::share_block::{ShareBlock, ShareHeader};
 use crate::store::Store;
-use crate::store::found_block::{
-    EffortSnapshot, FoundBlock, FoundBlockStatus, FoundBlockSummary, LatestFoundBlocks,
-};
+use crate::store::found_block::{EffortSnapshot, FoundBlock, FoundBlockStatus, LatestFoundBlocks};
 use crate::store::hashrate_samples::HashrateSample;
 use crate::store::mined_payload::{MinedPayload, PoolIncome};
 use crate::store::payout_tree::StoredPayoutTree;
@@ -177,6 +175,12 @@ impl StoreHandle {
         self.store.get_total_work()
     }
 
+    /// The confirmed sharechain work since the last pool block, in units of
+    /// difficulty.
+    pub fn work_since_last_block(&self) -> Result<f64, StoreError> {
+        self.store.work_since_last_block()
+    }
+
     /// Get BCHN-accepted pool blocks, ordered by Bitcoin Cash height.
     pub fn get_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError> {
         self.store.get_found_blocks()
@@ -201,16 +205,6 @@ impl StoreHandle {
             .get_accepted_found_block_by_blockhash(bitcoin_blockhash)
     }
 
-    /// Get the found-block summary data, newest first, with optional
-    /// window aggregates.
-    pub fn get_found_block_summary(
-        &self,
-        window_seconds: Option<u64>,
-        now: u64,
-    ) -> Result<FoundBlockSummary, StoreError> {
-        self.store.get_found_block_summary(window_seconds, now)
-    }
-
     /// Get the input share hashes whose bitcoin blocks were accepted.
     pub fn get_accepted_found_block_share_hashes(
         &self,
@@ -218,6 +212,22 @@ impl StoreHandle {
     ) -> Result<Vec<BlockHash>, StoreError> {
         self.store
             .get_accepted_found_block_share_hashes(share_hashes)
+    }
+
+    /// Get the `limit` found blocks below the `skip` highest, highest
+    /// bitcoin height first.
+    pub fn get_found_blocks_page(
+        &self,
+        skip: usize,
+        limit: usize,
+    ) -> Result<Vec<FoundBlock>, StoreError> {
+        self.store.get_found_blocks_page(skip, limit)
+    }
+
+    /// Get the found blocks whose header time is `oldest_time` or later,
+    /// highest bitcoin height first, without effort snapshots.
+    pub fn get_found_blocks_since(&self, oldest_time: u32) -> Result<Vec<FoundBlock>, StoreError> {
+        self.store.get_found_blocks_since(oldest_time)
     }
 
     /// Get claimed block candidates still awaiting BCHN verification.
@@ -752,10 +762,10 @@ mockall::mock! {
         pub fn get_genesis_blockhash(&self) -> Option<BlockHash>;
         pub fn get_chain_tip(&self) -> Result<BlockHash, StoreError>;
         pub fn get_total_work(&self) -> Result<Work, StoreError>;
+        pub fn work_since_last_block(&self) -> Result<f64, StoreError>;
         pub fn get_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_latest_found_blocks(&self, limit: usize, scan_limit: usize) -> Result<LatestFoundBlocks, StoreError>;
         pub fn get_accepted_found_block_by_blockhash(&self, bitcoin_blockhash: &BlockHash) -> Result<Option<FoundBlock>, StoreError>;
-        pub fn get_found_block_summary(&self, window_seconds: Option<u64>, now: u64) -> Result<FoundBlockSummary, StoreError>;
         pub fn get_accepted_found_block_share_hashes(&self, share_hashes: &[BlockHash]) -> Result<Vec<BlockHash>, StoreError>;
         pub fn get_candidate_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_orphaned_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;

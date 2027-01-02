@@ -53,8 +53,9 @@ the node depends on what they speak and who builds the block template:
 The Help page of a P2Pool node's dashboard has a settings generator: pick
 what your device speaks and who builds the block template (that node, your
 Knuth, or your BCHN or BCHD), type your addresses, and it prints the
-settings with the node's host, port and authority key filled in, each with
-a Copy button. Nothing typed there leaves your browser.
+settings with the node's host, port and authority key filled in, each block
+one click away from being copied. The node keeps nothing of what is typed
+there.
 
 The same settings by hand, from
 [docs/connecting-a-miner.md](docs/connecting-a-miner.md):
@@ -191,8 +192,10 @@ hardware, disk and ports are in
     once ([Private networking](docs/private-networking.md)).
     `config-bitcoin.sample.toml` is upstream's Bitcoin sample.
 
-4.  Run `p2poolv2 --config config.toml` and point miners at its
-    Stratum V2 port, 3336.
+4.  Run `p2poolv2 --config config.toml` and open
+    <http://127.0.0.1:46884/dashboard>, which says from the first second
+    whether the node is in order. Point miners at its Stratum V2 port,
+    3336.
 
 ## Install a release
 
@@ -289,14 +292,19 @@ is in [docs/small-miners.md](docs/small-miners.md).
 
 - **Built-in dashboard:** every node serves
   `http://<api hostname>:<api port>/dashboard`,
-  rendered in Rust with no scripts: pool, node and network hashrate,
-  found blocks, the newest shares, per-miner pages
-  (`/dashboard/miner?address=` takes a payout or share address), and
+  rendered in Rust with no scripts: whether the node is in order and
+  how far its sync has come, from the first second it runs, then pool,
+  node and network hashrate, found blocks, the newest shares, per-miner
+  pages
+  (`/dashboard/miner?address=` takes a payout or share address),
+  "Give shares away", which moves shares to another address with a
+  signature from your own wallet
+  ([signed lines](docs/sharechain/signed-lines.md)), and
   "Get a transaction mined" for transactions that nodes do not pass on
   ([docs/out-of-band](docs/out-of-band/README.md)). With
   `auth_user` set it asks for the API login; set
-  `public_dashboard = true` for a public node, where visitors can send
-  such transactions too.
+  `public_dashboard = true` for a public node, where visitors can use
+  both pages too.
 
 - **Your own frontend:** `web_root` under `[api]` serves a static build
   that reads the JSON API. `p2poolv2_web` is one, in Rust compiled to
@@ -356,9 +364,9 @@ MSRV 1.89, Rust 2024 edition.
 
 1.  Install Rust from [rustup](https://rustup.rs/) and
     [just](https://github.com/casey/just?tab=readme-ov-file#installation),
-    and the C libraries RocksDB and ZeroMQ build against. On Debian or
+    and what RocksDB and the TLS library are compiled with. On Debian or
     Ubuntu, as in `docker/p2poolv2/Dockerfile`:
-    `sudo apt-get install build-essential clang cmake git libbz2-dev liblz4-dev libsnappy-dev libssl-dev libzmq3-dev libzstd-dev pkg-config zlib1g-dev`
+    `sudo apt-get install build-essential clang cmake git`
 
 2.  `git clone https://github.com/CyberAshven/BitcoinCash-p2poolv2.git`
 

@@ -12,6 +12,10 @@ use p2poolv2_lib::out_of_band::notes::{KeyStatus, RelayingStatus};
 use p2poolv2_lib::out_of_band::service::{OutOfBandStatus, Quote};
 use p2poolv2_lib::store::mined_payload::{EarnedPayload, MinedPayload};
 
+/// What both pages with a line to sign say of the lines that move shares.
+pub(super) const NAMES_WHAT_MOVES_SHARES: &str = "A line that says <code>give</code>, \
+    <code>lock</code>, <code>claim</code> or <code>take back</code> there can move your shares";
+
 /// A share key that may announce.
 fn key() -> KeyStatus {
     KeyStatus {
@@ -198,6 +202,17 @@ pub(crate) fn transaction_pages() -> Vec<String> {
     pages
 }
 
+/// The browser goes to the part of the page the form's address names, and
+/// what came of the check starts there.
+#[test]
+fn the_form_leads_to_its_answer() {
+    let page = page(&view(Some(checked(15_200))));
+    assert!(page.contains(r##"action="/dashboard/transaction/send#answer""##));
+    let (_, from_the_button) = page.split_once(r#"id="answer""#).unwrap();
+    assert!(from_the_button.contains("It pays enough."));
+    assert!(!from_the_button.contains("<textarea"));
+}
+
 #[test]
 fn what_pays_the_least_it_must_can_be_sent() {
     let page = page(&view(Some(checked(15_200))));
@@ -276,6 +291,13 @@ fn a_node_without_a_relayer_key_still_offers_wallet_sending() {
     assert!(page.contains("Sign with WalletConnect"));
     assert!(page.contains("Sign with CashConnect"));
     assert!(!page.contains("<details open><summary>Other ways"));
+}
+
+/// The same key signs the lines that move shares, in the same wallet window.
+#[test]
+fn a_miner_reads_which_lines_move_shares() {
+    let page = page(&view(Some(checked(15_200))));
+    assert!(page.contains(NAMES_WHAT_MOVES_SHARES));
 }
 
 /// Without a template there is no expiry to sign, so neither signed way is
@@ -400,7 +422,8 @@ fn a_transaction_that_pays_no_miner_sees_what_they_ask() {
     let page = page(&view(Some(checked(15_200))));
     assert!(page.contains(r#"value="paid" disabled>"#));
     assert!(page.contains("It pays none of these yet"));
-    assert!(page.contains("<td>20,000 sats</td><td class=\"mono\">bchtest:qrelayer</td>"));
+    assert!(page.contains("<td>20,000 sats</td><td class=\"mono whole-hash\""));
+    assert!(page.contains(">bchtest:qrelayer</td>"));
 }
 
 #[test]
@@ -505,7 +528,7 @@ fn what_a_miner_was_asked_for_waits_for_another() {
 /// The link to what became of the transaction of [`sent`].
 fn look_again_link() -> String {
     let id = Txid::all_zeros();
-    format!(r#"<a href="/dashboard/transaction/send?id={id}">Look again</a>"#)
+    format!(r##"<a href="/dashboard/transaction/send?id={id}#answer">Look again</a>"##)
 }
 
 #[test]

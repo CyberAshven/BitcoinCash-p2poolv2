@@ -78,6 +78,7 @@ values below are what the P2Poolv2 node uses, for comparison.
 | Connections | `max_connections`, default 90% of the file descriptor limit, shared by every Stratum V2 connection | `lib/stratum/server.rs` |
 | Stratum V2 | At most 32 channels per connection, 32 jobs per channel, 10 s Noise handshake | `lib/stratum/sv2/mining.rs`, `lib/stratum/sv2/noise.rs` |
 | Stratum V2 idle connections | Closed after 900 s without work, counted from connecting and then from the last work message: a share submission, a custom job, a Job Declaration message, or a message of the `0x5052` or `0x4C54` extension. Setting up, the extensions negotiation and opening, updating or closing channels are not work | `IDLE_TIMEOUT` and `is_work`, `lib/stratum/sv2/server.rs` |
+| Stratum V2 clients that do not read | Closed when a message that the node sends is not taken within 30 s; the messages that came in the same read as the one being answered are still handled | `WRITE_TIMEOUT` and `answer_in_turn`, `lib/stratum/sv2/server.rs` |
 | Submit rate limit, miner bans | None | Not implemented |
 
 The reference node takes miners over Stratum V2 only. Its Stratum V1 code
@@ -191,7 +192,7 @@ marks the share invalid without relaying anything further.
 | Weak share fetches | 16 per peer, 512 in flight in total, 10 s timeout | `lib/node/weak_share_fetch.rs` |
 | Weak share fills | 64 in progress, 8 per peer, 10 s timeout | `lib/node/weak_share_fill.rs` |
 | Weak share relay rate | 192 per second per peer, bursts of 1,280 | `lib/shares/weak_pool.rs` |
-| Share transactions | Pool of 1,000 transactions or 4 MiB; each at most 50 KiB; 10 per second from all peers together, bursts of 100 (one shared bucket, `PEER_TRANSACTIONS_PER_SECOND`); at most 64 KiB selected into one local share (`MAX_SHARE_TRANSACTION_BYTES`, local policy) | `lib/shares/transaction_pool.rs` |
+| Share transactions | Pool of 1,000 transactions or 4 MiB; each at most 50 KiB; 10 per second from all peers together, bursts of 100 (one shared bucket, `PEER_TRANSACTIONS_PER_SECOND`); 1 per second from all visitors of the node's dashboard together, bursts of 20 (`VISITOR_TRANSACTIONS_PER_SECOND`); at most 64 KiB selected into one local share (`MAX_SHARE_TRANSACTION_BYTES`, local policy) | `lib/shares/transaction_pool.rs` |
 | Out-of-band notes (message version 3) | 256 notes or ids a message; 512 signature checks per peer at once, then 10 a second; 256 notes waiting, 4 notes', 16 envelopes' and 1 paid relayer's payloads under way, 1 of each per peer; per share key, notes lost in a week up to two for each weak share's worth of work, half of them at most for others (08, section 12a) | `lib/out_of_band/notes/book.rs`, `lib/out_of_band/ledger.rs` |
 | Block fetches | 16 in flight per peer, 10 s timeout; at most 1,000 blocks every peer failed, each asked of every peer again once a minute (08, section 5.3) | `lib/node/request_response_handler/block_fetcher/mod.rs` |
 

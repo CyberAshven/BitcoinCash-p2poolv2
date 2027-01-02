@@ -50,7 +50,7 @@ pub struct NetworkParameters {
     pub easy_numerator: u32,
     pub easy_denominator: u32,
     /// The network's switch from ten-minute blocks, pinned to the block it
-    /// follows as P2Pool's header gate pins it (`TickSchedule` in
+    /// follows as P2Pool pins it (`TickSchedule` in
     /// `p2poolv2_lib`). `None` until the network has switched and a release
     /// pins the block: every block then counts 600 ticks.
     pub interval_switch: Option<IntervalSwitch>,

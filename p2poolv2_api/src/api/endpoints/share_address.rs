@@ -7,8 +7,8 @@
 //!
 //! A share address names the same key as a P2PKH address of the miner's own
 //! wallet; only the prefix and the checksum differ
-//! (`docs/architecture/address-format.md`). The dashboard's help page gives
-//! the same answer in a form that needs no scripts.
+//! (`docs/architecture/address-format.md`). The settings builder on the
+//! dashboard's help page makes the same login in a form that needs no scripts.
 //!
 //! The owner is always the address the request names as the owner. It is
 //! never filled in from the payout address.
@@ -88,7 +88,7 @@ pub struct MinerLogin {
 
 /// The hash of the key `address` names: a share address, or a P2PKH CashAddr
 /// with or without its prefix. The error says why it names none.
-pub(super) fn owner_key(address: &str, share_network: BchShareNetwork) -> Result<[u8; 20], String> {
+pub(crate) fn owner_key(address: &str, share_network: BchShareNetwork) -> Result<[u8; 20], String> {
     let script = match parse_bitcoin_cash_miner(address, share_network)? {
         MinerAddress::ShareOwner(owner) => owner.script_pubkey(),
         MinerAddress::Payout(payout) => payout.as_script().to_owned(),
@@ -103,7 +103,7 @@ pub(super) fn owner_key(address: &str, share_network: BchShareNetwork) -> Result
 
 /// Answer for the shares `owner` is to own, mined by a miner that is paid at
 /// `payout`. The error says which of them to change, and why.
-pub(crate) fn describe_share_address(
+fn describe_share_address(
     share_network: BchShareNetwork,
     owner: &str,
     payout: Option<&str>,
@@ -217,7 +217,8 @@ pub(crate) async fn share_address(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::server::AppConfig;
+    use crate::api::node_status::NodeWatch;
+    use crate::api::server::{AppConfig, MinerTerms};
     use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
     use p2poolv2_lib::accounting::stats::metrics;
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
@@ -256,9 +257,11 @@ mod tests {
             sv2_pubkey: None,
             node_fee_bp: 0,
             donation_bp: 0,
+            miner_terms: MinerTerms::default(),
             pplns_window: None,
             out_of_band: None,
             store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+            node_watch: NodeWatch::default(),
         });
         (state, temp_dir)
     }

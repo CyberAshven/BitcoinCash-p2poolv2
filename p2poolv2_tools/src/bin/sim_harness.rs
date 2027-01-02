@@ -129,6 +129,8 @@ Env (nightly-specific):
   UNCLE_RATE_THRESHOLD       max uncle rate % to pass      (default 25)
   BITCOIND_DATADIR           regtest data directory        (default /tmp/bitcoind-p2poolv2)
   BITCOIND_BIN               path to BCHN's bitcoind        (default: bitcoind on PATH)
+  VERIFY_CHAIN_BIN           prebuilt verify_chain binary   (default: build it)
+  P2POOLV2_CLI_BIN           prebuilt p2poolv2_cli binary   (default: build it)
 
 Every run-swarm and failures variable (RUN_DIR, RPC_URL, SHARES_PER_BLOCK,
 LATENCY_MS, IDEAL_BLOCK_TIME, FAILURE_SEED, ...) applies as well.";

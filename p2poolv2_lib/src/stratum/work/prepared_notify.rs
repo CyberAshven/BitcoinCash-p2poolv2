@@ -6,8 +6,8 @@ use super::block_template::{BlockTemplate, parse_flags};
 #[cfg(test)]
 use super::coinbase::build_bitcoin_coinbase_transaction;
 use super::coinbase::{
-    LOCKTIME_LENGTH, SHA256_BLOCK_SIZE, build_coinbase, check_bch_coinbase_limit,
-    get_timestamp_bytes, split_coinbase,
+    EXTRANONCE_SEPARATOR, LOCKTIME_LENGTH, SHA256_BLOCK_SIZE, build_coinbase,
+    check_bch_coinbase_limit, get_timestamp_bytes, split_coinbase,
 };
 use super::coinbase_tag::ShareChainId;
 use super::error::WorkError;
@@ -27,6 +27,7 @@ use crate::accounting::stats::metrics::HASHES_PER_DIFFICULTY;
 use crate::pool_difficulty::target_to_u512;
 use crate::shares::auxpow::{SplitSlot, TokenSplit};
 use crate::shares::band::{BAND_CAP_UNIT, JobBand, compact_at_or_above};
+use crate::shares::coinbase_limit::{CoinbaseLimit, payout_level_byte};
 use crate::shares::merge_mining::MergeMiningCommitment;
 use crate::shares::share_block::{ShareTransaction, encode_optional_address};
 use crate::shares::share_commitment::{
@@ -193,6 +194,30 @@ fn split_coinbase2(
     Ok((middle.into(), coinbase2[locktime_start..].to_string()))
 }
 
+/// Builder inputs the params do not otherwise keep, for a rebuild
+/// ([`PreparedNotifyParams::rebuild_variant`]).
+#[derive(Clone)]
+struct RebuildInputs {
+    pool_signature: Vec<u8>,
+    clean_jobs: bool,
+    include_merge_mining: bool,
+}
+
+/// What a job needs to be rebuilt for miners that cannot read its whole
+/// coinbase (`shares::coinbase_limit`), and the params rebuilt so far.
+///
+/// Every miner with one limit and one donation on one template shares one
+/// rebuild, however many miners connect. A miner gets one of the six limits
+/// the node serves (`parse_password`) and chooses one of
+/// [`MINER_DONATION_CHOICES`] donations, so a template is rebuilt at most
+/// once for each pair in use. Rebuilt params carry no `CoinbaseLimits` of
+/// their own.
+struct CoinbaseLimits {
+    inputs: RebuildInputs,
+    /// Rebuilt params, by [`CoinbaseLimit::code`].
+    variants: [OnceLock<Arc<PreparedNotifyParams>>; CoinbaseLimit::CODES],
+}
+
 /// Donations a miner may choose: 0 to [`MAX_BITCOIN_CASH_CUT`] in steps of
 /// [`MINER_DONATION_STEP`], 21 of them.
 const MINER_DONATION_CHOICES: usize = (MAX_BITCOIN_CASH_CUT / MINER_DONATION_STEP) as usize + 1;
@@ -206,10 +231,7 @@ const MINER_DONATION_CHOICES: usize = (MAX_BITCOIN_CASH_CUT / MINER_DONATION_STE
 struct MinerDonations {
     /// The node's `donation_address`, which a miner's donation pays.
     address: PayoutAddress,
-    /// Builder inputs the params do not otherwise keep.
-    pool_signature: Vec<u8>,
-    clean_jobs: bool,
-    include_merge_mining: bool,
+    inputs: RebuildInputs,
     /// Rebuilt params, by basis points divided by [`MINER_DONATION_STEP`].
     variants: [OnceLock<Arc<PreparedNotifyParams>>; MINER_DONATION_CHOICES],
 }
@@ -264,9 +286,7 @@ pub struct CoinbaseFit {
 struct PayingShareAlone {
     base_payout_address: PayoutAddress,
     base_payout_script: ScriptBuf,
-    pool_signature: Vec<u8>,
-    clean_jobs: bool,
-    include_merge_mining: bool,
+    inputs: RebuildInputs,
     variants: Mutex<AloneVariants>,
 }
 
@@ -327,6 +347,8 @@ impl SharedParts {
 /// params rebuilt at that donation instead ([`Self::for_miner`]),
 /// shared by every miner who chose the same; when the window pays no entry
 /// (`WindowError::PaysNoEntry`), params are rebuilt per payout script as well.
+/// A miner whose `max-coinbase=` is shorter than the coinbase mines params
+/// rebuilt within that limit ([`Self::for_login`]).
 pub struct PreparedNotifyParams {
     /// Exact difficulty weights at this job's share-chain anchor, and on
     /// Bitcoin Cash the payout level each payee is drawn at.
@@ -334,6 +356,12 @@ pub struct PreparedNotifyParams {
     /// Set on a Bitcoin Cash P2Pool node's own params: how to rebuild them
     /// for a miner's own donation ([`Self::for_miner`]).
     miner_donations: Option<Box<MinerDonations>>,
+    /// Set on Bitcoin Cash params that keep no coinbase limit yet and may
+    /// need one: how to rebuild them within it ([`Self::for_login`]).
+    coinbase_limits: Option<Box<CoinbaseLimits>>,
+    /// The limit every share on these params sets on its coinbase, which
+    /// `payout_split` keeps: none but on a rebuild for miners that need one.
+    coinbase_limit: CoinbaseLimit,
     /// Set when the PPLNS window paid no entry (`WindowError::PaysNoEntry`):
     /// how to rebuild params paying each miner's own payout script.
     paying_share_alone: Option<Box<PayingShareAlone>>,
@@ -473,6 +501,16 @@ impl PreparedNotifyParams {
         self.share_chain_id
     }
 
+    /// Height of the Bitcoin Cash block a job on these params can find.
+    pub fn bitcoin_height(&self) -> u32 {
+        self.template.height
+    }
+
+    /// What that block pays in all, in satoshis.
+    pub fn coinbase_value(&self) -> u64 {
+        self.template.coinbasevalue
+    }
+
     /// Template whose share-chain payout snapshot this job commits to.
     pub(crate) fn template(&self) -> &Arc<BlockTemplate> {
         &self.template
@@ -606,12 +644,11 @@ impl PreparedNotifyParams {
                 })?,
             );
             let rebuilt = Arc::new(self.rebuild_variant(
-                &alone.pool_signature,
-                alone.clean_jobs,
-                alone.include_merge_mining,
+                &alone.inputs,
                 weights,
                 donation_address,
                 effective_donation,
+                self.coinbase_limit,
             )?);
             let mut variants = alone
                 .variants
@@ -647,29 +684,107 @@ impl PreparedNotifyParams {
         // Two miners choosing a new donation at once may both build; the
         // first stored is the one every miner gets.
         let rebuilt = Arc::new(self.rebuild_variant(
-            &miner_donations.pool_signature,
-            miner_donations.clean_jobs,
-            miner_donations.include_merge_mining,
+            &miner_donations.inputs,
             Arc::clone(weights),
             donation_address,
             donation,
+            self.coinbase_limit,
         )?);
         Ok(Some(Arc::clone(slot.get_or_init(|| rebuilt))))
     }
 
-    /// These params built again with `weights`, `donation_address` and
-    /// `donation`, through the same builder as the node's own. What does not
+    /// The params of a job the pool builds for a miner whose login chose
+    /// `donation` and `coinbase_limit`: [`Self::for_miner`], rebuilt within
+    /// the limit when the coinbase is longer than that.
+    ///
+    /// `Ok(None)` means these params are the miner's. A share sets a limit
+    /// only when it needs one, so while the payout list is short every miner
+    /// shares the same jobs.
+    pub(crate) fn for_login(
+        &self,
+        donation: Option<u16>,
+        payout_address: Option<&PayoutAddress>,
+        coinbase_limit: CoinbaseLimit,
+    ) -> Result<Option<Arc<PreparedNotifyParams>>, WorkError> {
+        let own = self.for_miner(donation, payout_address)?;
+        if !own.as_deref().unwrap_or(self).outgrows(coinbase_limit) {
+            return Ok(own);
+        }
+        self.within_limit(own, coinbase_limit)
+    }
+
+    /// [`Self::for_login`] for a job the miner declares, always within its
+    /// limit. The payout list follows the revenue of the miner's own block,
+    /// which the node does not know yet, so a list that fits now may not fit
+    /// the declared job.
+    pub(crate) fn for_declaration(
+        &self,
+        donation: Option<u16>,
+        payout_address: Option<&PayoutAddress>,
+        coinbase_limit: CoinbaseLimit,
+    ) -> Result<Option<Arc<PreparedNotifyParams>>, WorkError> {
+        let own = self.for_miner(donation, payout_address)?;
+        if coinbase_limit.is_none() {
+            return Ok(own);
+        }
+        self.within_limit(own, coinbase_limit)
+    }
+
+    /// `own`, or these params when it is `None`, rebuilt within
+    /// `coinbase_limit`. Params without [`Self::coinbase_limits`] stay as
+    /// they are.
+    fn within_limit(
+        &self,
+        own: Option<Arc<PreparedNotifyParams>>,
+        coinbase_limit: CoinbaseLimit,
+    ) -> Result<Option<Arc<PreparedNotifyParams>>, WorkError> {
+        let params = own.as_deref().unwrap_or(self);
+        let (Some(limits), Some(weights)) = (&params.coinbase_limits, &params.pplns_weights) else {
+            return Ok(own);
+        };
+        let slot = &limits.variants[usize::from(coinbase_limit.code())];
+        if let Some(rebuilt) = slot.get() {
+            return Ok(Some(Arc::clone(rebuilt)));
+        }
+        // Two miners asking for a new limit at once may both build; the first
+        // stored is the one every miner gets.
+        let rebuilt = Arc::new(params.rebuild_variant(
+            &limits.inputs,
+            Arc::clone(weights),
+            params.donation_address.clone(),
+            params.donation,
+            coinbase_limit,
+        )?);
+        Ok(Some(Arc::clone(slot.get_or_init(|| rebuilt))))
+    }
+
+    /// Whether the coinbase of a job on these params is longer than
+    /// `coinbase_limit`, which no coinbase is when that is none.
+    pub(crate) fn outgrows(&self, coinbase_limit: CoinbaseLimit) -> bool {
+        coinbase_limit
+            .bytes()
+            .is_some_and(|bytes| self.coinbase_size() > bytes)
+    }
+
+    /// Bytes of the coinbase a miner's job on these params has.
+    pub(crate) fn coinbase_size(&self) -> usize {
+        let (prefix, suffix) = self.coinbase_part_lengths();
+        prefix + EXTRANONCE_SEPARATOR.len() + suffix
+    }
+
+    /// These params built again with `weights`, `donation_address`,
+    /// `donation` and `coinbase_limit`, through the same builder as the node's own. What does not
     /// depend on whom the coinbase pays is taken over, not computed again
     /// ([`SharedParts`]).
     fn rebuild_variant(
         &self,
-        pool_signature: &[u8],
-        clean_jobs: bool,
-        include_merge_mining: bool,
+        inputs: &RebuildInputs,
         weights: Arc<PplnsWeights>,
         donation_address: Option<PayoutAddress>,
         donation: Option<u16>,
+        coinbase_limit: CoinbaseLimit,
     ) -> Result<PreparedNotifyParams, WorkError> {
+        let payout_split = self.payout_split.within(coinbase_limit);
         let payouts = build_pplns_outputs(
             self.template.coinbasevalue,
             &weights,
@@ -677,7 +792,7 @@ impl PreparedNotifyParams {
             donation,
             &self.fee_address,
             self.fee,
-            self.payout_split,
+            payout_split,
         )
         .map_err(|error| WorkError {
             message: error.to_string(),
@@ -685,10 +800,11 @@ impl PreparedNotifyParams {
         let mut builder = PreparedNotifyParamsBuilder::new(
             Arc::clone(&self.template),
             payouts,
-            pool_signature,
-            clean_jobs,
+            &inputs.pool_signature,
+            inputs.clean_jobs,
         )
-        .payout_split(self.payout_split)
+        .payout_split(payout_split)
+        .coinbase_limit(coinbase_limit)
         .prev_share_blockhash(self.prev_share_blockhash)
         .uncles(self.uncles.clone())
         .bits(self.bits)
@@ -696,7 +812,7 @@ impl PreparedNotifyParams {
         .donation(donation)
         .fee_address(self.fee_address.clone())
         .fee(self.fee)
-        .include_merge_mining(include_merge_mining)
+        .include_merge_mining(inputs.include_merge_mining)
         .merge_tokens(self.merge_tokens.clone())
         .share_version(self.share_version)
         .band_cap(self.band_cap)
@@ -748,7 +864,8 @@ impl PreparedNotifyParams {
     /// minimum, its bits, carries the template's band cap and weak ratio,
     /// carries no weak shares and wants its own bits, so it asks for no
     /// easier weak target. Its payout level is `payout_level`, the one the
-    /// token's identity chose or the node's own.
+    /// token's identity chose or the node's own, and its coinbase limit that
+    /// of these params.
     pub(crate) fn mining_job_token_at_level(
         &self,
         nonce: [u8; 32],
@@ -776,7 +893,7 @@ impl PreparedNotifyParams {
         self.band_cap
             .consensus_encode(&mut token)
             .expect("vector writer");
-        token.push(payout_level);
+        token.push(payout_level_byte(payout_level, self.coinbase_limit));
         self.weak_ratio
             .consensus_encode(&mut token)
             .expect("vector writer");
@@ -793,7 +910,7 @@ impl PreparedNotifyParams {
     /// Splits by the rule the validator applies to the declared coinbase: on
     /// Bitcoin Cash the hybrid payout at the limit `merge_mining` sets (the
     /// token share's when it names tokens, BCH's transaction limit when it is
-    /// the exact empty commitment), so the validator rebuilds the same
+    /// the exact empty commitment) or the lower one of these params, so the validator rebuilds the same
     /// outputs and tree for the declared value.
     pub(crate) fn declared_outputs(
         &self,
@@ -855,11 +972,14 @@ impl PreparedNotifyParams {
     }
 
     /// The split a declared coinbase carrying `merge_mining` follows: this
-    /// chain's, at the limit the commitment sets.
+    /// chain's, at the limit the commitment sets or the lower one of these
+    /// params.
     pub(crate) fn declared_split(&self, merge_mining: &MergeMiningCommitment) -> PayoutSplit {
         match self.payout_split {
             PayoutSplit::EveryPayee => PayoutSplit::EveryPayee,
-            PayoutSplit::BchHybrid { .. } => bch_split_for_commitment(merge_mining),
+            PayoutSplit::BchHybrid { .. } => {
+                bch_split_for_commitment(merge_mining).within(self.coinbase_limit)
+            }
         }
     }
 
@@ -923,7 +1043,7 @@ impl PreparedNotifyParams {
         let mut suffix = Vec::with_capacity(self.commitment_suffix.len());
         suffix.extend_from_slice(&self.commitment_suffix[..band_offset]);
         append_band(&mut suffix, job_band.wanted_bits, self.band_cap, self.bits);
-        append_payout_level(&mut suffix, payout_level);
+        append_payout_level(&mut suffix, payout_level, self.coinbase_limit);
         append_weak_shares(
             &mut suffix,
             self.weak_ratio,
@@ -1126,6 +1246,7 @@ pub(crate) struct PreparedNotifyParamsBuilder {
     paying_share_alone: Option<PayoutAddress>,
     pays_paying_share_alone: bool,
     payout_split: PayoutSplit,
+    coinbase_limit: CoinbaseLimit,
     template: Arc<BlockTemplate>,
     payouts: CoinbasePayouts,
     pool_signature: Vec<u8>,
@@ -1171,6 +1292,7 @@ impl PreparedNotifyParamsBuilder {
             paying_share_alone: None,
             pays_paying_share_alone: false,
             payout_split: PayoutSplit::EveryPayee,
+            coinbase_limit: CoinbaseLimit::NONE,
             template,
             payouts: payouts.into(),
             pool_signature: pool_signature.to_vec(),
@@ -1289,6 +1411,14 @@ impl PreparedNotifyParamsBuilder {
     /// declared job follows the limit its commitment sets (`declared_split`).
     pub fn payout_split(mut self, payout_split: PayoutSplit) -> Self {
         self.payout_split = payout_split;
+        self
+    }
+
+    /// The limit every share on these params sets on its coinbase, which
+    /// `payout_split` must keep already; none by default
+    /// (`shares::coinbase_limit`).
+    fn coinbase_limit(mut self, coinbase_limit: CoinbaseLimit) -> Self {
+        self.coinbase_limit = coinbase_limit;
         self
     }
 
@@ -1424,7 +1554,9 @@ impl PreparedNotifyParamsBuilder {
             })
         });
         if merge_tokens.is_some()
-            && self.payout_split != PayoutSplit::for_chain(crate::config::Chain::BitcoinCash, true)
+            && self.payout_split
+                != PayoutSplit::for_chain(crate::config::Chain::BitcoinCash, true)
+                    .within(self.coinbase_limit)
         {
             return Err(WorkError {
                 message: "jobs merge-mining tokens need payouts at the token share's limit"
@@ -1578,7 +1710,11 @@ impl PreparedNotifyParamsBuilder {
         let commitment_band_offset = self.include_merge_mining.then(|| {
             let band_offset = commitment_suffix.len();
             append_band(&mut commitment_suffix, self.bits, self.band_cap, self.bits);
-            append_payout_level(&mut commitment_suffix, self.payout_level);
+            append_payout_level(
+                &mut commitment_suffix,
+                self.payout_level,
+                self.coinbase_limit,
+            );
             append_weak_shares(
                 &mut commitment_suffix,
                 self.weak_ratio,
@@ -1589,13 +1725,30 @@ impl PreparedNotifyParamsBuilder {
             band_offset
         });
 
+        let inputs = RebuildInputs {
+            pool_signature: self.pool_signature,
+            clean_jobs: self.clean_jobs,
+            include_merge_mining: self.include_merge_mining,
+        };
+        //* A coinbase that pays the paying share alone needs no limit: with a
+        //* donation and a fee it has three payees at most, which fit the
+        //* smallest one (`CoinbaseLimit::SMALLEST_BYTES`).
+        let coinbase_limits = (self.include_merge_mining
+            && self.coinbase_limit.is_none()
+            && self.pplns_weights.is_some()
+            && !self.pays_paying_share_alone)
+            .then(|| {
+                Box::new(CoinbaseLimits {
+                    inputs: inputs.clone(),
+                    variants: std::array::from_fn(|_| OnceLock::new()),
+                })
+            });
+
         let paying_share_alone = self.paying_share_alone.map(|base_payout_address| {
             Box::new(PayingShareAlone {
                 base_payout_script: base_payout_address.script_pubkey(),
                 base_payout_address,
-                pool_signature: self.pool_signature.clone(),
-                clean_jobs: self.clean_jobs,
-                include_merge_mining: self.include_merge_mining,
+                inputs: inputs.clone(),
                 variants: Mutex::new(HashMap::with_capacity(MINER_DONATION_CHOICES)),
             })
         });
@@ -1603,9 +1756,7 @@ impl PreparedNotifyParamsBuilder {
         let miner_donations = self.miner_donation_address.map(|address| {
             Box::new(MinerDonations {
                 address,
-                pool_signature: self.pool_signature,
-                clean_jobs: self.clean_jobs,
-                include_merge_mining: self.include_merge_mining,
+                inputs,
                 variants: std::array::from_fn(|_| OnceLock::new()),
             })
         });
@@ -1613,6 +1764,8 @@ impl PreparedNotifyParamsBuilder {
         Ok(PreparedNotifyParams {
             pplns_weights: self.pplns_weights,
             miner_donations,
+            coinbase_limits,
+            coinbase_limit: self.coinbase_limit,
             paying_share_alone,
             pays_paying_share_alone: self.pays_paying_share_alone,
             payout_split: self.payout_split,
@@ -1915,6 +2068,7 @@ pub(crate) fn insert_miner_job(
             wanted_bits: prepared.band_bits(job_band.wanted_bits),
             band_cap: prepared.commitment_band_cap(),
             payout_level: job_level,
+            coinbase_limit: prepared.coinbase_limit,
             weak_ratio,
             weak_count,
             weak_asking,
@@ -2069,5 +2223,7 @@ pub(crate) fn set_clean_jobs(notify_json: &mut String) {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod coinbase_limit_tests;
 #[cfg(test)]
 mod donation_tests;

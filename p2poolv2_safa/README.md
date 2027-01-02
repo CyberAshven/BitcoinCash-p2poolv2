@@ -116,8 +116,8 @@ cb_branch`, `h ≤ 16`, `d ≤ 25`, nothing trailing). The covenant:
    cubic, the ratio of the anchor block's 600-tick interval to the header's,
    then the clamps), the header's time standing in for its parent's:
    - the parent's ticks and the header's interval come from the network's
-     switch to shorter blocks, pinned to the block it follows as P2Pool's
-     header gate pins it (`TickSchedule` in `p2poolv2_lib`): a block has 600
+     switch to shorter blocks, pinned to the block it follows as
+     `TickSchedule` in `p2poolv2_lib` pins it: a block has 600
      ticks up to the switch block and the switch's interval after it, and a
      header is one of the shorter blocks once its parent is the switch block
      or a later one. Chipnet: after block 332,450, 60 ticks, so a one-minute
@@ -292,13 +292,13 @@ and makes the script 18 bytes smaller than the no-market linear covenant
   a switch pinned, and the covenant deployed on 2026-10-29 run on the same
   blocks: it refuses every one after 332,451 that is not a
   minimum-difficulty block.
-- **Against P2Pool's header gate** (`p2poolv2_lib`,
+- **Against P2Pool's header check** (`p2poolv2_lib`,
   `shares/bch_asert/tests.rs`): the compiled Function 7 in the VM, the Rust
   model and `BchAsert::check_header_bits` without a known parent give one
   verdict around both edges of both networks' bands, on those 22 chipnet
   blocks dated from two hours before to two hours after their own time, and
   on a mainnet with a switch pinned in both; and the covenant's parameters
-  are the gate's, pinned switch included. The covenant's lock heights, run
+  are P2Pool's, pinned switch included. The covenant's lock heights, run
   in the VM, are checked against the schedule's own rule for when a lock
   height is final.
 - **Claims and attacks** (`tests/claims.rs`): whole claims with and without
@@ -438,9 +438,10 @@ replace it with:
 
 The password file contains one line; a trailing newline is allowed.
 Passwords are never printed or stored in the journal. RPC URLs cannot
-contain embedded credentials. The RPC node's network must match the
-deployment. Use a node with historical block data and `txindex` when
-starting from an already-spent vault: BCHN's
+contain embedded credentials. The RPC node, a BCHN, Knuth or BCHD, must be
+on the deployment's network; on chipnet BCHD has to be later than 0.22.4,
+which does not know the one-minute blocks there. Use a node with historical
+block data and `txindex` when starting from an already-spent vault: BCHN's
 [`getrawtransaction`](https://docs.bitcoincashnode.org/doc/json-rpc/getrawtransaction/)
 needs that index for a historical transaction without its block hash.
 
@@ -530,11 +531,10 @@ target ten times easier. Chipnet switched after block 332,450 (2026-11-15);
 mainnet switches at median time past 1,810,382,400 (2027-05-15 12:00 UTC).
 
 A covenant sees one header, so it cannot work out a median time past. It
-is compiled with the switch pinned to its block, the same pin P2Pool's
-header gate uses for a share that follows share version 1, and its band
-is the gate's, number for number (`p2poolv2_lib` compares them in the VM).
-From share version 2 on P2Pool takes the ticks from the known block a token
-share builds on instead. Both count the same ticks while the covenant's pin
+is compiled with the switch pinned to its block, as P2Pool's `TickSchedule`
+pins it, and its band is P2Pool's, number for number (`p2poolv2_lib`
+compares them in the VM). A token share is checked with the ticks of the
+known block it builds on. Both count the same ticks while the covenant's pin
 is the block the network switched after, so a token share P2Pool accepts then
 passes the covenant's band. A covenant compiled without the pin refuses such
 a share after the switch.
@@ -548,14 +548,14 @@ What follows from compiling the pin in:
   (`ref × 1.1`) did not admit a tenfold easier target either. A covenant has
   to be deployed
   after the network's switch block is known and pinned.
-- **Mainnet has no pin yet**, here or in P2Pool's gate, because its switch
+- **Mainnet has no pin yet**, here or in P2Pool, because its switch
   block does not exist yet. A mainnet covenant compiled today counts every
   block as ten minutes and stops accepting claims at the switch. `genesis`
   refuses mainnet. Pinning the block takes a new covenant here and the same
   pin in P2Pool, in one change; a test fails if one side pins a switch the
-  other does not. In P2Pool the pin changes the verdict only on token shares
-  of share version 1, which makes it a share-chain rule change while a chain
-  still follows that version.
+  other does not. P2Pool's shares go by the known headers, and the pin only
+  answers for the oldest ones of a new store
+  ([one-minute blocks](../docs/sharechain/current-chain.md#one-minute-blocks)).
 - **The 2026-10-29 chipnet deployment** has the covenant from before:
   every block ten minutes. It accepts chipnet's real blocks up to 332,451
   and, after that, only minimum-difficulty blocks (nBits `1d00ffff`):
@@ -863,12 +863,14 @@ Run the v2 real-node suite against local Docker images `bchn-test:29.2.0` and `b
 cargo nextest run --locked -p p2poolv2_safa --test bchn_regtest --run-ignored only --no-capture
 ```
 
-The first four ignored tests passed on 2026-12-26 with the times below, and all five passed on 2026-12-31:
+The first four ignored tests passed on 2026-12-26 with the times below, the fifth and those four on 2026-12-31, and all six on 2027-01-01:
 
 - `chipnet_exact_covenant_on_bchn_29_2_0` (1.73 s on `bchn-test:29.2.0`) and `chipnet_exact_covenant_on_bchn_mr2184` (1.87 s on `bchn-mr2184-test:local`): compiled the exact 1,394-byte chipnet `safa.cash` (`fee_k` 1,975, `lock_hash` `7ed57cc7...8bc1e7`), deployed and mined genesis, mined real P2Pool-format `CTMM v2` coinbase blocks via `submitblock`, rejected lock height `L - 1`, rejected final sequence with CLTV, rejected wrong-thread spends and altered thread bytes, accepted and mined split claims, rejected top-ups of `+0` sat, `-1` sat, and `-1` token, accepted and mined a `+1` sat top-up followed by a claim using the pre-top-up proof, rejected a dry 1,000-satoshi vault claim (`64: dust`) until a `+20,000` satoshi top-up and then mined the claim, and exercised a halving boundary (`1,000 -> 750 -> 500`, rejecting era-0 reward `250`, accepting era-1 reward `125`).
 - `asert_band_and_600_to_60_switch_on_bchn_mr2184` (18.01 s on `bchn-mr2184-test:local` with `-upgrade2027activationtime=1700000000`, `S_reg = 121`, `ticks = 72,600`): verified pre-switch and post-switch ASERT band edges on both sides of the hard and easy limits, refused `powLimit` when `allow_pow_limit = false`, refused the 10x harder pre-switch formula after the switch, rejected a post-switch claim at `h_post + 8` (`64: bad-txns-nonfinal`) and mined it at `h_post + 9` into `h_post + 10` (`h_post = 142`, `ticks = 73,860`, `lock_height = 124`), and rejected a SplitCap-ASERT block-counted target while mining the tick-counted target.
 - `claimer_mainnet_scale_large_mempool_and_full_blocks` (20.31 s on `bchn-test:29.2.0` with `-blockmaxsize=8000000 -maxmempool=300`, 2,100 standard 70-output background transactions in the mempool and mined into a 4,818,929-byte block with 2,103 transactions): baseline sequential verbose `getrawtransaction(txid, true)` scanned 2,100 mempool transactions in 7,344.0 ms (48,731,490 bytes JSON); the new cold raw-hex bounded-batch scan finished in 1,169.2 ms (4,815,300 bytes raw, 2,100 RPCs); a warm poll with 0 new transactions finished in 8.0 ms (0 `getrawtransaction` calls, 0 `getblock` calls); a chained unconfirmed spend resolved via `getmempoolentry.spentby` in 2.84 ms (1 `getmempoolentry`, 1 `getrawtransaction`, 0 list or block calls); verbose `getblock(hash, 2)` on the 4.82 MB block took 5,833.7 ms (48,785,920 bytes JSON); raw binary `getblock(hash, 0)` followed both vault hops in that block in 769.8 ms (1 `getblock` call, 0 mempool list calls).
 - `claimer_follows_an_unconfirmed_move_across_a_reorg` (on `bchn-test:29.2.0`, added 2026-12-31): the last block the claimer scanned is replaced while a top-up of its vault waits in the mempool, and the claimer follows the top-up; a claimer that sees the same move only after it was mined stops with `anchor changed` and keeps its journal.
+- `claimer_with_a_new_journal_follows_a_vault_that_moved_in_blocks` (on `bchn-test:29.2.0`, added 2027-01-01): two top-ups move the vault of thread 2, each in a block of its own, and a claimer with a new journal that starts at the genesis output reads that start back from the chain and follows both.
+- BCHD beside BCHN (2027-01-01): a relay between these tests and their BCHN handed every block and every transaction to a BCHD on its own regtest chain too, with `rejectnonstd` on, and compared the answers. BCHD 0.22.4 (the build of our StartOS package, whose one patch concerns only the rebuilding of the UTXO set) took the 353 blocks of `chipnet_exact_covenant_on_bchn_29_2_0` and the two small claimer tests and refused the same nine transactions, with BCHN's codes and reasons. BCHD `master` at `b1e5dae0`, which has the one-minute blocks that no BCHD release knows yet, did the same in all six tests: 757 blocks, one of 4,818,929 bytes, and 26 refusals. The claimer also followed the vault with BCHD as its only node, in the two small tests with 0.22.4 and in all three with `master`. Sending a claim and picking up a pending one have not run on BCHD; asked on their own, both versions give the answers this reads: -5 for an unknown transaction, -27 for one in a block, and the transaction id again for one in the mempool. 0.22.4 has no `getmempoolentry`, which the large test expects; without it the claimer searches the blocks and the whole mempool. No test mines a block with a wrong claim, so for blocks this shows only that BCHD takes what BCHN accepts. The relay is a Python script and stays outside this repository, which takes Rust only.
 
 Live end-to-end rehearsal on private BCHN MR 2184 regtest (2026-12-26, unmodified `safa`, `p2poolv2`, `p2poolv2_cli`, and `sv2_cpu_miner` binaries built at `4152cb7d`, spare `127.0.0.1` ports only, container and data deleted after the run). Its scripts are in `p2poolv2_safa/rehearsal` on the branch `wip/20261226-safa-rehearsal-scripts` and stay there, because they are Python and this repository takes Rust only:
 

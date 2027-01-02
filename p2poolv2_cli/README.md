@@ -151,10 +151,10 @@ given. Networks are `mainnet` (or `main`), `chipnet`, `scalenet` and
 `p2pool:`, `tp2pool:`, `sp2pool:` or `rp2pool:`, respectively. It keeps
 the same P2PKH key hash and recomputes the checksum.
 
-Use the result as `[stratum] miner_address`, or as the Stratum password
-`p2p=<share-address>`. This address owns share-chain outputs, so its key
-must be able to sign share spends. Select it separately from the BCH
-payout address used in the Stratum username.
+Use the result as `[stratum] miner_address`, or add it to a miner's user
+identity as `,p2p=<share-address>`. This address owns share-chain outputs,
+so its key must be able to sign share spends. Select it separately from the
+BCH payout address used in the Stratum username.
 
 BCH payouts accept P2PKH, P2SH20 and P2SH32 CashAddr, including their
 token-aware forms. Share ownership accepts only P2PKH; `bch-share-address` rejects
@@ -201,8 +201,33 @@ hidden prompt and never taken on the command line; the secret is read the
 same way. A mainnet key is refused on chipnet or regtest and the other way
 round. Fees default to 1 satoshi per byte on Bitcoin Cash and 0 on the
 share chain (`--fee-rate`). Outputs below BCHN's dust threshold (546 for
-P2PKH, 576 for a contract) are refused. Share-chain transactions are not
-relayed or mined by nodes yet; see the status section of the design.
+P2PKH, 576 for a contract) are refused. `transactions submit` hands a
+share-chain transaction to a node, which relays and mines it.
+
+`bch-trade line` does the share chain's part without the key: the owner's
+wallet signs a line of text with "Sign message"
+(`docs/sharechain/signed-lines.md`). The line names each share by its height, so
+`--coin` takes that too: `outpoint`, `units` and `coinbase_root_height` of
+`GET /share_utxos`, with colons between them. To give shares away the command
+is not needed: the dashboard of a node has
+the page "Give shares away" for that (`/dashboard/give`).
+
+```sh
+# Prints the line and the address to sign it with.
+p2poolv2_cli bch-trade line give --network chipnet \
+  --coin <txid>:<vout>:<units>:<height> \
+  --from tp2pool:q<owner> --to tp2pool:q<new owner>
+
+# The same with the wallet's signature: prints the transaction.
+p2poolv2_cli bch-trade line give --network chipnet \
+  --coin <txid>:<vout>:<units>:<height> \
+  --from tp2pool:q<owner> --to tp2pool:q<new owner> --signature <base64>
+```
+
+`lock`, `claim` and `take-back` take the contract as `--redeem-script`, and
+`claim` the secret as above. `lock` refuses a contract whose way back opens
+after a share has expired. `--coin` repeats for more shares, `--fee` burns
+share units, and `--genesis` names a share chain other than the network's own.
 
 ### out-of-band
 

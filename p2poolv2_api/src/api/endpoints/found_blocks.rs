@@ -2,23 +2,26 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::api::block_effort::{EffortAverages, shown_effort};
 use crate::api::dashboard::unix_now;
 use crate::api::error::ApiError;
+use crate::api::found_block_cache::{CoinbaseTagCache, FoundBlockCache};
 use crate::api::server::AppState;
 use crate::api::store_read::run_store_read_json;
 use axum::{
-    Json,
+    Json, Router,
     extract::{Query, State},
     response::{IntoResponse, Response},
+    routing::get,
 };
 use bitcoin::BlockHash;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::address_display::payout_address_string;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
-use p2poolv2_lib::store::found_block::{
-    EffortSnapshot, FoundBlock, FoundBlockChartPoint, FoundBlockSummary, FoundBlockTagCount,
-};
+use p2poolv2_lib::store::found_block::{EffortSnapshot, FoundBlock};
+use p2poolv2_lib::store::writer::StoreError;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -41,8 +44,7 @@ const MAX_FOUND_BLOCK_SHARES_QUERY_LENGTH: usize = 8 * 1024;
 /// Query parameters for the /found_blocks endpoint.
 #[derive(Deserialize)]
 pub struct FoundBlocksQuery {
-    /// Number of most recent found blocks to return. Without it, every
-    /// found block is returned.
+    /// Number of most recent found blocks to return, 100 without it.
     pub num: Option<u32>,
 }
 
@@ -81,12 +83,12 @@ pub struct FoundBlockResponse {
     pub bitcoin_time: u32,
     pub miner_bitcoin_address: String,
     /// The work since the previous find over the network difficulty the
-    /// chain required at this block's height, kept when it was accepted
-    /// and re-derived from the store at read time. The denominator falls
+    /// chain required at this block's height, both read from the store
+    /// with the block. The denominator falls
     /// back to the block's own nBits where the chain cannot be
     /// determined, which on a test network that allows
-    /// minimum-difficulty blocks can read far too high. Blocks accepted
-    /// before snapshots were kept have no effort.
+    /// minimum-difficulty blocks can read far too high. A block whose
+    /// share is not in the share chain may have no effort.
     pub effort: Option<EffortSnapshot>,
     /// The coinbase tag of the bitcoin block this find's share carries, its
     /// lines joined by ` | ` (`docs/stratum.md`, "The coinbase tag"), read
@@ -98,26 +100,12 @@ pub struct FoundBlockResponse {
 
 impl FoundBlockResponse {
     /// The store keeps the payout address in Bitcoin's base58 spelling; on a
-    /// Bitcoin Cash node it is shown as CashAddr, as everywhere else.
-    ///
-    /// `chain_store_handle` derives the effort denominator at read time
-    /// (`ChainStoreHandle::effort_inputs`); nothing extra is stored on
-    /// the block.
+    /// Bitcoin Cash node it is shown as CashAddr, as everywhere else. The
+    /// effort is [`shown_effort`]; nothing extra is stored on the block.
     fn new(
         block: &FoundBlock,
         cash_network: Option<BchShareNetwork>,
         chain_store_handle: &ChainStoreHandle,
-    ) -> Self {
-        let effort = effective_effort(block, chain_store_handle);
-        Self::with_effort(block, cash_network, effort)
-    }
-
-    /// Build one response row with an effort snapshot already resolved
-    /// against the chain store.
-    fn with_effort(
-        block: &FoundBlock,
-        cash_network: Option<BchShareNetwork>,
-        effort: Option<EffortSnapshot>,
     ) -> Self {
         Self {
             bitcoin_height: block.bitcoin_height,
@@ -131,7 +119,7 @@ impl FoundBlockResponse {
                 Ok(address) => payout_address_string(&address, cash_network),
                 Err(_) => block.miner_bitcoin_address.clone(),
             },
-            effort,
+            effort: shown_effort(block, chain_store_handle),
             // Filled in per response by `attach_coinbase_tags`, which reads
             // each share body from the chain store after `new`.
             coinbase_tag: None,
@@ -139,59 +127,23 @@ impl FoundBlockResponse {
     }
 }
 
-/// The effort snapshot a row or average uses: the kept work and the chain
-/// difficulty in force at the block's height, falling back to the snapshot's
-/// own difficulty where the chain cannot be determined.
-fn effective_effort(
-    block: &FoundBlock,
-    chain_store_handle: &ChainStoreHandle,
-) -> Option<EffortSnapshot> {
-    let snapshot = block.effort?;
-    let inputs = chain_store_handle.effort_inputs(block);
-    Some(EffortSnapshot {
-        work: snapshot.work,
-        network_difficulty: inputs.chain_difficulty.or(snapshot.network_difficulty),
-    })
-}
-
-/// One find's effort as a ratio: its work over its positive network
-/// difficulty, or `None` when it predates effort snapshots or has no
-/// positive difficulty to divide by.
-fn effort_ratio(effort: Option<&EffortSnapshot>) -> Option<f64> {
-    let effort = effort?;
-    if !effort.work.is_finite() {
-        return None;
-    }
-    let difficulty = effort
-        .network_difficulty
-        .filter(|difficulty| difficulty.is_finite() && *difficulty > 0.0)?;
-    let ratio = effort.work / difficulty;
-    ratio.is_finite().then_some(ratio)
-}
-
-/// The mean of the per-block efforts among `efforts`, skipping finds
-/// without a snapshot or positive difficulty.
-fn effort_average(efforts: &[Option<EffortSnapshot>]) -> Option<f64> {
-    let (total, count) = efforts
-        .iter()
-        .filter_map(|effort| effort_ratio(effort.as_ref()))
-        .fold((0.0, 0usize), |(total, count), ratio| {
-            (total + ratio, count + 1)
-        });
-    (count > 0).then(|| total / count as f64)
-}
-
-/// The Blocks headings' effort averages over the newest 10, 50 and 100
-/// finds and over every find.
+/// One find as the hashrate chart marks it.
 #[derive(Serialize, Debug, PartialEq)]
-pub struct EffortAverages {
-    pub newest_10: Option<f64>,
-    pub newest_50: Option<f64>,
-    pub newest_100: Option<f64>,
-    pub all: Option<f64>,
+pub struct FoundBlockChartPoint {
+    pub bitcoin_height: u64,
+    pub bitcoin_time: u32,
 }
 
-/// The window data of a found-block summary.
+/// How many finds of a window carry exactly the coinbase tag `tag`. `None`
+/// counts those whose tag cannot be read: the share body was pruned, or its
+/// coinbase carries none.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct FoundBlockTagCount {
+    pub tag: Option<String>,
+    pub count: usize,
+}
+
+/// The window data of a found-block summary, newest find first.
 #[derive(Serialize, Debug, PartialEq)]
 pub struct FoundBlockSummaryWindow {
     pub seconds: u64,
@@ -245,11 +197,9 @@ fn attach_coinbase_tags(
 /// JSON, plus each find's coinbase tag read from its stored share body
 /// (`coinbase_tag`, `null` once that body was pruned).
 ///
-/// With `num`, only the `num` most recent blocks are read from the store,
-/// so the cost of a request stays bounded as the list grows. Without it,
-/// every found block is returned: the TUI and older callers still read
-/// the whole list, while the WASM dashboard uses /found_blocks/summary,
-/// /found_block and /found_block_shares.
+/// Only the `num` most recent blocks are read from the store, so the cost
+/// of a request stays bounded as the list grows. `/found_blocks/summary`
+/// pages through the older ones.
 ///
 /// Reads the store on a blocking thread and answers 503 when the API
 /// is at its store read limit.
@@ -259,20 +209,7 @@ pub(crate) async fn found_blocks(
 ) -> Result<Response, ApiError> {
     let chain_store_handle = state.chain_store_handle.clone();
     let cash_network = state.app_config.cash_network;
-    let Some(num) = query.num else {
-        return run_store_read_json(&state.store_reads, move || {
-            let found_blocks = chain_store_handle.get_found_blocks().map_err(|error| {
-                ApiError::ServerError(format!("Failed to read found blocks: {error}"))
-            })?;
-            Ok(newest_first(
-                &found_blocks,
-                cash_network,
-                &chain_store_handle,
-            ))
-        })
-        .await;
-    };
-
+    let num = query.num.unwrap_or(MAX_NUM_FOUND_BLOCKS_IN_RESPONSE);
     if !(1..=MAX_NUM_FOUND_BLOCKS_IN_RESPONSE).contains(&num) {
         return Err(ApiError::BadRequest(format!(
             "num must be between 1 and {MAX_NUM_FOUND_BLOCKS_IN_RESPONSE}, got {num}"
@@ -296,6 +233,24 @@ pub(crate) async fn found_blocks(
     .await
 }
 
+/// What `/found_blocks/summary` reads: the API's state, and what it shares
+/// with the dashboard.
+struct SummaryState {
+    app: Arc<AppState>,
+    found_blocks: Arc<FoundBlockCache>,
+}
+
+/// The route `/found_blocks/summary`, ready to merge into the API's share
+/// chain routes.
+pub(crate) fn summary_router(
+    app: Arc<AppState>,
+    found_blocks: Arc<FoundBlockCache>,
+) -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/found_blocks/summary", get(found_blocks_summary))
+        .with_state(Arc::new(SummaryState { app, found_blocks }))
+}
+
 /// Returns one page of the currently accepted found blocks with the
 /// effort averages and optional window chart points and tag counts the
 /// dashboards need, without sending the full found-block history.
@@ -305,9 +260,10 @@ pub(crate) async fn found_blocks(
 /// answer 400.
 ///
 /// Reads the store on a blocking thread and answers 503 when the API
-/// is at its store read limit.
-pub(crate) async fn found_blocks_summary(
-    State(state): State<Arc<AppState>>,
+/// is at its store read limit. What it reads follows the page and the window,
+/// not the number of blocks ever found, whose keys alone are counted.
+async fn found_blocks_summary(
+    State(state): State<Arc<SummaryState>>,
     Query(query): Query<FoundBlockSummaryQuery>,
 ) -> Result<Response, ApiError> {
     let num = query.num.unwrap_or(DEFAULT_SUMMARY_NUM);
@@ -325,65 +281,85 @@ pub(crate) async fn found_blocks_summary(
             "window must be between 1 and {MAX_SUMMARY_WINDOW_SECS} seconds, got {window}"
         )));
     }
-    let chain_store_handle = state.chain_store_handle.clone();
-    let cash_network = state.app_config.cash_network;
+    let reader = Arc::clone(&state);
     let now = unix_now();
-    run_store_read_json(&state.store_reads, move || {
-        let summary = chain_store_handle
-            .get_found_block_summary(window_seconds, now)
-            .map_err(|error| {
-                ApiError::ServerError(format!("Failed to read found blocks: {error}"))
-            })?;
-        Ok(build_found_block_summary(
-            summary,
-            window_seconds,
-            num,
-            offset,
-            cash_network,
-            &chain_store_handle,
-        ))
+    run_store_read_json(&state.app.store_reads, move || {
+        build_found_block_summary(&reader, num, offset, window_seconds, now)
+            .map_err(|error| ApiError::ServerError(format!("Failed to read found blocks: {error}")))
     })
     .await
 }
 
 fn build_found_block_summary(
-    summary: FoundBlockSummary,
-    window_seconds: Option<u64>,
+    state: &SummaryState,
     num: u32,
     offset: u32,
-    cash_network: Option<BchShareNetwork>,
-    chain_store_handle: &ChainStoreHandle,
-) -> FoundBlockSummaryResponse {
-    let efforts: Vec<Option<EffortSnapshot>> = summary
-        .blocks
-        .iter()
-        .map(|block| effective_effort(block, chain_store_handle))
-        .collect();
-    let effort_averages = EffortAverages {
-        newest_10: effort_average(&efforts[..efforts.len().min(10)]),
-        newest_50: effort_average(&efforts[..efforts.len().min(50)]),
-        newest_100: effort_average(&efforts[..efforts.len().min(100)]),
-        all: effort_average(&efforts),
-    };
-    let start = (offset as usize).min(summary.blocks.len());
-    let end = start.saturating_add(num as usize).min(summary.blocks.len());
-    let mut blocks: Vec<FoundBlockResponse> = summary.blocks[start..end]
-        .iter()
-        .zip(&efforts[start..end])
-        .map(|(block, effort)| FoundBlockResponse::with_effort(block, cash_network, *effort))
-        .collect();
-    attach_coinbase_tags(&mut blocks, chain_store_handle);
-    let window = window_seconds.map(|seconds| FoundBlockSummaryWindow {
-        seconds,
-        chart_blocks: summary.chart_blocks,
-        tag_counts: summary.tag_counts,
-    });
-    FoundBlockSummaryResponse {
-        total: summary.total,
-        blocks,
-        effort_averages,
+    window_seconds: Option<u64>,
+    now: u64,
+) -> Result<FoundBlockSummaryResponse, StoreError> {
+    let chain = &state.app.chain_store_handle;
+    let latest = chain.get_latest_found_blocks(1, usize::MAX)?;
+    let page = chain.get_found_blocks_page(offset as usize, num as usize)?;
+    let window = window_seconds
+        .map(|seconds| summary_window(chain, &state.found_blocks.coinbase_tags, seconds, now))
+        .transpose()?;
+    Ok(FoundBlockSummaryResponse {
+        total: latest.counted,
+        blocks: newest_first(&page, state.app.app_config.cash_network, chain),
+        effort_averages: state
+            .found_blocks
+            .effort_averages
+            .averages(chain, &latest)?,
         window,
+    })
+}
+
+/// The finds of the `seconds` before `now`, for the charts. A block dated
+/// ahead of `now` is not among them yet.
+fn summary_window(
+    chain_store_handle: &ChainStoreHandle,
+    coinbase_tags: &CoinbaseTagCache,
+    seconds: u64,
+    now: u64,
+) -> Result<FoundBlockSummaryWindow, StoreError> {
+    let oldest_time = u32::try_from(now.saturating_sub(seconds)).unwrap_or(u32::MAX);
+    let mut blocks = chain_store_handle.get_found_blocks_since(oldest_time)?;
+    blocks.retain(|block| u64::from(block.bitcoin_time) <= now);
+    let chart_blocks = blocks
+        .iter()
+        .map(|block| FoundBlockChartPoint {
+            bitcoin_height: block.bitcoin_height,
+            bitcoin_time: block.bitcoin_time,
+        })
+        .collect();
+    Ok(FoundBlockSummaryWindow {
+        seconds,
+        chart_blocks,
+        tag_counts: count_tags(&blocks, chain_store_handle, coinbase_tags),
+    })
+}
+
+/// How many of `blocks` carry each coinbase tag, in the order the tags first
+/// appear. A coinbase that cannot be read counts as one without a tag, as
+/// `/found_blocks` has it.
+pub(crate) fn count_tags(
+    blocks: &[FoundBlock],
+    chain_store_handle: &ChainStoreHandle,
+    coinbase_tags: &CoinbaseTagCache,
+) -> Vec<FoundBlockTagCount> {
+    let mut tag_counts: Vec<FoundBlockTagCount> = Vec::with_capacity(blocks.len().min(64));
+    let mut positions: HashMap<Option<String>, usize> =
+        HashMap::with_capacity(blocks.len().min(64));
+    for block in blocks {
+        let tag = coinbase_tags.tag(chain_store_handle, &block.share_blockhash);
+        if let Some(&position) = positions.get(&tag) {
+            tag_counts[position].count += 1;
+        } else {
+            positions.insert(tag.clone(), tag_counts.len());
+            tag_counts.push(FoundBlockTagCount { tag, count: 1 });
+        }
     }
+    tag_counts
 }
 
 /// Returns the accepted found block with `hash` (a Bitcoin block hash), if
@@ -526,17 +502,19 @@ fn newest_first(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::node_status::NodeWatch;
     use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
     use crate::api::test_utils::response_json;
 
     use bitcoin::BlockHash;
+    use bitcoin::hashes::Hash;
     use p2poolv2_lib::accounting::stats::metrics;
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
     use p2poolv2_lib::node::actor::NodeHandle;
     use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
     use p2poolv2_lib::test_utils::{build_confirmed_test_chain, setup_test_chain_store_handle};
 
-    use crate::api::server::AppConfig;
+    use crate::api::server::{AppConfig, MinerTerms};
 
     /// `/found_blocks` carries the tag read from a find's stored share body.
     /// The test chain's coinbases carry a plain `P2Poolv2` signature.
@@ -575,9 +553,11 @@ mod tests {
             sv2_pubkey: None,
             node_fee_bp: 0,
             donation_bp: 0,
+            miner_terms: MinerTerms::default(),
             pplns_window: None,
             out_of_band: None,
             store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+            node_watch: NodeWatch::default(),
         });
 
         let response = found_blocks(State(state), Query(FoundBlocksQuery { num: None }))
@@ -628,9 +608,11 @@ mod tests {
             sv2_pubkey: None,
             node_fee_bp: 0,
             donation_bp: 0,
+            miner_terms: MinerTerms::default(),
             pplns_window: None,
             out_of_band: None,
             store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+            node_watch: NodeWatch::default(),
         });
 
         let response = found_blocks(State(state), Query(FoundBlocksQuery { num: None }))
@@ -643,96 +625,62 @@ mod tests {
         assert!(row["coinbase_tag"].is_null());
     }
 
-    #[test]
-    fn effort_ratio_requires_a_snapshot_and_positive_difficulty() {
-        assert_eq!(effort_ratio(None), None);
-        assert_eq!(
-            effort_ratio(Some(&EffortSnapshot {
-                work: 460.5,
-                network_difficulty: None,
-            })),
-            None
-        );
-        assert_eq!(
-            effort_ratio(Some(&EffortSnapshot {
-                work: 460.5,
-                network_difficulty: Some(0.0),
-            })),
-            None
-        );
-        assert_eq!(
-            effort_ratio(Some(&EffortSnapshot {
-                work: 460.5,
-                network_difficulty: Some(-1.0),
-            })),
-            None
-        );
-        assert_eq!(
-            effort_ratio(Some(&EffortSnapshot {
-                work: f64::NAN,
-                network_difficulty: Some(447_000.0),
-            })),
-            None
-        );
-        assert_eq!(
-            effort_ratio(Some(&EffortSnapshot {
-                work: f64::INFINITY,
-                network_difficulty: Some(447_000.0),
-            })),
-            None
-        );
-        assert_eq!(
-            effort_ratio(Some(&EffortSnapshot {
-                work: 460.5,
-                network_difficulty: Some(f64::NAN),
-            })),
-            None
-        );
-        assert_eq!(
-            effort_ratio(Some(&EffortSnapshot {
-                work: 460.5,
-                network_difficulty: Some(f64::INFINITY),
-            })),
-            None
-        );
-        assert_eq!(
-            effort_ratio(Some(&EffortSnapshot {
-                work: 460.5,
-                network_difficulty: Some(447_000.0),
-            })),
-            Some(460.5 / 447_000.0)
-        );
-    }
+    /// Both edges of the window belong to it, a block dated ahead of now does
+    /// not, and the tags are counted in the order they first appear.
+    #[tokio::test]
+    async fn a_summary_window_lists_its_finds_and_counts_their_tags() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let shares = build_confirmed_test_chain(&chain_store_handle, 2).await;
+        let now = 1_700_001_000;
+        let found = |bitcoin_height: u64, bitcoin_time: u32, share_blockhash: BlockHash| {
+            chain_store_handle.record_accepted_found_block(FoundBlock {
+                bitcoin_height,
+                bitcoin_blockhash: BlockHash::from_byte_array([bitcoin_height as u8; 32]),
+                share_blockhash,
+                bitcoin_time,
+                miner_bitcoin_address: "miner".to_string(),
+                effort: None,
+            })
+        };
+        let (tagged, not_stored) = (shares[1].block_hash(), BlockHash::all_zeros());
+        found(100, 1_700_000_749, tagged).await.unwrap();
+        found(101, 1_700_000_750, tagged).await.unwrap();
+        found(102, 1_700_000_900, not_stored).await.unwrap();
+        found(103, 1_700_001_000, tagged).await.unwrap();
+        found(104, 1_700_001_001, tagged).await.unwrap();
 
-    #[test]
-    fn effort_average_skips_missing_and_non_positive_difficulty() {
-        let efforts = vec![
-            Some(EffortSnapshot {
-                work: 100.0,
-                network_difficulty: Some(10.0),
-            }),
-            None,
-            Some(EffortSnapshot {
-                work: 500.0,
-                network_difficulty: Some(0.0),
-            }),
-            Some(EffortSnapshot {
-                work: 30.0,
-                network_difficulty: Some(10.0),
-            }),
-        ];
+        let window =
+            summary_window(&chain_store_handle, &CoinbaseTagCache::default(), 250, now).unwrap();
 
-        assert_eq!(effort_average(&efforts), Some(6.5));
-        assert_eq!(effort_average(&[]), None);
         assert_eq!(
-            effort_average(&[
-                None,
-                Some(EffortSnapshot {
-                    work: 1.0,
-                    network_difficulty: None,
-                })
-            ]),
-            None
+            window,
+            FoundBlockSummaryWindow {
+                seconds: 250,
+                chart_blocks: vec![
+                    FoundBlockChartPoint {
+                        bitcoin_height: 103,
+                        bitcoin_time: 1_700_001_000,
+                    },
+                    FoundBlockChartPoint {
+                        bitcoin_height: 102,
+                        bitcoin_time: 1_700_000_900,
+                    },
+                    FoundBlockChartPoint {
+                        bitcoin_height: 101,
+                        bitcoin_time: 1_700_000_750,
+                    },
+                ],
+                tag_counts: vec![
+                    FoundBlockTagCount {
+                        tag: Some("P2Poolv2".to_string()),
+                        count: 2,
+                    },
+                    FoundBlockTagCount {
+                        tag: None,
+                        count: 1,
+                    },
+                ],
+            }
         );
     }
 

@@ -163,7 +163,8 @@ chains is in link:docs/small-miners.md[docs/small-miners.md].
 
 * *Built-in dashboard:* every node serves
   `http://<api hostname>:<api port>/dashboard`, rendered in Rust with no
-  scripts: pool, node and network hashrate, found blocks, the newest shares,
+  scripts: whether the node is in order and how far its sync has come, pool,
+  node and network hashrate, found blocks, the newest shares,
   and per-miner pages (`/dashboard/miner?address=` takes a payout or share
   address). With `auth_user` set it asks for the API login; set
   `public_dashboard = true` for a public node.
@@ -221,13 +222,12 @@ MSRV 1.89, Rust 2024 edition.
 
 . Install Rust from link:https://rustup.rs/[rustup] and
   link:https://github.com/casey/just?tab=readme-ov-file#installation[just].
-. Install the native build dependencies (RocksDB, OpenSSL, ZeroMQ), the
+. Install what RocksDB and the TLS library are compiled with, the
   same list `docker/p2poolv2/Dockerfile` installs. On Debian or Ubuntu:
 +
 [,shell]
 ----
-sudo apt-get install build-essential clang cmake git pkg-config libssl-dev \
-  libzmq3-dev zlib1g-dev libsnappy-dev libzstd-dev libbz2-dev liblz4-dev
+sudo apt-get install build-essential clang cmake git
 ----
 . `git clone https://github.com/CyberAshven/BitcoinCash-p2poolv2.git`
 . `just build-release`

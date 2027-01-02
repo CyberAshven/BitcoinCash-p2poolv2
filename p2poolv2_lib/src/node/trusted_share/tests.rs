@@ -3,9 +3,25 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
+use crate::store::STORE_FORMAT_VERSION;
 use crate::test_utils::TestShareBlockBuilder;
-use p2poolv2_config::TrustedShare;
+use p2poolv2_config::{
+    BUILTIN_TRUSTED_SHARE_CHIPNET, BUILTIN_TRUSTED_SHARE_MAINNET, BUILTIN_TRUSTED_SHARE_SCALENET,
+    BuiltInTrustedShare, TrustedShare,
+};
 use tempfile::tempdir;
+
+/// A share built into the release lies on the chain this build validates. A
+/// rule change that starts the chain anew raises the store format, and the
+/// share of the old chain has to leave the release with it: the new chain has
+/// another share at its height, and every node would stop there.
+#[test]
+fn a_built_in_trusted_share_lies_on_the_chain_of_this_store_format() {
+    let of_this_format = |share: BuiltInTrustedShare| share.store_format == STORE_FORMAT_VERSION;
+    assert!(BUILTIN_TRUSTED_SHARE_MAINNET.is_none_or(of_this_format));
+    assert!(BUILTIN_TRUSTED_SHARE_CHIPNET.is_none_or(of_this_format));
+    assert!(BUILTIN_TRUSTED_SHARE_SCALENET.is_none_or(of_this_format));
+}
 
 #[test]
 fn share_to_copy_height_requires_depth_above_genesis() {

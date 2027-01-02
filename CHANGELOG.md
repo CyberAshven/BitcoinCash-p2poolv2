@@ -23,6 +23,30 @@ genesis re-pin.
 
 ### Added
 
+- A share may limit the length of its own coinbase, for a
+  miner whose device cannot read a longer one (#428). A Stratum V1 device
+  takes the whole coinbase of a job, and an Avalon Nano 3 silently skips one
+  of more than 6,144 bytes, about 165 miners; a pool of such devices stands
+  still once the payout list is longer. A miner names what it can read with
+  `max-coinbase=<bytes>` in its login. Its jobs then pay the smallest miners
+  directly as far as they fit and the others through the payout tree, as a
+  token share does; everybody is paid what it earned. While the coinbase is
+  shorter than that, and for miners without the option, nothing changes.
+  - It is a share-chain rule (`coinbase-limit`, under Breaking). The limit
+    takes the five free bits of the header's payout level byte, so a share
+    without one encodes as before. `docs/porting/` has the rule and its
+    vectors.
+  - A Job Declaration client sets it with the same option in its
+    `AllocateMiningJobToken` identity.
+- The node says when a miner works on an old job (#428). A device that cannot
+  read a job goes on with the last one it could, and nothing showed it: its
+  work was accepted for a while, soon counted for nothing and was then
+  refused, and the figure for refused shares stayed at 0. Two minutes after
+  the chain moved on the node logs a warning, and the Miners page and
+  `/miners` (`on_old_jobs`) show it with the worker until it takes up a new
+  job. Where `max-coinbase=` can help, they name the size of the newest
+  coinbase. `shares_rejected_total` now counts every refused submission, not only
+  one below the miner's difficulty.
 - What wallets need to show and own shares, stage 1 of #175. No share-chain
   rule or store format change:
   - `GET /chain_info` says which share chain the node is on: `base_chain`,
@@ -33,8 +57,11 @@ genesis re-pin.
     spent, whether it is spent or locked in a sale, who holds the right, the
     address a found block pays, the share's work and whether the window pays
     for it now.
-  - `GET /share_address`, and a form on `/dashboard/help` that runs no script,
-    give the share address of a wallet's address and the miner's login.
+  - `GET /share_address` gives the share address of a wallet's address and the
+    miner's login, and so does the settings builder on `/dashboard/help`, which
+    runs no script. The builder can also read the addresses from a wallet
+    connected over WizardConnect or WalletConnect, on a node whose out-of-band
+    service is on.
   - `p2p=self` on Bitcoin Cash stands for the share address of the payout
     address's own key, for firmware that cuts a password short. The payout
     address has to be P2PKH, and leaving `p2p=` out never means it.
@@ -47,6 +74,27 @@ genesis re-pin.
   the update has to be signed again. `p2poolv2_cli out-of-band sign-note` takes
   `--genesis` for another share chain. No share-chain rule or store format
   change.
+- The owner of shares moves them by signing a line of text in
+  their own wallet, stage 2 of #175. No Bitcoin Cash wallet signs a share
+  transaction, so until now the key had to leave the wallet. Many wallets sign a
+  message, though, and that is enough now. The line begins like this:
+  `P2Pool BCH mainnet (e51d6c0a): give 3 of my shares to p2pool:q...`
+  Its signature gives shares away, locks them for a buyer, claims them or takes
+  them back. The line names every share by its height, and each keeps that
+  height when it moves.
+  `p2poolv2_cli bch-trade line` prints the line to sign and, with the wallet's
+  signature, the transaction (`docs/sharechain/signed-lines.md`).
+  - It is a share-chain rule (`signed-lines`, under Breaking).
+  - A signature of a text can move shares. Read a line before you sign it. The
+    pages that show a line to sign for an out-of-band transaction name the
+    words of the lines that move shares.
+  - `docs/porting/` has the rule and its vectors.
+- "Give shares away", a page of the dashboard (`/dashboard/give`, part of #175):
+  tick shares, name who gets them, sign the line that the node writes in your own
+  wallet, and paste the signature. It runs no script and never sees a key. The
+  miner page and the help lead to it. On a public node it needs no login, because
+  the signature is all that moves a share; visitors together may send one
+  transaction a second, 20 at once. A wallet cannot be connected to it yet.
 - The WASM dashboard polls its overview panels on the 30-second timer and
   its visible chart tab on a 60-second timer, so hidden chart resources are
   not fetched. `/sharechain` is polled only on the Sharechain tab,
@@ -68,7 +116,9 @@ genesis re-pin.
   `GET /found_block?hash=` returns one accepted found block, and
   `GET /found_block_shares?hashes=` answers which shares carry an accepted
   find. `/found_blocks` keeps its array shape for the TUI and older callers.
-  No share-chain rule or store schema change.
+  The node reads the blocks of the page and the window and each block's
+  coinbase tag once, and works the averages out once per find. No share-chain
+  rule or store schema change.
 - The WASM dashboard shows what each payee in the PPLNS window would earn if
   a block were found now: a Payouts card with the five biggest payees and a
   page with all of them, from the new `GET /payouts?page=`. Donation and fee
@@ -90,6 +140,81 @@ genesis re-pin.
   Compares today's single weak target, adopted asks (v4), and per-job credit
   targets across miner mixes, scale, `INCLUDER_CUT`, share races, and
   `WEAK_DEPTH`. No share-chain rule, P2P message, or store format change.
+- A closer look at the overview's chart, without a script: a click on it opens
+  the next shorter range around that moment, from a month down to an hour, and
+  links under it lead to the time before and after. There, Hour, Day, Week and
+  Month show less or more around the same moment, and Now leads back. The time
+  is part of the page's address (`until=<unix seconds>` beside `range=`), so a
+  link to it can be sent on; the node keeps its samples for 30 days. A page
+  that shows the past does not reload.
+- The WASM dashboard's Blocks chart on the node's own overview: who found the
+  Bitcoin Cash blocks of the time on show, by operator and by node software.
+  The node counts the network's blocks from its own headers. The WASM
+  dashboard estimates them, and its note now says so. Both say what the inner
+  ring shows. On a phone, both list the operators and their node software
+  under the ring, where the names beside it were too small to read, and the
+  lines to the names no longer run into each other. The crate `p2poolv2_chart`
+  counts the blocks and lays out the ring for both.
+- A click on a hash or an address on a block's, a share's or a miner's page
+  selects all of it, to copy, unless it is a link.
+- The node's pages by keyboard and by screen reader: a link or a button shows a
+  clear ring when the keyboard is on it, in both dashboards, the first stop of
+  a page that reloads turns the reload off, and the overview's chart is read
+  out in a few sentences instead of its eighty tooltips. In a high-contrast
+  mode the charts keep the colours that tell their lines apart.
+- Node status on the dashboard: whether the Bitcoin Cash node, the share chain,
+  the P2Pool peers and mining are in order, how far a sync has come or that it
+  is stuck, whether the clock is wrong, and what to do about it. The overview
+  opens with it as soon as one of them needs a look, and has it below the chart
+  while all is well.
+  `GET /node_status` gives the same as JSON. The dashboard is there from the
+  first second: while the node waits for its Bitcoin Cash node to answer or to
+  sync, every page shows that status and loads again every 5 seconds, and
+  every other route, `/health` included, answers `503 Service Unavailable`
+  until the node is up, as nothing answered before.
+- The settings builder of the WASM dashboard is on the node's own Help page
+  too, without a script: the form goes to the node, which keeps nothing of it
+  and answers only a form sent from its own page. It goes by the node's own
+  config, so that the page never shows settings the node refuses: a node with a
+  `miner_address` asks for no share owner and shows no `p2p=`, and one with
+  `sv2_coinbase_only = false` offers only Full-Template.
+- The overview's Pool hashrate card on the node's own pages shows the node's fee
+  and donation, as the WASM dashboard's does.
+- The node's pages carry a Content-Security-Policy that lets a browser run no
+  script, load nothing from elsewhere, send forms to this node only and show
+  no page in another site's frame, with `X-Content-Type-Options`,
+  `Referrer-Policy: same-origin` and `X-Frame-Options`.
+- Whom the pool pays, on the node's own pages: a Payouts card and a page with
+  every payee of the next block, from the same calculation as `GET /payouts`;
+  on a found block's page the payments it made, read from its coinbase; and on
+  a miner's page what the pool's ten newest blocks paid to that address. Where
+  a block may pay through a payout tree that this node does not have, both say
+  so. A block that lost its race keeps its page, which says that it paid
+  nobody.
+- What each share of a miner adds to its next payout, in satoshis, on the
+  node's own pages. They listed two weights of 14 and 15 digits instead, in two
+  different units. `GET /miner` gives `coinbase_value` and each share's
+  `payout_fraction` for it. Where a draw decides about a slice below the
+  miner's payout level the page says so, and that this is an average.
+  `GET /miner` says it as `paid_by_draw`: a miner alone at its level is paid
+  its slice by every block.
+- The node's Help page answers what a new miner asks: whether the miner works,
+  when it is paid and how much, what shares, the window, uncles, weak shares
+  and the payout draw are, and who holds the money. The overview of a node
+  without a miner, and the Miners page, lead to the settings builder.
+- The shares, the blocks, the payouts, the peers and a miner's page reload like
+  the overview, with the same button to turn that off. What came since the last
+  load lights up on the overview for a moment.
+- `node_check_level` in the Prometheus metrics gives the checks of
+  `/node_status`, 0 for good to 2 for urgent. The deployment page shows two ways
+  to be told of trouble, and how to put nginx or Caddy in front of a node.
+- The Ansible nginx role keeps each address of the overview for a second, so the
+  node draws it once a second at most for each kind of browser, however many
+  visitors have it open. Whoever is signed in gets their own.
+- The node serves `/robots.txt`: search engines may read the front page and the
+  help, not the miners' pages nor the chart's endless links. A `robots.txt` in
+  `web_root` is not served any more. Every page has a short description, which
+  messengers show under a link.
 - Deep share-chain split stop and refused-fork alerts (part of #374): a node
   that is behind and sees two valid branches splitting more than
   `max_reorg_depth` below the better tip, where the weaker branch has at least
@@ -105,8 +230,9 @@ genesis re-pin.
   refusal when that peer disconnects. No share-chain rule, P2P message, or
   store format change.
 - Trusted share checkpoints on Bitcoin Cash (part of #374): each release can
-  pin a recent confirmed share (`BUILTIN_TRUSTED_SHARE_CHIPNET` is set to
-  chipnet height 107,595), operators can set `[network] trusted_share =
+  pin a recent confirmed share (`BUILTIN_TRUSTED_SHARE_CHIPNET`; none now,
+  because chipnet's share chain has just started anew and no share of it is
+  old enough), operators can set `[network] trusted_share =
   "HEIGHT:HASH"`, and both apply during header organisation without skipping
   validation or marking conflicting shares invalid. Startup stops if an
   existing store disagrees with a trusted share, logs and banners warn a
@@ -133,6 +259,37 @@ genesis re-pin.
 
 ### Breaking
 
+- One share version until mainnet (flag day, store format 16, #457). Share
+  version 1 is every rule of the Bitcoin Cash share chain, on chipnet today and
+  on mainnet from its first share. The rules written as versions 2, 3 and 4 for
+  a vote are part of it, and the rules they replaced are gone from the code.
+  Until mainnet starts a new rule goes into version 1, and chipnet's share
+  chain starts anew. From then on a new rule is version 2, then 3, by the
+  share-version vote: on chipnet first, on mainnet later under the same number.
+  What now holds for every share:
+  - A block pays the window's main chain only when that chain holds more than
+    half of the window's work. With the work split over three or more chains, a
+    fork that most of the pool did not mine on is no longer paid by another
+    chain's block (`main-chain-majority` replaces `main-chain-half`, #325).
+  - Its `bits` and `wanted_bits` are canonical compact targets
+    (`canonical-targets`, #261).
+  - A token share is checked by the block it builds on instead of a switch
+    height pinned in the release. So token shares keep working on mainnet after
+    the 2027-05-15 switch to one-minute blocks without another release, and a
+    mainnet pool can hand out token jobs from its first share on
+    (`mm2-roots-asert8-ticks-prev`, #260).
+  - It may limit the length of its coinbase (`coinbase-limit`), and it may
+    carry transactions that a wallet signed as a line of text (`signed-lines`);
+    both are under Added.
+  - It is checked against the share-version vote before it is stored, relayed
+    or served, and full validation checks the version and the token header of
+    every uncle it names.
+
+  All nodes of a pool upgrade together. Stop the node, delete only the store
+  directory as above, take a `[network] trusted_share` of the old chain out of
+  the config, and start the new version. Shares of the old chain, chipnet test
+  shares, are gone with it. `docs/porting/` has the rules as
+  `sharechain-spec-9`.
 - Bitcoin Cash reorg-safe payouts and uncle coinbase verification (flag day,
   store format 15, #313):
   - When the work a block's own BCH chain pays (on that chain or one block
@@ -459,6 +616,12 @@ genesis re-pin.
   (`p2poolv2_nginx_max_body_size`), and no longer adds the API login to
   requests for `/out_of_band`, `/out_of_band/quote` and
   `/dashboard/transaction`, which sign for the operator's miner.
+- The nginx role gives one visitor at most 20 connections at a time
+  (`p2poolv2_nginx_connections_each`) and answers further ones with 429. All
+  visitors share the places of the node's web port, so one of them could keep
+  the others out. For this and for the rate limit, all addresses of an IPv6 /64
+  are one visitor now: a single host can have them all and got past the rate
+  limit with a new address for each request.
 - What the pool earned with out-of-band transactions, on the dashboard's
   overview, in the web app and in the terminal app. The node keeps in its
   store each of them that it saw mined, and counts those in the pool's blocks.
@@ -471,25 +634,6 @@ genesis re-pin.
   output, the miners that announce for others with their prices, and handing a
   transaction to pool nodes without a node of one's own, over a SOCKS5 proxy
   if wanted.
-- Share version 2 on Bitcoin Cash, the first share-chain rule change that
-  goes by the share-version vote instead of a flag day. Upgraded nodes vote
-  for it with every share, keep peering with nodes that have not upgraded,
-  and need no fresh store. A share may follow version 2 once 60% of the work
-  about three days back voted for it, and nodes produce it at 95%; a node
-  that has not upgraded by then falls behind, and its dashboard says so
-  beforehand. Version 2 changes three rules:
-  - a block pays the window's main chain only when that chain holds more than
-    half of the window's work, so with the work split over three or more
-    chains a fork most of the pool did not mine on is no longer paid by
-    another chain's block;
-  - a share's `bits` and `wanted_bits` must be canonical compact targets;
-  - a token share is checked by the block it builds on instead of a switch
-    height pinned in the release, so token shares keep working on mainnet
-    after the 2027-05-15 switch to one-minute blocks without another release.
-- A share of version 2 or newer is checked against the vote before it is
-  stored, relayed or served, and full validation checks the version and token
-  header of every uncle such a share names. Version 1 shares are checked as
-  before.
 - Stratum V2 follows CHIP-2026-12 for large templates and large coinbases
   (`0x4C54`). Job Declaration takes `DeclareMiningJob.CoinbaseSuffix` (`0x05`)
   and sends `AllocateMiningJobToken.CoinbaseOutputs` (`0x0A`); Mining takes
@@ -568,8 +712,7 @@ genesis re-pin.
   rule (`docs/stratum.md`, "The coinbase tag").
 - `/found_blocks?num=N` returns the N most recent found blocks (1 to 100),
   read newest first from the end of the store without walking the rest, from
-  upstream `64934868` and `9afcdeff`. The response stays a bare array, and
-  without `num` it still lists every found block, as the dashboards need.
+  upstream `64934868` and `9afcdeff`. The response stays a bare array.
 - Orphaned pool blocks are tracked. A block BCHN accepted is checked again
   each time BCHN's best block changes, until BCHN finalizes its height
   (6,000 ticks); a block a Bitcoin Cash reorganisation takes out of BCHN's
@@ -789,6 +932,76 @@ genesis re-pin.
 
 ### Changed
 
+- `/found_blocks` without `num` lists the newest 100 found blocks. It listed
+  every one. `/found_blocks/summary` counts them all and pages through the
+  older ones.
+- The overview reloads every 10 seconds, about once per share, where it took
+  30. A reload leaves you where you have scrolled to, and the search box leads
+  to a page of its own that does not reload while you type. The node's status
+  says when the page was drawn. A page that should have loaded again half a
+  minute ago says so, with a link that does, unless the browser shows an error
+  page of its own or, in Safari's engine, still waits for an answer.
+- The links that change the overview's chart come back to the chart, where they
+  used to lead to the top of the page. Chromium keeps the old page on the screen
+  until the new one is whole, so that the top does not flash by.
+- Behind the Ansible nginx role, a page asked for while the node restarts, or
+  too often, says so and loads again every 5 seconds. It used to end on
+  nginx's own error page and stay there. It goes out as a `503`, because
+  Cloudflare puts a page of its own in the place of a `502` or `504`.
+- A node waits at start for a Bitcoin Cash node that cannot be reached, that is
+  still loading, that refuses its login or its address, whose release is too old
+  for its network, for which BCHN switches its RPC off, or that is on another
+  chain. It starts nothing that mines meanwhile, `/health` stays at `503`, and
+  the dashboard and the log say what is wrong and what to do. It used to exit,
+  and under systemd the unit had failed for good after half a minute. What
+  P2Pool's own settings make impossible still ends the start. Asked to stop, it
+  stops at once, also while that node leaves a question open.
+- A found block's effort is the work in the share chain since the pool block
+  before it, so a node that was off when it was found tells the same as the
+  others. It was the node's own count at the moment it heard of the block:
+  four nodes told 77, 79, 82 and 84 % for one block, and the second of two
+  blocks heard of together had 0 %. The live effort counts the work done while
+  the node was off, too.
+- The overview, `/hashrate` and the totals of `/miners` take five numbers from
+  the node's metrics, and a miner's page the one miner it shows, where they took
+  a copy of what the node knows of every miner.
+- The node's pages read only the found blocks they show, where they read all of
+  them each time. They measure effort against the chain difficulty, as
+  `/found_blocks` does, so a minimum-difficulty block on a test network no
+  longer shows millions of percent. The overview and the blocks page show the
+  average effort of the last 10, 50 and 100 finds and of all of them, and a
+  block's page shows its coinbase tag.
+- `/miner`, `/payouts` and the miner's page in both dashboards give the expected
+  payout and income also while no miner is connected to the node. They reckon
+  with the difficulty the chain asks for, not with a test network's difficulty
+  of 1 for a late block, at which a page promised a billion BCH a month. The
+  node's own pages write small figures as `<0.01%` and estimates with three
+  digits, and on a test network they no longer call a low average effort luck.
+- A share's page says how it stands in words, "confirmed" or "uncle", and an
+  uncle's page leads to the share that includes it.
+- The log names the dashboard's address at start, and the README, the quickstart
+  and the Docker pages give it.
+- A template that only brings new transactions waits for the job on the next
+  share, for at most a minute, and no longer makes a job of its own every ten
+  seconds. An Avalon Nano 3 hands in nothing for a second after each new job;
+  on the live chipnet pool these jobs took about 9% of its time. A new block,
+  new nBits or a template worth 1% more still goes out at once.
+- The node hears the `hashblock` and `rawtx` feeds of its Bitcoin Cash node
+  with its own code instead of libzmq 4.3.4, a C++ library that every build
+  compiled. The config stays as it is: `tcp://HOST:PORT`, or `ipc://PATH` on
+  Unix. Any other address ends the start; libzmq also took some that cannot
+  work, such as one with port 0, and `ipc://@NAME`, a socket without a file.
+  The log now says when a feed stands and warns once for each outage; before,
+  a wrong address or a node without ZeroMQ went unnoticed. 16 packages are gone
+  from `Cargo.lock`.
+- The node is built from 387 outside packages, before this and the change above
+  it was 426. The helpers of its tests are no longer compiled into it, the lock
+  that keeps a second node off the node key and the peer book comes from the
+  standard library, and RocksDB is built with the two compressions a store can
+  hold, LZ4 and Snappy. The help texts of the programs have no colours any
+  more. A build needs a C++ compiler, clang, CMake and git from the system and
+  no `-dev` packages. `docs/dependency-upgrades.md` says when a package may
+  come in, and a test holds it in place.
 - Release builds check the integer arithmetic of the workspace crates for
   overflow (`overflow-checks = true`); dependencies keep the release default.
   With `panic = "abort"` an overflow stops the node instead of going on with a
@@ -1185,6 +1398,8 @@ genesis re-pin.
 
 ### Removed
 
+- A third of `dashboard.css`: the styles of the JavaScript dashboard, which left
+  the repository in October. A test names every style that no page wears.
 - The JMeter Stratum V1 load test (`load-tests/jmeter-testing/`) and its
   `jmeter-bench` driver.
 - The Umbrel external app's Stratum V1 port 3341.
@@ -1200,6 +1415,238 @@ genesis re-pin.
 
 ### Fixed
 
+- The WASM dashboard's live indicator no longer turns offline after signing
+  in from Settings: the live feed for the previous connection is cancelled,
+  and it cannot write the header state or recent shares after a new
+  connection takes over.
+- The WASM dashboard's live feed reopens at once, at most two reopens in a
+  row, when the node or a reverse proxy closes a healthy socket (reverse
+  proxy config reloads close WebSockets with 1001 Going Away), so the
+  indicator stays live through a reload instead of flapping offline and
+  back. A socket that keeps dropping shows the feed as offline and retries
+  after five seconds.
+- Stratum V2: a client has 30 seconds to take a message that the node sends.
+  After that its connection ends, and the shares and solutions that came with
+  the message being answered are still taken.
+- Stratum V2: the payout outputs of a job token are built outside the job
+  registry's lock, and the answer to one message is written before the
+  connection's next message is handled. When 4,096 job tokens are given out,
+  a further client gets one and the connection that holds the most gives one
+  up. Transactions for a declaration whose token is gone are answered with
+  `DeclareMiningJob.Error`, and the connection stays open.
+- The node's own pages mark a share as a block only when BCHN accepted that
+  block, as the WASM dashboard does. They marked every share whose header met
+  the target it claims: at a test network's minimum difficulty, nearly every
+  share.
+- On a phone, the dashboard's search is back: a rule meant for the Admin link
+  hid it.
+- The terminal UI's Blocks tab asks for the newest 100 blocks, where it asked
+  for every one. It refuses an answer of more than 4 MiB, so it would have
+  shown an error for good from about 9,600 found blocks on.
+- On a phone, the tables of the node's pages and its lists of miners and workers
+  show every column: a row takes a few lines, where it broke each hash into four
+  pieces and hid the last columns past the edge. On a laptop, a shortened hash
+  or address in them no longer drops its last letter onto a second line. In both
+  dashboards, a page of shares or of peers is as long as its table, which used
+  to scroll in a box of its own, and the list of miners has no gaps between its
+  rows. In a wide window the column heads of a list stay in sight.
+- A shortened address keeps its prefix and two letters more, in both dashboards:
+  `bitcoincash:qr...verfuy`. It kept ten characters, which on mainnet left every
+  address beginning with `bitcoincas`.
+- "Get a transaction mined" shows the line to sign, the field for its signature
+  and the wallets' buttons below the button they belong to. The browser had
+  squeezed them into columns beside it, because their paragraph stood inside
+  another, and on the visitors' form the buttons touched each other.
+- A miner's page in the WASM dashboard shows the base weight of a share under
+  that name. It was called difficulty, which every other page writes as `11.1k`.
+  In both dashboards the page's amounts read like those of the other pages:
+  `17,472 sats` or `0.0125 BCH`, where it wrote `1250000 satoshis`.
+- Both dashboards keep a margin on every screen: between a tablet's width and a
+  large monitor's their panels touched the window's edges. On a laptop the
+  overview's five figures stand in one row, where the fifth stood alone in a
+  second. On a phone they stand in pairs, and the menu bar takes a quarter
+  less of the screen.
+- An address under `/dashboard` that has no page answers with a page that says
+  so, where the answer was empty, and one that ends in a slash leads to the
+  page without it. A search for what is neither an address nor a hash says that
+  in plain words.
+- The search and the lookup of a miner on the node's own pages take what people
+  paste: the user from a miner's settings, an address in capitals, broken into
+  two lines or in a payment link. They called these mistyped. The search takes
+  the height of a share or of one of the pool's blocks, too.
+- The overview of both dashboards said "3 rejected of 10 shares" for 10 accepted
+  and 3 rejected. It says how many were accepted and how many rejected.
+- The tooltips of the overview's chart, in both dashboards, name the moment
+  under the pointer. They named the one before it, 18 minutes earlier on a
+  day's chart, and never the newest. A tooltip also stays inside the chart.
+- On a phone, the overview's chart can be read, in both dashboards: its numbers
+  are 9 to 14 pixels tall and stand in the plot, which takes the whole width,
+  the chips under its tabs wrap instead of making the page wider. On the node's
+  own pages a tap shows the values in WebKit too, with a button for a closer
+  look.
+- Firefox no longer stands still on the overview's chart. Now and then a load
+  took it several seconds: each strip of the chart reached back through `:has()`
+  to the marks it lights up, and Firefox weighed those 160 rules again for each
+  part of the page that was still coming in.
+- WebKit, Safari's engine, loads a third of the data as one of the node's pages
+  loads again. It asks for the stylesheets and the logo every time and got them
+  whole, twice the data of the page itself, and WebKit's test build crashed as
+  it read them again, in about one reload of seventy. The node tells such a
+  browser now that the copy it has is still the right one. The pages' links to
+  these files change by themselves with each file, where a number had to be
+  raised by hand.
+- A miner's share address goes into its user identity, after a comma:
+  `<payout address>.<worker>,p2p=<share address>`. The Help page of both
+  dashboards, the sample configs, the Umbrel packages and the guides named the
+  password, which Stratum V2 does not have, so a miner set up that way was
+  refused for want of a share address. The Help page shows `fee-tolerance=` with
+  `<percent>`, because a `%` in its value is refused.
+- The Help page, its settings builder, the sample configs and the guides say
+  that a Bitaxe cannot mine at a node without a Stratum V2 authority key,
+  because its firmware always encrypts, and the settings for a Knuth of one's
+  own that Knuth serves miners only in a version after v1.11.0. The settings no
+  longer put a host name where Pickaxe and Knuth listen: both read an IP address
+  only.
+- The Pool hashrate card of both dashboards says that its figure comes from the
+  last 120 shares, about 20 minutes, not the last hour, and the field to look up
+  a miner no longer shows chipnet addresses on every network.
+- The lines of the overview's chart stop where the node was off, and no tooltip
+  names a value from another time there. They joined the last sample before with
+  the first one after, as if the node had watched all along. The share chain's
+  chart covers that time, as the node has its shares. "Last hour" is an hour,
+  where it was the newest 60 samples, and the newest block stands on the chart.
+- The lines of a day's, a week's and a month's chart keep their shape from one
+  load to the next, where every point moved a little once a minute. The hashrate
+  axis has lines at 2 and 5 of each power of ten, and the share chain's heights
+  are written in full, where `109k` stood for hours.
+- "Wallet connection" goes on waiting for the signature after a tap on its link.
+  In Chromium and in Safari's engine that tap had ended the page's reloads, so
+  the wallet signed, the node sent the transaction, and the page never said so.
+- In both dashboards, the button of a search stands beside its field, where it
+  was a bar across the page. The tiles of a share and of a miner are as wide as
+  their values need, with none broken over two lines from 768 pixels up. The
+  words that explain a figure are smaller than the figure, the cells of a
+  table's row stand on one line, and the rings, underlines and circles that were
+  blue are green.
+- The pages can be printed: their letters are dark on paper, where they came out
+  a pale grey.
+- The pages look right in more browsers: with a browser's letters set larger, in
+  Firefox 115, which Mozilla still keeps up for Windows 7 and 8 and old Macs, in
+  Safari before 15.4, and in Tor Browser at its safest level, which draws no SVG
+  and printed the text of every tooltip of the chart.
+- While a first start reads the block headers, every page says so.
+- A store that cannot be opened ends the start with one line in the log that
+  says why, where the node panicked and the log held nothing.
+- `/payouts` and `/miner` name no payee before the first share of a share chain.
+  They gave the address of the genesis share the whole of the next block, which
+  no block pays.
+- The figures a small miner plans with, in `/miner`, `/payouts` and both
+  dashboards:
+  - The expected income a month goes by the miner's own hashrate in the payout
+    window. It was the miner's part of a window of the last hours, or days, at
+    the pool's hashrate of the last 20 minutes: up to 3.8 times too much when
+    chipnet's pool had grown fourfold, and 38 to 68 % of the truth for three
+    hours when most of it had left.
+  - The payments a month count the pot that the draw shares out, not the payout
+    level alone. A miner told to expect 1.5 payments in 30 blocks had 17.
+  - The monthly swing has the luck of the pool's blocks in it once, where it had
+    it twice for a miner that the draw pays, up to 41 % too much.
+  - While the genesis share is in the window, up to two weeks after a share chain
+    starts, its fixed time no longer counts as the start of the window. It made
+    the swing 11,026 % in a chain's first minutes.
+- The node's pages of a miner and of the payouts say when the newest share is
+  old, as in a first sync, during which they name parts and incomes many times
+  too high.
+- A weak share's difficulty on a share's page is the one its hash reached, in
+  both dashboards. It was that of a whole share, which it fell short of.
+- `/metrics` names the finder of a block by the address that every page and
+  route shows, `bitcoincash:` or `bchtest:`. It gave the old format, which the
+  lookup of a miner refuses. Queries that name a finder need the new one.
+- The menu of the node's own pages stands still from one page to the next. In a
+  window of 1,024 to 1,920 pixels it moved by up to 463 of them.
+- "Check it" and "Send it" on "Get a transaction mined" lead to their answer,
+  which was below the edge of a phone's screen.
+- The Pickaxe command on the Help page names chipnet on a chipnet node: without
+  `--chipnet` Pickaxe took it for mainnet, and showed every miner with a refused
+  donation channel. The page says that all devices behind one Pickaxe are one
+  worker and, first of all, what P2Pool is.
+- In the ring of the Blocks chart, a slice that is all of it has no line across.
+- `cargo safa claimer` works beside a BCHD node, as the pool does. It refused
+  one at the start, because BCHD calls the networks `mainnet` and `chipnet`
+  where BCHN and Knuth say `main` and `chip`, and it would have stopped at the
+  first move of the vault, because BCHD 0.22.4 has no `getmempoolentry`. On
+  chipnet it takes a later BCHD: 0.22.4 does not know the one-minute blocks.
+- "Sign with WizardConnect" and "Sign with WalletConnect" say what became of
+  the transaction, as a pasted signature does. One whose check takes longer,
+  which the node keeps and checks again, was called a signing that did not
+  complete, and one that the pool was not told of was called handed to the
+  pool.
+- A WizardConnect or WalletConnect connection of the dashboard ends in the
+  wallet too. A visitor's wallet went on showing the finished connection as
+  active: WizardConnect got no goodbye, or one that was cut off, and
+  WalletConnect no deleted session. An operator's pairing is kept for later
+  tickets only while it is of use. It goes when the wallet ends it, does not
+  answer or owns no shares here; before, every further ticket waited five
+  minutes for such a wallet until the node was restarted. It stays when the
+  wallet refuses one request, for which WalletConnect had to pair again. A
+  WalletConnect session on another network, or without the methods the node
+  needs, is refused at the wallet too, not on the page alone.
+- A WalletConnect wallet that sends faster than the node reads no longer fills
+  the node's memory: at most 16 of its messages wait, and the rest are dropped.
+- An operator's WalletConnect pairing works for later tickets as well. The
+  relay takes messages for a session only from the two that made it, and the
+  node logged in as somebody new for every ticket, so the relay refused the
+  second one (`Topic(NotParticipant)`). A pairing that the relay refuses is
+  dropped, and the next ticket pairs again. Two tickets at once go to the
+  wallet one after the other, because the relay hands an answer to the newest
+  connection alone; the page of the second says so.
+- The node confirms a message of the WalletConnect relay with the id as the
+  relay sent it. It gave the relay's number back as text.
+- A wallet whose first shares are only minutes old is told when they count:
+  about 17 minutes after they were found.
+- Wallet connections that nobody finishes no longer keep others from connecting
+  a wallet. The node keeps 64 of each kind, and one that no wallet answers held
+  its place for ten minutes, so 64 presses of a button closed the way for
+  everybody, the operator too. Eight places are now for the operator's
+  transactions alone. When none is left, a connection makes room whose page has
+  shown how it ended, or else one that no wallet has answered and whose page
+  nobody has looked at for a minute, and last one that ended more than a minute
+  ago and whose page nobody has looked at since. Somebody who answers as a
+  wallet, or keeps the pages loaded, can still take the places of other
+  visitors.
+- WizardConnect works while one of its two relays is down. Wallets use
+  `relay.riften.net` and `relay.cauldron.quest`, and the node knew only the
+  first.
+- CashConnect wallets can pair with the node. It named the network as
+  WalletConnect does (`bch:bitcoincash`), while CashConnect takes the address
+  prefix alone, so Cashonize refused every pairing and asked for a wallet on
+  another network. Once a wallet has asked, the page says that the link is used
+  up. It went on showing a link that did nothing after the user had declined it.
+- Every CashConnect pairing of an operator has a key of its own. All their links
+  named the same one, and such a link holds no secret. So somebody who had read
+  that key at the relay could pair before the operator's wallet did. One message
+  of theirs with a time ahead also made the node ignore the operator's wallet
+  until that time.
+- A CashConnect wallet hears when a ticket ends its connection. It went on
+  showing P2Poolv2 as connected. The operator's pairing stays when the user
+  refuses one request, as it does with the other two.
+- Two tickets of an operator over one WizardConnect pairing no longer get in
+  each other's way. Two requests of the same second had the same number, so one
+  of them failed, and a ticket that ended later could keep a pairing that the
+  other one had just dropped. Over CashConnect, it could drop the wallet that a
+  newer ticket had paired.
+- A ticket that waits for an earlier one over the same WalletConnect pairing
+  shows a pairing code of its own as soon as that pairing is gone. Only the
+  first in the line did, and the others waited for its wallet too. After 25
+  minutes it gives up with the reason on its page; it could wait until the page
+  was gone, and still ask the wallet later.
+- A WalletConnect pairing is dropped when the relay refuses to hand out its
+  messages, for which every later ticket failed for up to a week. It stays when
+  the relay only has too much to do.
+- A wallet's relay that stops reading is given up after 15 seconds, and a
+  WalletConnect or CashConnect relay that sends without end no longer fills the
+  node's memory.
+- Wallets show the picture of P2Poolv2 beside its name.
 - A node that syncs no longer drops honest peers over an uncle at the height of
   a trusted share. The node refuses that uncle, and every honest peer serves it.
   When a page of headers ended with it, or held it and brought nothing new, the
@@ -1207,6 +1654,16 @@ genesis re-pin.
   headers and shares until the connection closed. In a first sync with two
   peers that hit the slower one. A share on top of the uncle still counts
   against a peer. No share-chain rule, message or store change.
+- A node whose API port an outgoing connection of the same computer holds waits
+  for it for up to 70 seconds, and no longer ends right after its start with
+  `Address already in use`. It still ends when the port is taken after that, and
+  at once when a server answers on it. The Electrum server waits in the same
+  way and goes on trying after that. The default ports of both, 46884 and 50001,
+  lie in the range from which Linux takes the ports of outgoing connections.
+- `nix build` can build the node again. The flake handed the crates Rust and
+  Cargo files and the genesis blocks only, so the build stopped at the first
+  other file that a crate includes. It hands over all committed files now, and a
+  workflow builds the package every week and when the flake changes.
 - `/miner` and `/payouts` count payout addresses that lock with one script as
   one payee, as the coinbase does. A hand-made share can name a script under
   another network class; `/payouts` then listed the same address twice, each
@@ -1222,9 +1679,29 @@ genesis re-pin.
   `payout_fraction` stay those of the share address.
 - `/payouts` spells and sorts the payees once for each new share instead of on
   every request.
+- A Knuth or BCHD node that lacks the block by which P2Pool knows its Bitcoin
+  Cash network is refused with the explanation that a BCHN node got. Before, the
+  operator saw only the node's bare error, "block height out of range".
 - On a phone the dashboard no longer runs off the side: the time range buttons
   of the chart go to a line of their own, the search field gives way, and a long
   value such as the trusted share breaks.
+- A node that is stopped in the middle of its work no longer fills the end of
+  its log with errors about a closed channel, such as `Failed to send block to
+  BlockReceiver` or, up to once for each processor thread, `Failed to send
+  validated block to organise worker`. Nothing was wrong: all parts of the node
+  ended in one moment, and the busy ones found the others gone. Each worker now
+  ends before the ones it hands its work to, and a check of a share that
+  finishes later is dropped without an error. A failure during the stop is
+  logged, which it was not.
+- A share that a miner finds while the node stops is no longer lost without a
+  word. The node first ended the worker that stores shares and told the miners
+  last, so for a moment it took shares that it had no use for. Now the miners'
+  connections end first, each after the share it has handed in, and the node
+  stores the shares that still wait before it stops. The next start checks those
+  that are on its share chain. A second share with the same parent is stored
+  too, but it does not count when the stop came before its check. Each of the
+  two waits ends after five seconds at most. The log says when that was too
+  short, and when a share could not be stored any more.
 - A node restarted in the middle of its first share-chain sync now finishes it.
   With more than 512 shares stored but not yet validated, it confirmed 512 of
   them after every start and then hardly any, and its log filled with
@@ -1605,11 +2082,7 @@ genesis re-pin.
   on within seconds. It asked again only after 300 seconds, so one such
   answer, which a synced Knuth gives now and then, left a restarted pool
   without work for five minutes. It now asks again after 1, 2, 4 seconds and
-  so on, and once a minute during a long sync.
-- A node that waits for its Bitcoin node to sync goes on waiting while that
-  node restarts. An error in that time used to end it, and one started by hand
-  stayed down. A refused login still ends it, and so does any error of the
-  first question.
+  so on, and every ten seconds during a long sync.
 - A node that is asked to stop while it starts no longer waits for its Bitcoin
   node first. A stop that came while the share store opened was lost: the node
   waited on for a Bitcoin node that was still syncing, and only killing it
@@ -1715,6 +2188,18 @@ genesis re-pin.
 
 ### Security
 
+- A node that hides its IP address reaches the relays of the dashboard's
+  wallet connections through Tor. "Sign with WizardConnect", "Sign with
+  WalletConnect" and "Sign with CashConnect" connected to them directly, also
+  with `onion_only`, `proxy_clearnet` or an `onlynet` without clearnet, so the
+  relay saw the node's IP address beside the key that the page had just shown
+  to a visitor. `docs/p2p-network.md` has the rule.
+- The secret in a WizardConnect pairing link is random. It was the first eight
+  bytes of the private key that the node makes for one connection, so the link
+  showed a quarter of that key. No key of a wallet or of shares was involved.
+- A visitor who signs in a connected wallet no longer reads the id of another
+  transaction that spends the same coin. The page keeps it from a visitor who
+  pastes the signature, because that transaction may be on its way in private.
 - A link can no longer take the operator's API login out of the web app
   (`p2poolv2_web`). `?api=` in the page URL chooses the node the app reads,
   and the app sent the login saved in that tab to whatever address stood
@@ -1723,6 +2208,26 @@ genesis re-pin.
   second. A saved login now goes only to the API URL it was saved with. Sign
   in once more under Settings after the update. The pages under `/dashboard`
   were not affected.
+- Answers to a request with a login say `Cache-Control: private`, so that a
+  cache in front of a node keeps none of them, and so does the Help page, which
+  shows the host name its visitor asked by. It repeats no name with characters
+  that a host name cannot have.
+- When the node cannot answer, the reason goes to its log, and the visitor gets
+  a plain sentence. An error or a warning of the Bitcoin Cash node stands in its
+  own words for the operator alone.
+- The dashboard's error pages no longer repeat the words of the address that was
+  asked for. Anybody can make a link, and the page showed its words as the
+  node's own.
+- The page of a wallet connection opens only in the browser that began it, which
+  the node knows by a cookie for that one page. Whoever connected a wallet of
+  their own could pass the address of that page on, and who followed it found
+  the settings builder filled in with somebody else's addresses. A browser that
+  takes no cookies connects no wallet; the addresses can be typed in there.
+- A byte of a coinbase tag that is no printable ASCII reads as `?` in the log,
+  the API and both dashboards. Another program can write any bytes there, among
+  them some that turn the direction of a text or steer a terminal.
+- A peer's version is shown up to its first space and with at most 64
+  characters.
 - Reading the API can no longer hold up share processing. The REST API and
   the dashboard's pages read the store on threads of their own, at most four
   reads at a time. They used to read on the threads that check shares, so

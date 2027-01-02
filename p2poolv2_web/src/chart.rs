@@ -66,6 +66,12 @@ const X_TICK_COUNT: u32 = 4;
 /// Horizontal room each edge label claims, in viewBox units; a tick closer
 /// to an edge than this is skipped so labels never collide.
 const TICK_LABEL_WIDTH: f64 = 90.0;
+/// The same on a phone, where `pages.css` draws the labels larger and skips
+/// the ticks that are too close for that (`.wide-only`).
+const PHONE_TICK_LABEL_WIDTH: f64 = 125.0;
+/// Vertical room a number on its line takes on a phone, in viewBox units.
+/// Where lines are closer, only the powers of ten keep theirs there.
+const PHONE_LINE_GAP: f64 = 24.0;
 
 /// Round an x-axis span (seconds) to a clean time step, 10 min .. 1 week,
 /// aiming for at most [`X_TICK_COUNT`] intermediate ticks.
@@ -685,31 +691,75 @@ fn sharechain_dot_title(label: &str, class: &str, value: f64, time: u64) -> Stri
     format!("{label}: {formatted} at {}", fmt_day_time(time))
 }
 
-/// One sharechain series: the gridlines for this chart sit at the tick
-/// values `tight_log_ticks` gives, drawn as a log grid.
-fn sharechain_grid_lines(log_floor: f64, log_top: f64, frame: &TightFrame) -> Vec<impl IntoView> {
-    tight_log_ticks(log_floor, log_top)
-        .into_iter()
-        .map(|value| {
-            let line_y = format!("{:.1}", frame.y(value));
+/// Whether `value` is 1, 10, 100 and so on, or 0.1, 0.01 and so on.
+fn is_power_of_ten(value: f64) -> bool {
+    let decades = value.log10();
+    (decades - decades.round()).abs() < 1e-9
+}
+
+/// One line of a chart's grid.
+struct GridMark {
+    /// Its height in the drawing.
+    line_y: String,
+    /// The value it stands for.
+    label: String,
+    /// A phone draws the line without its number.
+    is_wide_only: bool,
+}
+
+/// The lines of the grid, across the plot.
+fn grid_lines(marks: &[GridMark]) -> Vec<impl IntoView + use<>> {
+    marks
+        .iter()
+        .map(|mark| {
             view! {
                 <line
                     class="grid"
                     x1=PAD_LEFT
                     x2=WIDTH - PAD_RIGHT
-                    y1=line_y.clone()
-                    y2=line_y.clone()
+                    y1=mark.line_y.clone()
+                    y2=mark.line_y.clone()
                 />
+            }
+        })
+        .collect()
+}
+
+/// The numbers of the grid. They come after the series, which cross them on a
+/// phone, where the numbers stand in the plot.
+fn grid_numbers(marks: Vec<GridMark>) -> Vec<impl IntoView> {
+    marks
+        .into_iter()
+        .map(|mark| {
+            view! {
                 <text
-                    class="axis"
+                    class="axis value"
+                    class:wide-only=mark.is_wide_only
                     x=PAD_LEFT - 6.0
-                    y=line_y
+                    y=mark.line_y
                     text-anchor="end"
                     dominant-baseline="middle"
                 >
-                    {fmt_difficulty(value)}
+                    {mark.label}
                 </text>
             }
+        })
+        .collect()
+}
+
+/// The sharechain chart's grid: a line at each tick value `tight_log_ticks`
+/// gives.
+fn sharechain_grid(frame: &TightFrame) -> Vec<GridMark> {
+    let values = tight_log_ticks(frame.log_floor, frame.log_top);
+    let is_crowded = values
+        .windows(2)
+        .any(|pair| (frame.y(pair[0]) - frame.y(pair[1])).abs() < PHONE_LINE_GAP);
+    values
+        .into_iter()
+        .map(|value| GridMark {
+            line_y: format!("{:.1}", frame.y(value)),
+            label: fmt_difficulty(value),
+            is_wide_only: is_crowded && !is_power_of_ten(value),
         })
         .collect()
 }
@@ -1046,7 +1096,6 @@ fn polyline_points_sharechain(points: &[(u64, f64)], frame: &TightFrame) -> Stri
 /// One `.chart-hit` zone for the sharechain chart: a strip of the plot
 /// whose `.chart-tip` names the nearest sample of each tagged series.
 struct SharechainHitZone {
-    at_class: &'static str,
     zone: usize,
     nearests: Vec<(&'static str, Option<(u64, f64)>)>,
     /// In-window block slices whose diamond this zone's strip reaches: up
@@ -1085,11 +1134,6 @@ fn sharechain_hit_zones(
     for index in 0..count {
         let fx = (PAD_LEFT + index as f64 * STEP_PX).min(WIDTH - PAD_RIGHT);
         let time_at = frame.start + ((fx - PAD_LEFT) / plot_width) * frame.span();
-        let at_class = if fx > WIDTH / 2.0 {
-            "at-left"
-        } else {
-            "at-right"
-        };
         let nearests: Vec<(&str, Option<(u64, f64)>)> = SHARECHAIN_TAGS
             .iter()
             .map(|(class, _label)| {
@@ -1111,7 +1155,6 @@ fn sharechain_hit_zones(
             .map(|(position, _slice)| position)
             .collect();
         zones.push(SharechainHitZone {
-            at_class,
             zone: index + 2,
             nearests,
             slices,
@@ -1272,7 +1315,7 @@ pub fn SharechainChart(
             Vec::new()
         };
         // Gridlines at 1/2/5 x 10^k values inside the tight domain.
-        let grid = sharechain_grid_lines(frame.log_floor, frame.log_top, &frame);
+        let grid = sharechain_grid(&frame);
         let selection = move || {
             let (start, end) = (drag_start.get()?, hover.get()?);
             let (left, right) = (frame.x(start.min(end)), frame.x(start.max(end)));
@@ -1293,12 +1336,12 @@ pub fn SharechainChart(
             .step_by(tick_step as usize)
             .map(|tick| {
                 let tick_x = frame.x(tick as f64);
-                let in_middle = tick_x - PAD_LEFT >= TICK_LABEL_WIDTH
-                    && WIDTH - PAD_RIGHT - tick_x >= TICK_LABEL_WIDTH;
-                in_middle.then(|| {
+                let room = (tick_x - PAD_LEFT).min(WIDTH - PAD_RIGHT - tick_x);
+                (room >= TICK_LABEL_WIDTH).then(|| {
                     view! {
                         <text
                             class="axis"
+                            class:wide-only={room < PHONE_TICK_LABEL_WIDTH}
                             x=format!("{:.1}", tick_x)
                             y=HEIGHT - 6.0
                             text-anchor="middle"
@@ -1390,7 +1433,7 @@ pub fn SharechainChart(
                     {dhi_on.then(|| dmax_area(&diff_max, &frame))}
                     {un_on.then(|| uncles_area(&uncles, &frame))}
                     {wk_on.then(|| weak_area(&weak, &frame))}
-                    {grid}
+                    {grid_lines(&grid)}
                     {axes}
                     {h_on.then(|| height_line(&height, &frame))}
                     {dlo_on.then(|| dmin_line(&diff_min, &frame))}
@@ -1399,115 +1442,8 @@ pub fn SharechainChart(
                     {wk_on.then(|| weak_line(&weak, &frame))}
                     {mn_on.then(|| miners_line(&miners, &frame))}
                     {wr_on.then(|| workers_line(&workers, &frame))}
-                    {cubes}
+                    {grid_numbers(grid)}
                     {selection}
-                    {zones
-                        .iter()
-                        .map(|zone| {
-                            let tracers = SHARECHAIN_TAGS.iter().filter_map(|(class, _label)| {
-                                let nearest = zone
-                                    .nearests
-                                    .iter()
-                                    .find(|(c, _)| *c == *class)
-                                    .and_then(|(_, nearest)| *nearest);
-                                nearest.map(|(time, value)| {
-                                    let x = frame.x(time as f64);
-                                    let y = frame.y(value);
-                                    match *class {
-                                        "height" => {
-                                            view! {
-                                                <circle
-                                                    class="tracer height"
-                                                    data-zone=zone.zone
-                                                    cx=format!("{x:.1}")
-                                                    cy=format!("{y:.1}")
-                                                    r="1.5"
-                                                />
-                                            }
-                                        }
-                                        "dmin" => {
-                                            view! {
-                                                <circle
-                                                    class="tracer dmin"
-                                                    data-zone=zone.zone
-                                                    cx=format!("{x:.1}")
-                                                    cy=format!("{y:.1}")
-                                                    r="1.5"
-                                                />
-                                            }
-                                        }
-                                        "dmax" => {
-                                            view! {
-                                                <circle
-                                                    class="tracer dmax"
-                                                    data-zone=zone.zone
-                                                    cx=format!("{x:.1}")
-                                                    cy=format!("{y:.1}")
-                                                    r="1.5"
-                                                />
-                                            }
-                                        }
-                                        "uncles" => {
-                                            view! {
-                                                <circle
-                                                    class="tracer uncles"
-                                                    data-zone=zone.zone
-                                                    cx=format!("{x:.1}")
-                                                    cy=format!("{y:.1}")
-                                                    r="1.5"
-                                                />
-                                            }
-                                        }
-                                        "weak" => {
-                                            view! {
-                                                <circle
-                                                    class="tracer weak"
-                                                    data-zone=zone.zone
-                                                    cx=format!("{x:.1}")
-                                                    cy=format!("{y:.1}")
-                                                    r="1.5"
-                                                />
-                                            }
-                                        }
-                                        "miners" => {
-                                            view! {
-                                                <circle
-                                                    class="tracer miners"
-                                                    data-zone=zone.zone
-                                                    cx=format!("{x:.1}")
-                                                    cy=format!("{y:.1}")
-                                                    r="1.5"
-                                                />
-                                            }
-                                        }
-                                        "workers" => {
-                                            view! {
-                                                <circle
-                                                    class="tracer workers"
-                                                    data-zone=zone.zone
-                                                    cx=format!("{x:.1}")
-                                                    cy=format!("{y:.1}")
-                                                    r="1.5"
-                                                />
-                                            }
-                                        }
-                                        _ => {
-                                            view! {
-                                                <circle
-                                                    class="tracer"
-                                                    data-zone=zone.zone
-                                                    cx=format!("{x:.1}")
-                                                    cy=format!("{y:.1}")
-                                                    r="1.5"
-                                                />
-                                            }
-                                        }
-                                    }
-                                })
-                            });
-                            tracers.collect_view()
-                        })
-                        .collect_view()}
                 </svg>
                 {zones
                     .iter()
@@ -1641,23 +1577,127 @@ pub fn SharechainChart(
                             {body}
                             {more}
                         };
-                        if zone.at_class == "at-right" {
-                            view! {
-                                <span class="chart-hit">
-                                    <span class="chart-tip at-right">{tip}</span>
-                                </span>
-                            }
-                            .into_any()
-                        } else {
-                            view! {
-                                <span class="chart-hit">
-                                    <span class="chart-tip at-left">{tip}</span>
-                                </span>
-                            }
-                            .into_any()
+                        view! {
+                            <span class="chart-hit" aria-hidden="true">
+                                <span class="chart-tip">{tip}</span>
+                            </span>
                         }
                     })
                     .collect_view()}
+                <svg
+                    class="chart-marks"
+                    viewBox=format!("0 0 {WIDTH} {HEIGHT}")
+                    aria-hidden="true"
+                >
+                    {cubes}
+                    {zones
+                        .iter()
+                        .map(|zone| {
+                            let tracers = SHARECHAIN_TAGS.iter().filter_map(|(class, _label)| {
+                                let nearest = zone
+                                    .nearests
+                                    .iter()
+                                    .find(|(c, _)| *c == *class)
+                                    .and_then(|(_, nearest)| *nearest);
+                                nearest.map(|(time, value)| {
+                                    let x = frame.x(time as f64);
+                                    let y = frame.y(value);
+                                    match *class {
+                                        "height" => {
+                                            view! {
+                                                <circle
+                                                    class="tracer height"
+                                                    data-zone=zone.zone
+                                                    cx=format!("{x:.1}")
+                                                    cy=format!("{y:.1}")
+                                                    r="1.5"
+                                                />
+                                            }
+                                        }
+                                        "dmin" => {
+                                            view! {
+                                                <circle
+                                                    class="tracer dmin"
+                                                    data-zone=zone.zone
+                                                    cx=format!("{x:.1}")
+                                                    cy=format!("{y:.1}")
+                                                    r="1.5"
+                                                />
+                                            }
+                                        }
+                                        "dmax" => {
+                                            view! {
+                                                <circle
+                                                    class="tracer dmax"
+                                                    data-zone=zone.zone
+                                                    cx=format!("{x:.1}")
+                                                    cy=format!("{y:.1}")
+                                                    r="1.5"
+                                                />
+                                            }
+                                        }
+                                        "uncles" => {
+                                            view! {
+                                                <circle
+                                                    class="tracer uncles"
+                                                    data-zone=zone.zone
+                                                    cx=format!("{x:.1}")
+                                                    cy=format!("{y:.1}")
+                                                    r="1.5"
+                                                />
+                                            }
+                                        }
+                                        "weak" => {
+                                            view! {
+                                                <circle
+                                                    class="tracer weak"
+                                                    data-zone=zone.zone
+                                                    cx=format!("{x:.1}")
+                                                    cy=format!("{y:.1}")
+                                                    r="1.5"
+                                                />
+                                            }
+                                        }
+                                        "miners" => {
+                                            view! {
+                                                <circle
+                                                    class="tracer miners"
+                                                    data-zone=zone.zone
+                                                    cx=format!("{x:.1}")
+                                                    cy=format!("{y:.1}")
+                                                    r="1.5"
+                                                />
+                                            }
+                                        }
+                                        "workers" => {
+                                            view! {
+                                                <circle
+                                                    class="tracer workers"
+                                                    data-zone=zone.zone
+                                                    cx=format!("{x:.1}")
+                                                    cy=format!("{y:.1}")
+                                                    r="1.5"
+                                                />
+                                            }
+                                        }
+                                        _ => {
+                                            view! {
+                                                <circle
+                                                    class="tracer"
+                                                    data-zone=zone.zone
+                                                    cx=format!("{x:.1}")
+                                                    cy=format!("{y:.1}")
+                                                    r="1.5"
+                                                />
+                                            }
+                                        }
+                                    }
+                                })
+                            });
+                            tracers.collect_view()
+                        })
+                        .collect_view()}
+                </svg>
             </figure>
         }
         .into_any()
@@ -1876,7 +1916,6 @@ fn network_line<'a>(points: &'a [(u64, f64)], frame: &'a Frame) -> impl IntoView
 /// circles carry that number as `data-zone`, and `pages.css` reveals them off
 /// the same index.
 struct HitZone {
-    at_class: &'static str,
     zone: usize,
     pool_nearest: Option<(u64, f64)>,
     local_nearest: Option<(u64, f64)>,
@@ -1906,11 +1945,6 @@ fn hit_zones(
         let pool_nearest = nearest(pool, time_at);
         let local_nearest = nearest(local, time_at);
         let network_nearest = nearest(network, time_at);
-        let at_class = if fx > WIDTH / 2.0 {
-            "at-left"
-        } else {
-            "at-right"
-        };
         // Slices whose diamond this strip reaches: half the strip plus the
         // marker's half-diagonal. Their heights ride into the tip (capped
         // at [TOOLTIP_BLOCK_LIMIT] rows, the rest one "... and N more"
@@ -1923,7 +1957,6 @@ fn hit_zones(
             .map(|(position, _slice)| position)
             .collect();
         zones.push(HitZone {
-            at_class,
             zone: index + 2,
             pool_nearest,
             local_nearest,
@@ -2038,30 +2071,16 @@ pub fn HashrateChart(
             Vec::new()
         };
         // One gridline per decade of the log band: 1 H/s, 10 H/s, ...
-        let grid = (frame.log_floor..=frame.log_top)
+        let grid: Vec<GridMark> = (frame.log_floor..=frame.log_top)
             .map(|decade| {
                 let value = 10.0_f64.powi(decade);
-                let line_y = format!("{:.1}", frame.y(value));
-                view! {
-                    <line
-                        class="grid"
-                        x1=PAD_LEFT
-                        x2=WIDTH - PAD_RIGHT
-                        y1=line_y.clone()
-                        y2=line_y.clone()
-                    />
-                    <text
-                        class="axis"
-                        x=PAD_LEFT - 6.0
-                        y=line_y
-                        text-anchor="end"
-                        dominant-baseline="middle"
-                    >
-                        {fmt_hashrate(value)}
-                    </text>
+                GridMark {
+                    line_y: format!("{:.1}", frame.y(value)),
+                    label: fmt_hashrate(value),
+                    is_wide_only: false,
                 }
             })
-            .collect_view();
+            .collect();
         let selection = move || {
             let (start, end) = (drag_start.get()?, hover.get()?);
             let (left, right) = (frame.x(start.min(end)), frame.x(start.max(end)));
@@ -2082,12 +2101,12 @@ pub fn HashrateChart(
             .step_by(tick_step as usize)
             .map(|tick| {
                 let tick_x = frame.x(tick as f64);
-                let in_middle = tick_x - PAD_LEFT >= TICK_LABEL_WIDTH
-                    && WIDTH - PAD_RIGHT - tick_x >= TICK_LABEL_WIDTH;
-                in_middle.then(|| {
+                let room = (tick_x - PAD_LEFT).min(WIDTH - PAD_RIGHT - tick_x);
+                (room >= TICK_LABEL_WIDTH).then(|| {
                     view! {
                         <text
                             class="axis"
+                            class:wide-only={room < PHONE_TICK_LABEL_WIDTH}
                             x=format!("{:.1}", tick_x)
                             y=HEIGHT - 6.0
                             text-anchor="middle"
@@ -2179,58 +2198,13 @@ pub fn HashrateChart(
                     {pool_shown.then(|| pool_area(&pool, &frame))}
                     {local_shown.then(|| local_area(&local, &frame))}
                     {network_shown.then(|| network_area(&network, &frame))}
-                    {grid}
+                    {grid_lines(&grid)}
                     {axes}
                     {pool_shown.then(|| pool_line(&pool, &frame))}
                     {local_shown.then(|| local_line(&local, &frame))}
                     {network_shown.then(|| network_line(&network, &frame))}
-                    {cubes}
+                    {grid_numbers(grid)}
                     {selection}
-                    {zones
-                        .iter()
-                        .map(|zone| {
-                            let pool_tracer = zone.pool_nearest.map(|(time, value)| {
-                                let x = frame.x(time as f64);
-                                let y = frame.y(value);
-                                view! {
-                                    <circle
-                                        class="tracer pool"
-                                        data-zone=zone.zone
-                                        cx=format!("{x:.1}")
-                                        cy=format!("{y:.1}")
-                                        r="1.5"
-                                    />
-                                }
-                            });
-                            let local_tracer = zone.local_nearest.map(|(time, value)| {
-                                let x = frame.x(time as f64);
-                                let y = frame.y(value);
-                                view! {
-                                    <circle
-                                        class="tracer local"
-                                        data-zone=zone.zone
-                                        cx=format!("{x:.1}")
-                                        cy=format!("{y:.1}")
-                                        r="1.5"
-                                    />
-                                }
-                            });
-                            let network_tracer = zone.network_nearest.map(|(time, value)| {
-                                let x = frame.x(time as f64);
-                                let y = frame.y(value);
-                                view! {
-                                    <circle
-                                        class="tracer network"
-                                        data-zone=zone.zone
-                                        cx=format!("{x:.1}")
-                                        cy=format!("{y:.1}")
-                                        r="1.5"
-                                    />
-                                }
-                            });
-                            view! { {pool_tracer} {local_tracer} {network_tracer} }
-                        })
-                        .collect_view()}
                 </svg>
                 {zones
                     .iter()
@@ -2308,23 +2282,65 @@ pub fn HashrateChart(
                             {body}
                             {more}
                         };
-                        if zone.at_class == "at-right" {
-                            view! {
-                                <span class="chart-hit">
-                                    <span class="chart-tip at-right">{tip}</span>
-                                </span>
-                            }
-                            .into_any()
-                        } else {
-                            view! {
-                                <span class="chart-hit">
-                                    <span class="chart-tip at-left">{tip}</span>
-                                </span>
-                            }
-                            .into_any()
+                        view! {
+                            <span class="chart-hit" aria-hidden="true">
+                                <span class="chart-tip">{tip}</span>
+                            </span>
                         }
                     })
                     .collect_view()}
+                <svg
+                    class="chart-marks"
+                    viewBox=format!("0 0 {WIDTH} {HEIGHT}")
+                    aria-hidden="true"
+                >
+                    {cubes}
+                    {zones
+                        .iter()
+                        .map(|zone| {
+                            let pool_tracer = zone.pool_nearest.map(|(time, value)| {
+                                let x = frame.x(time as f64);
+                                let y = frame.y(value);
+                                view! {
+                                    <circle
+                                        class="tracer pool"
+                                        data-zone=zone.zone
+                                        cx=format!("{x:.1}")
+                                        cy=format!("{y:.1}")
+                                        r="1.5"
+                                    />
+                                }
+                            });
+                            let local_tracer = zone.local_nearest.map(|(time, value)| {
+                                let x = frame.x(time as f64);
+                                let y = frame.y(value);
+                                view! {
+                                    <circle
+                                        class="tracer local"
+                                        data-zone=zone.zone
+                                        cx=format!("{x:.1}")
+                                        cy=format!("{y:.1}")
+                                        r="1.5"
+                                    />
+                                }
+                            });
+                            let network_tracer = zone.network_nearest.map(|(time, value)| {
+                                let x = frame.x(time as f64);
+                                let y = frame.y(value);
+                                view! {
+                                    <circle
+                                        class="tracer network"
+                                        data-zone=zone.zone
+                                        cx=format!("{x:.1}")
+                                        cy=format!("{y:.1}")
+                                        r="1.5"
+                                    />
+                                }
+                            });
+                            view! { {pool_tracer} {local_tracer} {network_tracer} }
+                        })
+                        .collect_view()}
+                </svg>
             </figure>
         }
         .into_any()
@@ -2541,6 +2557,14 @@ mod tests {
     }
 
     #[test]
+    fn test_powers_of_ten_are_told_from_the_lines_between_them() {
+        assert!(is_power_of_ten(1000.0));
+        assert!(is_power_of_ten(0.01));
+        assert!(!is_power_of_ten(200.0));
+        assert!(!is_power_of_ten(0.05));
+    }
+
+    #[test]
     fn test_hit_zone_tip_data_names_the_nearest_sample_values() {
         let pool = vec![(100, 10.0)];
         let local = vec![(100, 5.0)];
@@ -2553,8 +2577,6 @@ mod tests {
         let zones = hit_zones(&pool, &local, &[], &[], &frame);
         assert_eq!(zones[0].pool_nearest, Some((100, 10.0)));
         assert_eq!(zones[0].local_nearest, Some((100, 5.0)));
-        assert_eq!(zones[0].at_class, "at-right");
-        assert_eq!(zones[79].at_class, "at-left");
     }
 
     #[test]

@@ -32,7 +32,7 @@ const SIGHASH_ALL: u8 = 1;
 const SIGHASH_NONE: u8 = 2;
 const SIGHASH_SINGLE: u8 = 3;
 /// Fork id committed in the high 24 bits of the type. The 2017 upgrade fixes it at 0.
-const FORK_ID: u32 = 0;
+pub(crate) const FORK_ID: u32 = 0;
 
 /// Why a Bitcoin Cash signature digest could not be built.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

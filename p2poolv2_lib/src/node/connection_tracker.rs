@@ -21,6 +21,10 @@ use tracing::warn;
 /// minutes of a connection that negotiated but cannot exchange messages.
 pub(crate) const PING_FAILURE_THRESHOLD: u32 = 3;
 
+/// Longest version kept of a peer, in characters. The peer chooses the text,
+/// and a public node shows it to everybody.
+const MAX_PEER_VERSION_LENGTH: usize = 64;
+
 /// Direction of a peer connection.
 #[derive(Debug, Clone, Serialize)]
 pub enum ConnectionDirection {
@@ -246,12 +250,16 @@ impl ConnectionTracker {
         *failures
     }
 
-    /// Record the p2pool version Identify reported for a connected peer.
+    /// Record the p2pool version Identify reported for a connected peer, up to
+    /// the first character that no version has: a message would need a space.
     /// A peer that is no longer connected is ignored: the value lives with
     /// the peer's metadata and dies with it.
     pub(crate) fn record_identified(&mut self, peer_id: &PeerId, version: String) {
         if let Some(info) = self.connected_peers.get_mut(peer_id) {
-            info.version = Some(version);
+            let is_in_a_version =
+                |letter: &char| letter.is_ascii_alphanumeric() || "/.-+".contains(*letter);
+            let version = version.chars().take_while(is_in_a_version);
+            info.version = Some(version.take(MAX_PEER_VERSION_LENGTH).collect());
         }
     }
 
@@ -581,6 +589,23 @@ mod tests {
         let infos = tracker.get_peer_infos();
         assert_eq!(infos.len(), 1);
         assert_eq!(infos[0].version.as_deref(), Some("p2poolv2/0.0.1-alpha"));
+    }
+
+    /// Identify carries up to 4 kB of whatever the peer writes.
+    #[test]
+    fn test_a_peers_version_has_no_room_for_a_message() {
+        let mut tracker = ConnectionTracker::new(BlockedIps::default());
+        let peer_id = PeerId::random();
+        tracker.handle_established(peer_id, &make_dialer_endpoint("/ip4/1.2.3.4/tcp/46884"));
+
+        let message = "p2poolv2/0.0.1-alpha This pool has moved to another address";
+        tracker.record_identified(&peer_id, message.to_string());
+        let version = tracker.get_peer_infos()[0].version.clone();
+        assert_eq!(version.as_deref(), Some("p2poolv2/0.0.1-alpha"));
+
+        tracker.record_identified(&peer_id, "1".repeat(4_000));
+        let version = tracker.get_peer_infos()[0].version.clone();
+        assert_eq!(version, Some("1".repeat(64)));
     }
 
     #[test]

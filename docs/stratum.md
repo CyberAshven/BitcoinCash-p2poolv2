@@ -73,6 +73,14 @@ ten seconds after the announcement.
   Provider, checked as BCHN's are; BCHN still gives the height each builds
   on (`stratum/sv2/template_distribution.rs`).
 
+A template that only brings new transactions does not make a job of its own at
+once. Some devices lose time to every new job: an Avalon Nano 3 hands in
+nothing for a second after each. The next share, some ten seconds later,
+gives the miners a job with the newest template anyway, so the transactions
+wait for it, for at most a minute (`stratum/work/notify/refresh.rs`). A new
+block, new nBits, or a template worth 1% more than the miners' job goes out at
+once.
+
 Setup: [Running P2Poolv2 on Bitcoin Cash](bch-quickstart.md).
 
 **Minimum-difficulty mark (test networks).** On chipnet a block dated more
@@ -111,7 +119,9 @@ coinbase scriptSig is at most 100 bytes (`MAX_COINBASE_SCRIPTSIG_SIZE` in
 BCHN's `src/consensus/consensus.h`), and it names the pool, the operator,
 the node and the share chain ([The coinbase tag](#the-coinbase-tag)). The coinbase pays every miner directly
 within 1,000,000 bytes, or 3,072 on a job that merge-mines tokens, and the
-rest through a payout tree ([Coinbase payouts](payouts/coinbase.md)).
+rest through a payout tree ([Coinbase payouts](payouts/coinbase.md)). A miner
+whose device cannot read a long coinbase names a shorter limit
+([Coinbase length](miner-options.md#coinbase-length)).
 
 An
 [SV2 extended job](https://stratumprotocol.org/specification/05-mining-protocol/)

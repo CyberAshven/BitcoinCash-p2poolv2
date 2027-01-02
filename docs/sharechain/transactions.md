@@ -38,12 +38,17 @@ with these differences:
 5. **Scripts.** Only P2PKH spends, signed with `SIGHASH_FORKID` by ECDSA or
    Bitcoin Cash Schnorr, and the share-trading contract behind P2SH32 are
    accepted. Spending anything else, including P2SH20, multisig and
-   token-prefixed outputs, is refused: stricter than Bitcoin Cash.
+   token-prefixed outputs, is refused: stricter than Bitcoin Cash. A line of
+   text signed in a wallet is accepted too
+   ([Moving shares by signing a line of text](signed-lines.md)).
 6. **Outputs** must be P2PKH or P2SH32 and at or above BCHN's dust threshold
    (546 units for P2PKH).
 7. **Finality.** A transaction must be final at its share's height, so the
    contract's height locks work.
 8. **Share owners** use their own address type; see below.
+9. **Order.** A transaction may spend an output that an earlier transaction of
+   the same share makes, never one of a later transaction. Bitcoin Cash sorts
+   the transactions of a block by their ids instead and allows both.
 
 ## The share coinbase and its value
 
@@ -101,12 +106,13 @@ script rules, so a Bitcoin Cash signature (`SIGHASH_FORKID`, Bitcoin Cash
 Schnorr) would fail there. Bitcoin Cash share transactions are checked by
 this fork's own interpreter (`p2poolv2_lib/src/shares/bch_script.rs`), and the
 trade contract is built in `shares/bch_htlc.rs`. Changing what that
-interpreter accepts is a share-chain rule change and moves the `trade-htlc`
-tag in the protocol strings.
+interpreter accepts is a share-chain rule change
+([how a change reaches the network](rule-history.md#how-a-change-reaches-the-network)).
 
 Nodes keep a bounded pool of signed share transactions, relay them and mine
 them in the shares they build; `p2poolv2_cli transactions submit` or
-`POST /share_transaction` hands one to a node. See
+`POST /share_transaction` hands one to a node, and the dashboard's page "Give
+shares away" makes one that gives shares to another address and hands it in. See
 [Trading shares for BCH](../atomic-swap/bch-share-trading.md#share-transactions-on-the-network).
 
 ## Life of a share output

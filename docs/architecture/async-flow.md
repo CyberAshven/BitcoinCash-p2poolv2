@@ -4,6 +4,31 @@ the design and remain consistent with the design choices.**
 
 # Async Flow and Concurrency Model
 
+## Start-Up
+
+`build_node` (`p2poolv2_node/src/lib.rs`) opens the API's port before anything
+it may have to wait for, so an operator sees what a start is waiting for:
+
+1. **Bitcoin node watcher** (`node/bitcoin_node_watch.rs`) -- one task asks the
+   node in `[bitcoinrpc]` how it is every 10 seconds, for as long as P2Pool
+   runs, and publishes the answer on a `watch` channel. The start waits on that
+   channel for the first answer, and the dashboard reads the newest one: no page
+   and no request asks the node how it is.
+2. **API server** (`ApiServer::open`) -- binds the port and serves
+   `starting.rs`: pages with the node's status, `/node_status`, and `503` for
+   the rest. `build_node` publishes each stage it enters on a second `watch`
+   channel.
+3. **The store**, opened and checked before the wait: a store that this
+   version cannot use ends the start at once, not after hours of syncing.
+4. **The checks and the sync** (`preflight.rs`) -- whatever the node answers
+   is waited out. A refused login and another chain need somebody, who may put
+   them right at that node, so the page keeps saying what to do and the log
+   repeats it as an error every minute; an exit would end both.
+5. **The actor and stratum**, as below.
+6. **`ApiServer::serve_node`** -- hands the running server the full router. The
+   listener takes the newest router from a `watch` channel for each request, so
+   the port never closes in between.
+
 ## The Node Actor Loop
 
 `NodeActor::run` (`node/actor.rs`) owns the libp2p `Swarm` and is the only
@@ -45,18 +70,36 @@ loop: the handshake on connection, the sync-retry locator, and
 `Command::GetPplnsShares`. They are infrequent, so the read is accepted; if
 profiling ever shows loop stalls, move them to `spawn_blocking` or a worker.
 
-**Shutdown.** Every exit breaks the loop with a `StopReason` and runs one
-teardown, `shut_down`: it stops all workers (`JoinSet::shutdown`) and only
-then answers `Command::Shutdown`, or, for a fatal stop (worker failure, closed
-command channel), signals `stopping_tx`, which the node binary treats as an
-error exit. Workers are cancelled at their current await point; durable
-effects go through the StoreWriter's atomic batches and in-memory state is
-rebuilt on restart, so there is nothing to clean up.
+**Shutdown.** The miners go first. `NodeRunner::run` stops the Stratum server
+and waits until their connections have ended, each after the share it has
+handed in, for up to 5s (`let_connections_end`). Only then it sends
+`Command::Shutdown`.
+
+Every exit breaks the loop with a `StopReason` and runs one teardown,
+`shut_down`: it stops the per-peer services, lets the EmissionWorker store the
+shares that are still in its channel, for up to 5s (`store_last_shares`), stops
+all workers, and only then answers `Command::Shutdown`, or, for a fatal stop
+(worker failure, closed command channel), signals `stopping_tx`, which the node
+binary treats as an error exit. A share that is only stored is checked at the
+next start if it is on the candidate chain (`seed_revalidation`). A sibling of
+it stays unchecked, so no share names it as an uncle. The other workers are
+cancelled at their current await point; durable effects go through the
+StoreWriter's atomic batches and in-memory state is rebuilt on restart, so
+there is nothing to clean up.
+
+A worker that is computing goes on to its next await point, and a send to a
+worker that is gone fails at once. So each one ends before those it sends to:
+the ResponseWorker, the EmissionWorker, the OrganiseWorker, the BlockReceiver,
+then the others together (`stop_first`). The OrganiseWorker and the
+ValidationWorker send to each other, so the checks of shares can find the
+OrganiseWorker gone. They take that as the stop, not as a fault
+(`hand_to_organise_worker`).
 
 ## Workers and Channels
 
 Heavy work runs on dedicated tasks, all spawned into the actor's `JoinSet`
-except the per-peer services and the StoreWriter thread:
+except the per-peer services, which the request-response handler holds in one
+of its own, and the StoreWriter thread:
 
 - **ResponseWorker** -- runs `handle_response` for inbound responses
   (`ShareHeaders` can mean up to `MAX_HEADERS_IN_RESPONSE` (600)
@@ -234,11 +277,13 @@ the dashboard's pages use the same slots:
 - A request that waits more than `STORE_READ_WAIT` (2s) for a slot gets
   503 with `Retry-After`. `/metrics` leaves out its store-backed
   series instead, and `/health` does not read the store at all.
+  `/node_status` takes a slot for the share chain's heights; the overview
+  reads them in the slot it has.
 - Four readers take no slot, because each already lets one read at a
   time reach the store, and a request waiting for its turn there would
   keep a slot from every other reader: the PPLNS window behind `/miner`,
-  `/miners` and `/jd_prepare` (`MinerWindowSource`), the sharechain
-  chart's shares (`ShareSeriesCache`, behind `/sharechain` and the
+  `/miners`, `/payouts` and `/jd_prepare` (`MinerWindowSource`), the
+  sharechain chart's shares (`ShareSeriesCache`, behind `/sharechain` and the
   overview's sharechain tab), what out-of-band transactions brought in
   (`/out_of_band/mined`), and the once-a-minute sampler of the hashrate
   history. They run on blocking threads too. A request waits for its turn

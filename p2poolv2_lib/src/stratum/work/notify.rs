@@ -45,6 +45,9 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, error, info, warn};
 
+mod refresh;
+use refresh::Refresh;
+
 /// Session-level context for building notify messages.
 ///
 /// Groups parameters that remain constant across the notifier loop.
@@ -81,16 +84,13 @@ pub(crate) struct NotifyContext {
 /// chain uses both on Bitcoin Cash, to size the window and pick the work it
 /// pays, which is why they must come from the template: the share's header
 /// carries the template's bits and previous block, so a validator reading
-/// them from the header resolves the same window. It also uses
-/// `share_version`, the version the template's shares follow, for the rule
-/// that picks the window's main chain. On Bitcoin the share chain window is
-/// `PPLNS_WINDOW_SHARES` deep and ignores all three.
+/// them from the header resolves the same window. On Bitcoin the share chain
+/// window is `PPLNS_WINDOW_SHARES` deep and ignores both.
 ///
 /// Returns `Err` if the payout distribution cannot be resolved.
 fn build_output_distribution(
     template: &BlockTemplate,
     anchor: bitcoin::BlockHash,
-    share_version: u32,
     context: &mut NotifyContext,
 ) -> Result<CoinbasePayouts, WorkError> {
     let total_amount = bitcoin::Amount::from_sat(template.coinbasevalue);
@@ -112,7 +112,7 @@ fn build_output_distribution(
         .get_output_distribution(
             &context.chain_store_handle,
             anchor,
-            PayingBlock::new(bitcoin_difficulty, bch_prev, share_version),
+            PayingBlock::new(bitcoin_difficulty, bch_prev),
             total_amount,
             &context.config,
         )
@@ -209,14 +209,12 @@ fn build_prepared_notify(
         //* Anchor the payout on the same `tip` we commit as prev_share_blockhash
         //* below, so a confirmed-chain advance between reads cannot make the
         //* coinbase pay a window inconsistent with its declared prev.
-        let output_distribution =
-            build_output_distribution(&template, tip, share_version.version, context)?;
+        let output_distribution = build_output_distribution(&template, tip, context)?;
         let pays_paying_share_alone = context.payout.pays_paying_share_alone();
         let weights = context.payout.pplns_weights();
         let merge_tokens = context.merge_tokens.as_mut().and_then(TokenFile::current);
         let (output_distribution, merge_tokens) = merge_token_payouts(
             &template,
-            share_version.version,
             output_distribution,
             weights.as_ref(),
             merge_tokens,
@@ -415,16 +413,14 @@ fn bch_share_rate_limit(template: &BlockTemplate, pool_hashrate: f64) -> Option<
 /// The payouts of jobs that merge-mine `merge_tokens` for every miner, and
 /// the tokens they carry.
 ///
-/// Every such job's share is a token share, following `share_version`, whose
-/// header must pass the check peers make of it
-/// ([`template_meets_token_asert`]), and its coinbase follows the
-/// token share's limit (`PayoutSplit::for_chain`): the same weights, cuts
+/// Every such job's share is a token share, whose header must pass the check
+/// peers make of it ([`template_meets_token_asert`]), and its coinbase follows
+/// the token share's limit (`PayoutSplit::for_chain`): the same weights, cuts
 /// and amounts, split again at that limit, as each validator rebuilds them.
 /// Without the window's weights (a node that has not built one yet) the
 /// split cannot be redone, and the template is mined without tokens.
 fn merge_token_payouts(
     template: &BlockTemplate,
-    share_version: u32,
     output_distribution: CoinbasePayouts,
     weights: Option<&PplnsWeights>,
     merge_tokens: Option<Arc<TokenSet>>,
@@ -433,12 +429,9 @@ fn merge_token_payouts(
     let Some(merge_tokens) = merge_tokens else {
         return Ok((output_distribution, None));
     };
-    if let Err(reason) = template_meets_token_asert(
-        template,
-        share_version,
-        &context.config,
-        &context.chain_store_handle,
-    ) {
+    if let Err(reason) =
+        template_meets_token_asert(template, &context.config, &context.chain_store_handle)
+    {
         warn!(
             "Template at height {} fails the ASERT band token shares must meet ({reason}); it is mined without merge-mined tokens",
             template.height
@@ -464,14 +457,14 @@ fn merge_token_payouts(
     Ok((payouts, Some(merge_tokens)))
 }
 
-/// Whether a token share of `share_version` mined on `template` would pass the
-/// ASERT checks peers run on token shares (`validate_token_share_asert`,
-/// [`BchAsert::check_token_share_bits`]): its nBits after its previous block,
-/// with its `curtime` standing in for the header's time. A network without an
-/// ASERT anchor (regtest, scalenet) always passes.
+/// Whether a token share mined on `template` would pass the ASERT check peers
+/// run on token shares (`validate_token_share_asert`): its nBits after its
+/// previous block, with its `curtime` standing in for the header's time. Peers
+/// wait for that block before they judge the share, so without its header the
+/// check fails here ([`BchAsert::check_token_share_bits`]). A network without
+/// an ASERT anchor (regtest, scalenet) always passes.
 fn template_meets_token_asert(
     template: &BlockTemplate,
-    share_version: u32,
     config: &StratumConfig<crate::config::Parsed>,
     chain_store_handle: &ChainStoreHandle,
 ) -> Result<(), String> {
@@ -488,7 +481,6 @@ fn template_meets_token_asert(
         .get_bch_header(&prev)
         .map_err(|error| format!("reading header {prev}: {error}"))?;
     asert.check_token_share_bits(
-        share_version,
         bits,
         template.curtime,
         u64::from(template.height),
@@ -641,6 +633,10 @@ fn publish_prepared_notify_checked(
 /// connections close on that withdrawal, rather than leaving miners hashing a
 /// stale previousblockhash. The worker stays available for the next template or
 /// a rebuild of the latest template, and recovery always clears previous jobs.
+///
+/// A template that only brings new transactions waits for the next job, or for
+/// `REFRESH_INTERVAL` after the last one (`Refresh`).
+///
 /// Returns when the command channel or all template receivers have closed.
 ///
 /// On Bitcoin Cash `share_transaction_pool` supplies the share transactions
@@ -698,8 +694,24 @@ pub async fn start_notify(
 
     let mut latest_template: Option<Arc<BlockTemplate>> = None;
     let mut work_available = false;
+    let mut refresh = Refresh::default();
 
-    while let Some(cmd) = notifier_rx.recv().await {
+    loop {
+        let cmd = tokio::select! {
+            cmd = notifier_rx.recv() => match cmd {
+                Some(cmd) => cmd,
+                None => return,
+            },
+            () = refresh.due() => match &latest_template {
+                Some(template) => NotifyCmd::SendToAll {
+                    template: Arc::clone(template),
+                },
+                None => {
+                    refresh.withdrawn();
+                    continue;
+                }
+            },
+        };
         match cmd {
             NotifyCmd::SendToAll { template } => {
                 // New bits on the same parent, as a test network's
@@ -709,7 +721,19 @@ pub async fn start_notify(
                     || latest_template.as_ref().unwrap().previousblockhash
                         != template.previousblockhash
                     || latest_template.as_ref().unwrap().bits != template.bits;
+                let only_transactions = latest_template
+                    .as_ref()
+                    .is_some_and(|latest| latest.only_transactions_changed(&template));
                 latest_template = Some(Arc::clone(&template));
+                // After a deep split this publish withdraws the work instead.
+                if !clean_jobs
+                    && only_transactions
+                    && !trusted_share::is_deep_split_stopped()
+                    && refresh.holds(template.coinbasevalue)
+                {
+                    debug!("Only new transactions: they go out with the next job");
+                    continue;
+                }
 
                 match publish_prepared_notify(
                     &template,
@@ -717,7 +741,10 @@ pub async fn start_notify(
                     &mut notify_context,
                     &template_tx,
                 ) {
-                    Ok(published) => work_available = published,
+                    Ok(published) => {
+                        work_available = published;
+                        refresh.given(template.coinbasevalue);
+                    }
                     Err(error) => {
                         error!("Failed to publish notify, shutting down: {error}");
                         return;
@@ -732,7 +759,10 @@ pub async fn start_notify(
                 );
                 latest_template = Some(Arc::clone(&template));
                 match publish_prepared_notify(&template, true, &mut notify_context, &template_tx) {
-                    Ok(published) => work_available = published,
+                    Ok(published) => {
+                        work_available = published;
+                        refresh.given(template.coinbasevalue);
+                    }
                     Err(error) => {
                         error!("Failed to publish notify, shutting down: {error}");
                         return;
@@ -744,7 +774,10 @@ pub async fn start_notify(
                     debug!("NewNotify: sending notify with latest template");
                     match publish_prepared_notify(template, true, &mut notify_context, &template_tx)
                     {
-                        Ok(published) => work_available = published,
+                        Ok(published) => {
+                            work_available = published;
+                            refresh.given(template.coinbasevalue);
+                        }
                         Err(error) => {
                             error!("Failed to publish new notify, shutting down: {error}");
                             return;
@@ -757,6 +790,7 @@ pub async fn start_notify(
             NotifyCmd::Withdraw => {
                 let deep_split_stopped = trusted_share::is_deep_split_stopped();
                 let had_template = latest_template.take().is_some();
+                refresh.withdrawn();
                 if deep_split_stopped && (work_available || had_template) {
                     warn!(
                         "Withdrawing mining work: paused after a deep share-chain split; set [network] trusted_share and restart"
@@ -790,15 +824,18 @@ pub async fn start_notify(
 
 #[cfg(test)]
 mod tests {
+    use super::refresh::REFRESH_INTERVAL;
     use super::*;
     use crate::accounting::OutputPair;
     use crate::accounting::payout::payout_distribution::MockPayoutDistribution;
     use crate::accounting::payout::sharechain_pplns::pplns_window::paying_share_alone_weights;
     use crate::config::BitcoinCashNetwork;
     use crate::pool_difficulty::AsertParent;
-    use crate::shares::bch_asert::{U256, get_compact};
+    use crate::shares::bch_asert::{TickInfo, U256, get_compact};
     use crate::shares::bch_headers::KnownBchHeader;
-    use crate::shares::share_version::{SHARE_VERSION_VOTE_DEPTH, VersionTally};
+    use crate::shares::share_version::{
+        MAX_SUPPORTED_SHARE_VERSION, SHARE_VERSION_VOTE_DEPTH, VersionTally,
+    };
     #[cfg(feature = "stratum-v1")]
     use crate::stratum::messages::Notify;
     use crate::stratum::work::block_template::{BlockTemplate, TemplateTransaction};
@@ -808,6 +845,8 @@ mod tests {
     use crate::stratum::work::prepared_notify::build_notify_from_prepared;
     use crate::stratum::work::prepared_notify::insert_miner_job;
     use crate::stratum::work::tracker::start_tracker_actor;
+    use crate::test_utils::NEWEST_SHARE_VERSION;
+    use crate::test_utils::SHARE_VERSION_BEFORE_NEWEST;
     use crate::test_utils::TestShareBlockBuilder;
     use crate::test_utils::genesis_for_tests;
     use crate::test_utils::make_test_share_address;
@@ -1471,6 +1510,7 @@ mod tests {
         assert_eq!(notify.params.nbits, "1d00ffff");
         assert!(notify.params.clean_jobs);
 
+        limit.coinbasevalue += limit.coinbasevalue / 100;
         notify_tx
             .send(NotifyCmd::SendToAll {
                 template: Arc::new(limit),
@@ -1487,6 +1527,125 @@ mod tests {
         )
         .unwrap();
         assert!(!notify.params.clean_jobs);
+        drop(notify_tx);
+        task_handle.await.unwrap();
+    }
+
+    /// A device can lose a second to every new job. New transactions alone
+    /// wait for the interval or for the job on the next share, whichever is
+    /// first. A new block never waits.
+    #[tokio::test(start_paused = true)]
+    async fn new_transactions_wait_for_the_interval_or_the_next_share() {
+        /// The parent and the value of the next work within `wait`, `None`
+        /// when none came.
+        async fn next_work(
+            template_rx: &mut watch::Receiver<Option<Arc<PreparedNotifyParams>>>,
+            wait: std::time::Duration,
+        ) -> Option<(String, u64)> {
+            tokio::time::timeout(wait, template_rx.changed())
+                .await
+                .ok()?
+                .unwrap();
+            let prepared = template_rx.borrow_and_update().clone().unwrap();
+            let template = prepared.template();
+            Some((template.previousblockhash.clone(), template.coinbasevalue))
+        }
+        let (template_tx, mut template_rx) = watch::channel(None);
+        let (notify_tx, notify_rx) = mpsc::channel(10);
+        let mut chain_store_handle = ChainStoreHandle::default();
+        let genesis = genesis_for_tests();
+        let genesis_hash = genesis.block_hash();
+        let genesis_header = genesis.header.clone();
+        chain_store_handle
+            .expect_get_mining_base_and_uncles()
+            .returning(move || Ok((genesis_hash, vec![])));
+        chain_store_handle.expect_get_asert_parent().returning(|_| {
+            let header = genesis_for_tests().header;
+            Ok(AsertParent::from_header(&header, 0, header.time))
+        });
+        chain_store_handle
+            .expect_get_share_header()
+            .returning(|_| Ok(genesis_for_tests().header));
+        chain_store_handle
+            .expect_chain_difficulty_for_prev()
+            .returning(|_| None);
+        chain_store_handle
+            .expect_get_confirmed_headers_in_range()
+            .returning(|_, _| Ok(vec![]));
+        let pool_difficulty =
+            pool_difficulty::PoolDifficulty::new(genesis_header.bits, genesis_header.time, 0);
+        let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+        config.chain = crate::config::Chain::BitcoinCash;
+        config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+        let address = PayoutAddress::from(Address::p2pkh(
+            bitcoin::PubkeyHash::from_byte_array([0x22; 20]),
+            Network::Regtest,
+        ));
+        let mut payout = MockPayoutDistribution::default();
+        payout.expect_pplns_weights().returning(|| None);
+        payout.expect_pays_paying_share_alone().returning(|| false);
+        payout
+            .expect_get_output_distribution()
+            .returning(move |_, _, _, amount, _| {
+                Ok(CoinbasePayouts::direct(vec![OutputPair {
+                    address: address.clone(),
+                    amount,
+                }]))
+            });
+        let task_handle = tokio::spawn(async move {
+            start_notify(
+                notify_rx,
+                template_tx,
+                chain_store_handle,
+                &config,
+                NodeCoinbaseTag::new("", "", test_share_chain_id()),
+                Box::new(payout),
+                pool_difficulty,
+                PoolTransactionCache::new(),
+                None,
+                None,
+                start_tracker_actor(),
+            )
+            .await;
+        });
+        let second = std::time::Duration::from_secs(1);
+        let mut template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+        ))
+        .unwrap();
+        let send = |template: &BlockTemplate| NotifyCmd::SendToAll {
+            template: Arc::new(template.clone()),
+        };
+        notify_tx.send(send(&template)).await.unwrap();
+        assert!(next_work(&mut template_rx, second).await.is_some());
+
+        // New transactions go out when the interval is over, not before.
+        template.coinbasevalue += 1;
+        notify_tx.send(send(&template)).await.unwrap();
+        let early = next_work(&mut template_rx, REFRESH_INTERVAL - second).await;
+        assert_eq!(early, None);
+        let (_, value) = next_work(&mut template_rx, second * 2).await.unwrap();
+        assert_eq!(value, template.coinbasevalue);
+
+        // The job on a new share takes them along, and none follows for them.
+        template.coinbasevalue += 1;
+        notify_tx.send(send(&template)).await.unwrap();
+        notify_tx.send(NotifyCmd::NewNotify).await.unwrap();
+        let (_, value) = next_work(&mut template_rx, second).await.unwrap();
+        assert_eq!(value, template.coinbasevalue);
+        let later = next_work(&mut template_rx, REFRESH_INTERVAL * 3).await;
+        assert_eq!(later, None);
+
+        // Once the interval is over they need not wait, and a new block right
+        // after them does not either.
+        template.coinbasevalue += 1;
+        notify_tx.send(send(&template)).await.unwrap();
+        assert!(next_work(&mut template_rx, second).await.is_some());
+        template.previousblockhash = "11".repeat(32);
+        notify_tx.send(send(&template)).await.unwrap();
+        let (parent, _) = next_work(&mut template_rx, second).await.unwrap();
+        assert_eq!(parent, template.previousblockhash);
+
         drop(notify_tx);
         task_handle.await.unwrap();
     }
@@ -2199,6 +2358,19 @@ mod tests {
         chain_store_handle
     }
 
+    /// A store that knows the block below `template`, with these ticks.
+    fn store_knowing_the_block_below(
+        template: &BlockTemplate,
+        tick_info: TickInfo,
+    ) -> ChainStoreHandle {
+        store_knowing_bch(Some(KnownBchHeader {
+            height: template.height - 1,
+            header: genesis_for_tests().header.bitcoin_header,
+            ticks: tick_info.ticks,
+            next_interval: tick_info.next_interval,
+        }))
+    }
+
     /// A template whose nBits fail the token ASERT band gets no tokens: its
     /// token shares would be refused by every peer. Regtest has no anchor.
     #[test]
@@ -2214,31 +2386,30 @@ mod tests {
         let computed = chipnet.next_target(parent, template.curtime).unwrap();
         let mut config = StratumConfig::new_for_test_default().parse().unwrap();
         config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
-        let unknown = store_knowing_bch(None);
+        let known = store_knowing_the_block_below(&template, parent);
 
         template.bits = format!("{:08x}", get_compact(computed).to_consensus());
-        template_meets_token_asert(&template, 1, &config, &unknown).unwrap();
+        template_meets_token_asert(&template, &config, &known).unwrap();
         template.bits = format!(
             "{:08x}",
             get_compact(computed / U256::from(16)).to_consensus()
         );
         assert!(
-            template_meets_token_asert(&template, 1, &config, &unknown)
+            template_meets_token_asert(&template, &config, &known)
                 .unwrap_err()
                 .contains("harder")
         );
         config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
-        template_meets_token_asert(&template, 1, &config, &unknown).unwrap();
+        template_meets_token_asert(&template, &config, &store_knowing_bch(None)).unwrap();
     }
 
-    /// Peers check a version 1 token share at the header gate by the pins and
-    /// in block validation by its previous block's own ticks: a template must
-    /// pass both. Here the known previous block has a one-minute next block where
-    /// the pins say ten minutes, so the pins' nBits are ten times harder than
-    /// the known block requires, past the band, and the template gets no
-    /// tokens.
+    /// Peers check a token share by its previous block's own ticks, whatever
+    /// this build's pins say. Here the known previous block has a one-minute
+    /// next block where the pins say ten minutes, so the pins' nBits are ten
+    /// times harder than the known block requires, past the band, and the
+    /// template gets no tokens.
     #[test]
-    fn token_jobs_follow_the_known_previous_blocks_ticks_too() {
+    fn token_jobs_follow_the_known_previous_blocks_ticks() {
         let data = include_str!(
             "../../../../p2poolv2_tests/test_data/gbt/regtest/ckpool/one-txn/gbt.json"
         );
@@ -2251,37 +2422,25 @@ mod tests {
         template.bits = format!("{:08x}", get_compact(computed).to_consensus());
         let mut config = StratumConfig::new_for_test_default().parse().unwrap();
         config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
-        let prev_header = bitcoin::block::Header {
-            version: bitcoin::block::Version::from_consensus(0x2000_0000),
-            prev_blockhash: bitcoin::BlockHash::all_zeros(),
-            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
-            time: template.curtime,
-            bits: CompactTarget::from_consensus(0x1d00_ffff),
-            nonce: 0,
-        };
-        let same = KnownBchHeader {
-            height: template.height - 1,
-            header: prev_header,
-            ticks: pinned.ticks,
-            next_interval: pinned.next_interval,
-        };
-        template_meets_token_asert(&template, 1, &config, &store_knowing_bch(Some(same))).unwrap();
-        let one_minute = KnownBchHeader {
+
+        let same = store_knowing_the_block_below(&template, pinned);
+        template_meets_token_asert(&template, &config, &same).unwrap();
+        let one_minute = TickInfo {
             next_interval: 60,
-            ..same
+            ..pinned
         };
+        let one_minute = store_knowing_the_block_below(&template, one_minute);
         assert!(
-            template_meets_token_asert(&template, 1, &config, &store_knowing_bch(Some(one_minute)))
+            template_meets_token_asert(&template, &config, &one_minute)
                 .unwrap_err()
                 .contains("harder")
         );
     }
 
-    /// Mainnet after its switch, which no release pins: a job whose shares
-    /// follow version 2 is checked by the known previous block alone and
-    /// keeps its tokens, where peers' gates would refuse a version 1 one.
+    /// No release pins mainnet's switch to one-minute blocks. The known
+    /// previous block has the right ticks, so jobs keep their tokens after it.
     #[test]
-    fn version_two_token_jobs_follow_the_known_previous_block_alone() {
+    fn token_jobs_keep_their_tokens_after_mainnets_switch() {
         let data = include_str!(
             "../../../../p2poolv2_tests/test_data/gbt/regtest/ckpool/one-txn/gbt.json"
         );
@@ -2292,25 +2451,15 @@ mod tests {
         template.bits = format!("{:08x}", header.bitcoin_header.bits.to_consensus());
         let mut config = StratumConfig::new_for_test_default().parse().unwrap();
         config.bitcoin_cash_network = Some(BitcoinCashNetwork::Mainnet);
-        let known = store_knowing_bch(Some(KnownBchHeader {
-            height: template.height - 1,
-            header: header.bitcoin_header,
-            ticks: prev.ticks,
-            next_interval: prev.next_interval,
-        }));
+        let known = store_knowing_the_block_below(&template, prev);
 
-        template_meets_token_asert(&template, 2, &config, &known).unwrap();
-        assert!(
-            template_meets_token_asert(&template, 1, &config, &known)
-                .unwrap_err()
-                .contains("easier")
-        );
+        template_meets_token_asert(&template, &config, &known).unwrap();
     }
 
-    /// Peers wait for the block a version 2 token share builds on, so a job
-    /// carries no tokens until this node knows that block's header.
+    /// Peers wait for the block a token share builds on, so a job carries no
+    /// tokens until this node knows that block's header.
     #[test]
-    fn version_two_token_jobs_wait_for_the_previous_blocks_header() {
+    fn token_jobs_wait_for_the_previous_blocks_header() {
         let data = include_str!(
             "../../../../p2poolv2_tests/test_data/gbt/regtest/ckpool/one-txn/gbt.json"
         );
@@ -2322,22 +2471,23 @@ mod tests {
         let mut config = StratumConfig::new_for_test_default().parse().unwrap();
         config.bitcoin_cash_network = Some(BitcoinCashNetwork::Mainnet);
 
-        let error = template_meets_token_asert(&template, 2, &config, &store_knowing_bch(None))
-            .unwrap_err();
+        let error =
+            template_meets_token_asert(&template, &config, &store_knowing_bch(None)).unwrap_err();
         assert!(error.contains("not known yet"), "{error}");
     }
 
-    /// Once 95% of the votes below the mining base want version 2, the next
-    /// job's shares follow it: the window is asked for a version 2 share's
-    /// payouts, and the share commitment carries the version.
+    /// Once 95% of the votes below the mining base want the next version, the
+    /// next job's shares follow it, and the share commitment carries it.
     #[tokio::test]
-    async fn a_job_follows_version_two_once_the_vote_carries_it() {
+    async fn a_job_follows_the_next_version_once_the_vote_carries_it() {
         let genesis = genesis_for_tests();
         let genesis_hash = genesis.block_hash();
         let work = genesis.header.get_work();
+        let mut mining_base = genesis.header.clone();
+        mining_base.share_version.version = SHARE_VERSION_BEFORE_NEWEST;
         let mut tally = VersionTally::default();
-        (0..95).for_each(|_| tally.add(2, work));
-        (0..5).for_each(|_| tally.add(1, work));
+        (0..95).for_each(|_| tally.add(MAX_SUPPORTED_SHARE_VERSION, work));
+        (0..5).for_each(|_| tally.add(SHARE_VERSION_BEFORE_NEWEST, work));
         let mut chain_store_handle = ChainStoreHandle::default();
         chain_store_handle
             .expect_get_mining_base_and_uncles()
@@ -2352,7 +2502,7 @@ mod tests {
         });
         chain_store_handle
             .expect_get_share_header()
-            .returning(|_| Ok(genesis_for_tests().header));
+            .returning(move |_| Ok(mining_base.clone()));
         chain_store_handle
             .expect_get_confirmed_headers_in_range()
             .returning(|_, _| Ok(vec![]));
@@ -2381,7 +2531,6 @@ mod tests {
             .returning(move || Some(window_weights.clone()));
         payout
             .expect_get_output_distribution()
-            .withf(|_, _, paying_block, _, _| paying_block.share_version == 2)
             .times(1)
             .returning(move |_, _, _, amount, _| {
                 build_pplns_outputs(
@@ -2429,13 +2578,7 @@ mod tests {
             &tracker,
         );
         let commitment = tracker.get_job(job_id).unwrap().share_commitment.unwrap();
-        assert_eq!(
-            commitment.share_version,
-            ShareVersion {
-                version: 2,
-                desired_version: 2,
-            }
-        );
+        assert_eq!(commitment.share_version, NEWEST_SHARE_VERSION);
     }
 
     #[tokio::test]

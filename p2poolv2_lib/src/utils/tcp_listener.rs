@@ -2,13 +2,19 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::{future::poll_fn, io, net::SocketAddr, task::Poll, time::Duration};
+use std::{
+    future::poll_fn,
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    task::Poll,
+    time::Duration,
+};
 #[cfg(all(any(test, feature = "test-utils"), target_os = "linux"))]
 use std::{net, os::fd::AsFd};
 #[cfg(all(any(test, feature = "test-utils"), target_os = "linux"))]
 use tokio::net::TcpSocket;
 use tokio::net::{TcpListener, TcpStream, lookup_host};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 use tracing::{info, warn};
 
 /// How long [`TcpListenerSet::accept`] waits after a failed accept before it
@@ -16,6 +22,21 @@ use tracing::{info, warn};
 /// once while the connection stays in the backlog, so a server that only logs
 /// the error would otherwise repeat it as fast as the processor allows.
 pub const ACCEPT_ERROR_DELAY: Duration = Duration::from_millis(100);
+
+/// How long a server waits for a port that is taken although nobody listens
+/// there. Any outgoing connection of the computer can hold a port of the range
+/// from which the system gives them out, and the API (46884) and the Electrum
+/// server (50001) have their default ports in it. Linux keeps the port for
+/// another 60 seconds when that connection ends, and for up to 5 more because
+/// its timers go off in steps of that size (64 measured).
+const TAKEN_PORT_WAIT: Duration = Duration::from_secs(70);
+
+/// The pause between two attempts to bind such a port.
+const TAKEN_PORT_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+/// How long an address may take to say whether somebody listens there.
+/// Windows needs two seconds to refuse a connection.
+const LISTENER_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// TCP listeners bound to every available address resolved from one
 /// hostname, all on one shared port.
@@ -135,7 +156,8 @@ async fn resolve_addresses(
 ///
 /// When the requested port is 0 (used by tests), the port the OS picks
 /// for the first successful bind is reused for the remaining addresses,
-/// so all listeners share one port. An address that fails to bind is
+/// so all listeners share one port. A port that an outgoing connection holds
+/// is waited for, see `bind_when_free`. An address that fails to bind is
 /// logged as a warning and skipped. If no address binds, returns the last
 /// bind error with context added, or `AddrNotAvailable` when there are no
 /// addresses.
@@ -151,10 +173,11 @@ async fn bind_addresses(
     let mut listeners = Vec::with_capacity(addresses.len());
     let mut bound_port = addresses.first().map_or(0, SocketAddr::port);
     let mut last_error = None;
+    let deadline = Instant::now() + TAKEN_PORT_WAIT;
     for address in addresses {
         let mut address = *address;
         address.set_port(bound_port);
-        match TcpListener::bind(address).await {
+        match bind_when_free(address, server_name, deadline).await {
             Ok(listener) => {
                 let local_address = listener.local_addr()?;
                 info!("{server_name} listening on {local_address}");
@@ -179,6 +202,61 @@ async fn bind_addresses(
     Ok((listeners, bound_port))
 }
 
+/// Bind a listener on `address`, and until `deadline` try again as long as its
+/// port is taken although nobody listens there. When somebody does, the port
+/// stays taken, so that error is returned at once.
+async fn bind_when_free(
+    address: SocketAddr,
+    server_name: &str,
+    deadline: Instant,
+) -> io::Result<TcpListener> {
+    let mut is_waiting = false;
+    loop {
+        match TcpListener::bind(address).await {
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse && Instant::now() < deadline => {
+                if !is_waiting {
+                    if somebody_listens(address).await {
+                        return Err(error);
+                    }
+                    warn!(
+                        "{server_name}: {address} is in use, but no server answers there. An \
+                         outgoing connection, or a server on another address, probably has this \
+                         port. Trying again for up to {} seconds",
+                        TAKEN_PORT_WAIT.as_secs()
+                    );
+                    is_waiting = true;
+                }
+                sleep(TAKEN_PORT_RETRY_DELAY).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Whether a server takes connections on `address`. No answer in time counts
+/// as one. The unspecified address stands for every address of the computer,
+/// but only loopback is asked for it, and for that of IPv6 the loopback of
+/// IPv4 too, because such a listener serves both. A server on one other
+/// address is not found, and is waited for like a connection.
+async fn somebody_listens(address: SocketAddr) -> bool {
+    let port = address.port();
+    let asked = match address.ip() {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED) => vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED) => vec![
+            SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        ],
+        _ => vec![address],
+    };
+    for address in asked {
+        let answer = timeout(LISTENER_PROBE_TIMEOUT, TcpStream::connect(address)).await;
+        if !matches!(answer, Ok(Err(_))) {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(all(any(test, feature = "test-utils"), target_os = "linux"))]
 impl TcpListenerSet {
     /// A set whose every accept fails at once, as on a process with no file
@@ -200,8 +278,7 @@ impl TcpListenerSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{IpAddr, Ipv6Addr};
-    use tokio::time::{sleep, timeout};
+    use tokio::io::AsyncReadExt;
 
     #[tokio::test]
     async fn test_bind_tcp_listeners_accepts_ipv6_literal() {
@@ -267,6 +344,75 @@ mod tests {
                 .to_string()
                 .starts_with("Test server could not bind any address")
         );
+    }
+
+    /// An outgoing connection from a port of its own on 127.0.0.1: that
+    /// address, this end of the connection and the other one.
+    async fn outgoing_connection() -> (SocketAddr, TcpStream, TcpStream) {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let outgoing = socket.connect(server.local_addr().unwrap()).await.unwrap();
+        let (accepted, address) = server.accept().await.unwrap();
+        (address, outgoing, accepted)
+    }
+
+    #[tokio::test]
+    async fn test_bind_addresses_waits_for_the_port_of_an_outgoing_connection() {
+        let (address, mut outgoing, accepted) = outgoing_connection().await;
+        let addresses = [address];
+
+        let (bound, ()) = tokio::join!(bind_addresses(&addresses, "Test server"), async {
+            sleep(Duration::from_millis(100)).await;
+            //* The end that closes first keeps its port for a minute, so that is the other one.
+            drop(accepted);
+            assert_eq!(outgoing.read(&mut [0]).await.unwrap(), 0);
+            drop(outgoing);
+        });
+
+        let (listeners, port) = bound.unwrap();
+        assert_eq!(port, address.port());
+        assert_eq!(listeners[0].local_addr().unwrap(), address);
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[cfg(target_os = "linux")]
+    async fn test_bind_addresses_gives_up_on_a_port_that_stays_taken() {
+        let (address, _outgoing, _accepted) = outgoing_connection().await;
+        let started = Instant::now();
+
+        let error = bind_addresses(&[address], "Test server").await.unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        let waited = started.elapsed();
+        assert!(waited >= TAKEN_PORT_WAIT, "{waited:?}");
+        assert!(
+            waited <= TAKEN_PORT_WAIT + TAKEN_PORT_RETRY_DELAY,
+            "{waited:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[cfg(target_os = "linux")]
+    async fn test_bind_addresses_does_not_wait_when_somebody_listens() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        let hosts: [IpAddr; 3] = [
+            Ipv4Addr::LOCALHOST.into(),
+            Ipv4Addr::UNSPECIFIED.into(),
+            Ipv6Addr::UNSPECIFIED.into(),
+        ];
+        for host in hosts {
+            let started = Instant::now();
+
+            let error = bind_addresses(&[SocketAddr::new(host, port)], "Test server")
+                .await
+                .unwrap_err();
+
+            assert_eq!(error.kind(), io::ErrorKind::AddrInUse, "{host}");
+            let waited = started.elapsed();
+            assert!(waited < TAKEN_PORT_WAIT, "{host}: {waited:?}");
+        }
     }
 
     #[tokio::test]

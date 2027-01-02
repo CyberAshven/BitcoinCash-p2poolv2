@@ -28,10 +28,12 @@ pub(crate) fn check_printable(field: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// `text` with every byte outside printable ASCII replaced by `?`, for a
-/// `STR0_255` this node sends from text it did not choose.
-pub(crate) fn printable_lossy(text: &str) -> String {
-    text.bytes()
-        .map(|byte| {
+/// `STR0_255` this node sends from text it did not choose, and for a text it
+/// shows that another program wrote.
+pub(crate) fn printable_lossy(text: impl AsRef<[u8]>) -> String {
+    text.as_ref()
+        .iter()
+        .map(|&byte| {
             if is_printable(&[byte]) {
                 char::from(byte)
             } else {

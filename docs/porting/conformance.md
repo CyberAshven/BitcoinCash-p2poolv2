@@ -63,6 +63,11 @@ way to find an encoding or arithmetic bug.
 - [ ] Given the same crafted invalid shares as a reference node (target too
       easy, outside the band, wrong timestamp, too many uncles, wrong output
       order, wrong commitment, oversized coinbase), rejects each one.
+- [ ] Accepts and refuses the transactions of
+      [vectors/message_spends.json](vectors/message_spends.json) as the file
+      says, the `ordinary` one too. Gets the root height of every output that
+      an accepted or ordinary one makes
+      ([05](spec/05-validation.md) V16 and section 7.4.1).
 - [ ] Chooses the same tip as the reference node, compared as above,
       through at least one share chain reorganisation.
 

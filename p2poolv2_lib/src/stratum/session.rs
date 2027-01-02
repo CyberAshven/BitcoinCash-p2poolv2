@@ -4,7 +4,10 @@
 
 use crate::accounting::stats::metrics::MetricsHandle;
 use crate::address::Address as P2PoolAddress;
+use crate::shares::coinbase_limit::CoinbaseLimit;
+use crate::stratum::work::error::WorkError;
 use crate::stratum::work::level_policy::PayoutLevelChoice;
+use crate::stratum::work::prepared_notify::PreparedNotifyParams;
 use crate::utils::time_provider::SystemTimeProvider;
 use crate::{
     stratum::difficulty_adjuster::{DifficultyAdjusterTrait, SETTLING_SECONDS, SILENT_SECONDS},
@@ -13,6 +16,7 @@ use crate::{
 use bitcoin::secp256k1::rand::{self, Rng};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 /// Use 4 byte extranonce1
@@ -55,6 +59,9 @@ pub struct Session<D: DifficultyAdjusterTrait> {
     /// miner's payout level (`stratum::work::level_policy`), so the warning
     /// is logged once per session.
     pub payout_level_warned: bool,
+    /// The longest coinbase the miner says it can read (`max-coinbase=`), as
+    /// a limit its shares may set. Without the option it is none.
+    pub coinbase_limit: CoinbaseLimit,
     /// Worker name for the mining device
     pub workername: Option<String>,
     /// Optional password of the miner, supplied by the miner, we just store it in session
@@ -100,6 +107,21 @@ pub struct Session<D: DifficultyAdjusterTrait> {
 }
 
 impl<D: DifficultyAdjusterTrait> Session<D> {
+    /// The params of a job the pool builds from `prepared` for this session's
+    /// miner: rebuilt for its own donation, payout address and coinbase limit
+    /// (`PreparedNotifyParams::for_login`), or `None` when `prepared` is
+    /// theirs as it is.
+    pub(crate) fn job_params(
+        &self,
+        prepared: &PreparedNotifyParams,
+    ) -> Result<Option<Arc<PreparedNotifyParams>>, WorkError> {
+        prepared.for_login(
+            self.donation,
+            self.parsed_address.as_ref(),
+            self.coinbase_limit,
+        )
+    }
+
     /// Creates a new session with the given minimum difficulty.
     pub fn new(
         start_difficulty: u64,
@@ -124,6 +146,7 @@ impl<D: DifficultyAdjusterTrait> Session<D> {
             donation: None,
             payout_level: None,
             payout_level_warned: false,
+            coinbase_limit: CoinbaseLimit::NONE,
             password: None,
             user_id: None,
             worker_id: None,
@@ -210,6 +233,20 @@ mod tests {
 
     use super::*;
     use crate::stratum::difficulty_adjuster::DifficultyAdjuster;
+
+    /// A miner that reads coinbases of 6,000 bytes gets one it can read
+    /// while the pool pays 400 miners.
+    #[test]
+    fn a_job_fits_what_the_miner_reads() {
+        let prepared = crate::test_utils::test_bch_prepared_with_payee_count(400);
+        let mut session = Session::<DifficultyAdjuster>::new(1, 1, None, DEFAULT_VERSION_MASK);
+        session.coinbase_limit = CoinbaseLimit::at_most(6_000).unwrap();
+        assert!(prepared.outgrows(session.coinbase_limit));
+
+        let own = session.job_params(&prepared).unwrap().unwrap();
+
+        assert!(!own.outgrows(session.coinbase_limit));
+    }
 
     #[test]
     fn test_new_session() {

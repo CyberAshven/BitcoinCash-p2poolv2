@@ -83,6 +83,13 @@ share-chain transactions. Steps, timeouts and tools
 (`p2poolv2_cli bch-trade`) are in
 [Trading shares for BCH](../atomic-swap/bch-share-trading.md).
 
+The seller can sign the lock with a line of text in the wallet that holds the
+share's key
+([Moving shares by signing a line of text](../sharechain/signed-lines.md)).
+Without that line the key has to leave the wallet.
+Shares for somebody the seller trusts, or for a new wallet of their own, need no
+contract: the dashboard's page "Give shares away" moves them with one such line.
+
 ## Off-chain swaps
 
 Upstream plans swaps over Ark and Lightning ("coming soon"). Neither is

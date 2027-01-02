@@ -4,6 +4,8 @@
 
 use super::{ColumnFamily, Store, writer::StoreError};
 use crate::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
+use crate::config::Chain;
+use crate::shares::bch_message_spend::is_signed_as_a_line;
 use crate::shares::share_block::{
     ShareTransaction, SpendingPrevouts, Txids, extract_spending_prevouts,
     first_coinbase_after_index_zero,
@@ -71,8 +73,10 @@ const COINBASE_ROOT_UNKNOWN_TAG: u8 = 1;
 /// true root gives. See `docs/architecture/pruning.md`, "Missing Input at
 /// Write Time".
 ///
-/// `Unknown` is the bottom value: a transaction with any `Unknown` input
-/// writes `Unknown` outputs. It stays distinct from `Height(0)`, which genesis
+/// `Unknown` is the bottom value: where the outputs take the oldest root of all
+/// inputs, one `Unknown` input makes all of them `Unknown`. Where each takes the
+/// root of its own input (`Store::coinbase_roots_of_outputs`), it makes only
+/// that one `Unknown`. It stays distinct from `Height(0)`, which genesis
 /// coinbase outputs really have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoinbaseRoot {
@@ -134,9 +138,10 @@ pub(crate) struct StoredTxOut {
     /// Oldest coinbase in this output's ancestry chain. For coinbase
     /// outputs, the height of the block that mined the coinbase. For
     /// spending tx outputs, the oldest root across all inputs, or `Unknown`
-    /// when an input was missing at write time. Used to enforce the rule
-    /// that outputs whose coinbase root is more than `PAYOUT_DEPTH` below the
-    /// spending block cannot be spent.
+    /// when an input was missing at write time. An output of a Bitcoin Cash
+    /// transaction signed as a line descends from the input of its place
+    /// alone. Used to enforce the rule that outputs whose coinbase root is
+    /// more than `PAYOUT_DEPTH` below the spending block cannot be spent.
     pub coinbase_root: CoinbaseRoot,
 }
 
@@ -202,7 +207,7 @@ impl OutputOrigin {
     /// spend it.
     pub fn last_spendable_height(self, depths: ChainDepths) -> Option<u32> {
         self.coinbase_root_height()
-            .map(|height| height.saturating_add(depths.payout_depth as u32))
+            .map(|height| depths.last_spendable_height(height))
     }
 }
 
@@ -671,9 +676,9 @@ impl Store {
     /// transactions outside of a block context.
     ///
     /// `block_height` is used to set `coinbase_root` on outputs: coinbase
-    /// outputs get the block height directly, spending tx outputs get the
-    /// oldest root across their inputs, or `CoinbaseRoot::Unknown` when an
-    /// input is missing. A missing input is never an error here: the store
+    /// outputs get the block height directly, spending tx outputs what
+    /// `coinbase_roots_of_outputs` says, where an input that is missing counts
+    /// as `CoinbaseRoot::Unknown`. It is never an error here: the store
     /// cannot tell an output that never existed from one below its prune
     /// height that it never fetched, so validation gives the verdict.
     ///
@@ -715,13 +720,13 @@ impl Store {
             }
 
             let is_coinbase = position == 0 && tx.0.is_coinbase();
-            let coinbase_root = if is_coinbase {
-                CoinbaseRoot::Height(block_height)
+            let coinbase_roots = if is_coinbase {
+                vec![CoinbaseRoot::Height(block_height); tx.output.len()]
             } else {
-                self.oldest_coinbase_root_for_inputs(tx, &outputs_cf, &batch_roots)?
+                self.coinbase_roots_of_outputs(tx, &outputs_cf, &batch_roots)?
             };
 
-            for (i, output) in tx.output.iter().enumerate() {
+            for (i, (output, coinbase_root)) in tx.output.iter().zip(coinbase_roots).enumerate() {
                 let output_key = outpoint_key(&txid, i as u32);
                 batch_roots.insert(output_key.clone(), coinbase_root);
                 let stored = StoredTxOut {
@@ -736,9 +741,36 @@ impl Store {
         Ok(txs_metadata)
     }
 
+    /// The coinbase root of each output of a non-coinbase transaction.
+    ///
+    /// All take the oldest root across the inputs, because their units mix. A
+    /// Bitcoin Cash transaction signed as a line moves shares one by one and
+    /// mixes none, so there output `i` keeps the root of input `i`, and an
+    /// input that is missing leaves the other outputs theirs. The
+    /// transaction's bytes alone say which it is, as every output row is a
+    /// function of its txid; whether a share may hold it, validation says.
+    fn coinbase_roots_of_outputs(
+        &self,
+        tx: &ShareTransaction,
+        outputs_cf: &impl rocksdb::AsColumnFamilyRef,
+        batch_roots: &HashMap<String, CoinbaseRoot>,
+    ) -> Result<Vec<CoinbaseRoot>, StoreError> {
+        let moves_shares_one_by_one = self.chain == Chain::BitcoinCash
+            && tx.input.len() == tx.output.len()
+            && is_signed_as_a_line(&tx.0);
+        if moves_shares_one_by_one {
+            return tx
+                .input
+                .iter()
+                .map(|input| self.coinbase_root_of(&input.previous_output, outputs_cf, batch_roots))
+                .collect();
+        }
+        let oldest_root = self.oldest_coinbase_root_for_inputs(tx, outputs_cf, batch_roots)?;
+        Ok(vec![oldest_root; tx.output.len()])
+    }
+
     /// Compute the oldest coinbase root across all inputs of a non-coinbase
-    /// transaction. Checks the in-batch cache first (for in-block spending
-    /// chains), then falls back to the Outputs CF.
+    /// transaction.
     ///
     /// An input whose output is not stored makes the result
     /// `CoinbaseRoot::Unknown`. Every input is still read, so a read or
@@ -751,16 +783,26 @@ impl Store {
     ) -> Result<CoinbaseRoot, StoreError> {
         let mut oldest_root = CoinbaseRoot::Height(u32::MAX);
         for input in &tx.0.input {
-            let outpoint_key =
-                outpoint_key(&input.previous_output.txid, input.previous_output.vout);
-
-            let root = match batch_roots.get(&outpoint_key) {
-                Some(cached_root) => *cached_root,
-                None => self.stored_coinbase_root(outputs_cf, &outpoint_key)?,
-            };
+            let root = self.coinbase_root_of(&input.previous_output, outputs_cf, batch_roots)?;
             oldest_root = oldest_root.oldest(root);
         }
         Ok(oldest_root)
+    }
+
+    /// The coinbase root of the output at `outpoint`. Checks the in-batch
+    /// cache first (for in-block spending chains), then falls back to the
+    /// Outputs CF.
+    fn coinbase_root_of(
+        &self,
+        outpoint: &OutPoint,
+        outputs_cf: &impl rocksdb::AsColumnFamilyRef,
+        batch_roots: &HashMap<String, CoinbaseRoot>,
+    ) -> Result<CoinbaseRoot, StoreError> {
+        let outpoint_key = outpoint_key(&outpoint.txid, outpoint.vout);
+        match batch_roots.get(&outpoint_key) {
+            Some(cached_root) => Ok(*cached_root),
+            None => self.stored_coinbase_root(outputs_cf, &outpoint_key),
+        }
     }
 
     /// The coinbase root stamped on a stored output, or

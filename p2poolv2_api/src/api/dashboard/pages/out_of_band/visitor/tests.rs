@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::super::super::tests::site;
-use super::super::tests::extra_fees;
+use super::super::tests::{NAMES_WHAT_MOVES_SHARES, extra_fees};
 use super::super::{ExtraFees, Reader, transaction};
 use super::*;
 use bitcoin::hashes::Hash;
@@ -82,7 +82,7 @@ fn waits() -> Outcome {
 /// The link to what became of [`payload`].
 fn look_again_link() -> String {
     let id = payload().id();
-    format!(r#"<a href="/dashboard/transaction?id={id}">Look again</a>"#)
+    format!(r##"<a href="/dashboard/transaction?id={id}#answer">Look again</a>"##)
 }
 
 /// What came of [`payload`] once this node announced it.
@@ -170,7 +170,7 @@ fn whoever_mines_reads_their_way_first() {
 fn a_visitor_sends_without_a_login() {
     let page = page(terms(), None);
     assert!(page.contains(
-        r#"<form class="transaction-form" method="post" action="/dashboard/transaction">"#
+        r##"<form class="transaction-form" method="post" action="/dashboard/transaction#answer">"##
     ));
     assert!(page.contains("<textarea"));
     assert!(!page.contains(r#"name="way""#));
@@ -204,6 +204,13 @@ fn what_nothing_answers_for_gets_a_line_to_sign() {
     assert!(page.contains(r#"name="signature""#));
     assert!(page.contains(r#"<input type="hidden" name="until" value="960995">"#));
     assert!(page.contains("<code>bchtest:</code>"));
+}
+
+/// A public node may be anybody's, so its visitors read it before they sign.
+#[test]
+fn a_visitor_reads_which_lines_move_shares() {
+    let page = page(terms(), Some(unpaid(false)));
+    assert!(page.contains(NAMES_WHAT_MOVES_SHARES));
 }
 
 #[test]

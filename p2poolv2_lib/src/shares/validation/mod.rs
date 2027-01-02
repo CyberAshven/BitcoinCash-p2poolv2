@@ -37,6 +37,7 @@ use crate::pool_difficulty::PoolDifficulty;
 use crate::shares::band::{ParentBand, check_share_band};
 use crate::shares::bch_asert::{BchAsert, TickInfo};
 use crate::shares::bch_headers::BchHeaderRules;
+use crate::shares::bch_message_spend::{self, LineChain, LineSource};
 use crate::shares::bch_script;
 #[cfg(test)]
 #[mockall_double::double]
@@ -50,8 +51,7 @@ use crate::shares::share_block::{
 };
 use crate::shares::share_commitment::ShareCommitment;
 use crate::shares::share_version::{
-    BCH_SHARE_VERSION_2, ShareVersionError, VersionTally, check_share_version,
-    check_share_version_alone,
+    ShareVersionError, VersionTally, check_share_version, check_share_version_alone,
 };
 use crate::shares::transactions::coinbase::{
     build_sharechain_coinbase_for_witness_root, compute_witness_root,
@@ -61,7 +61,7 @@ use crate::sim_overrides;
 use crate::store::block_tx_metadata::{BlockMetadata, Status};
 use crate::store::dag_store::MAX_UNCLES_DEPTH;
 use crate::store::payout_tree::StoredPayoutTree;
-use crate::store::transaction_store::PrevoutCheck;
+use crate::store::transaction_store::{PrevoutCheck, PrevoutRejection};
 use crate::store::writer::StoreError;
 #[cfg(test)]
 use crate::stratum::work::coinbase::build_bitcoin_coinbase_transaction;
@@ -73,7 +73,8 @@ use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 use crate::utils::time_provider::{SystemTimeProvider, TimeProvider};
 use bitcoin::hashes::Hash as HashTrait;
 use bitcoin::{
-    Amount, BlockHash, CompactTarget, Target, Transaction, TxMerkleNode, transaction::Version,
+    Amount, BlockHash, CompactTarget, OutPoint, Target, Transaction, TxMerkleNode,
+    transaction::Version,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -680,12 +681,12 @@ pub trait ShareValidator {
     /// 60% of the vote span's work behind it. Bitcoin shares carry no
     /// version.
     ///
-    /// Runs during block validation and, for a share of version 2 or newer,
-    /// before a peer's header is organised (header sync) and before its block
-    /// is stored and relayed (block receipt). A node that does not implement a
-    /// version disconnects the peer that sends it a share of it, so passing on
-    /// a share that switches before the vote allows it would cut this node off
-    /// from every peer still on the old version.
+    /// Runs before a peer's header is organised (header sync), before its
+    /// block is stored and relayed (block receipt) and during block
+    /// validation. A node that does not implement a version disconnects the
+    /// peer that sends it a share of it, so passing on a share that switches
+    /// before the vote allows it would cut this node off from every peer still
+    /// on the old version.
     ///
     /// A parent header or height that is not stored yet is `Recoverable`;
     /// any other read failure is `StoreAccess`.
@@ -770,11 +771,9 @@ pub trait ShareValidator {
     /// Checks donation and fee, the miner address, uncle count, that header's
     /// meets the header's own declared bits target, and that the declared
     /// target is no easier than MAX_POOL_TARGET. On Bitcoin Cash it also
-    /// checks the payout scripts, the share version on its own and, for a
-    /// token share of version 1, the ASERT header check by the network's pins.
-    /// The vote behind the share version and a newer token share's check need
-    /// a store and come later (`validate_share_version`,
-    /// `validate_share_block`).
+    /// checks the payout scripts and the share version on its own. The vote
+    /// behind that version and a token share's ASERT check need a store and
+    /// come later (`validate_share_version`, `validate_share_block`).
     ///
     /// Also refuses a header more than `MAX_FUTURE_TIME_SECS` ahead of the
     /// local clock, with a `Recoverable` error, so a far-future share is
@@ -915,6 +914,8 @@ pub struct DefaultShareValidator {
     bch_asert: Option<BchAsert>,
     /// Header rules of the Bitcoin Cash network, for carried headers.
     bch_header_rules: Option<BchHeaderRules>,
+    /// The Bitcoin Cash network that a signed line names. `None` on Bitcoin.
+    bitcoin_cash_network: Option<BitcoinCashNetwork>,
     /// Where the payout tree of each validated share that is a BCH block
     /// goes, to be kept and executed (`node::payout_tree_executor`). `None`
     /// keeps no trees, as in tests and on Bitcoin.
@@ -951,6 +952,7 @@ impl DefaultShareValidator {
             target_ceiling: CompactTarget::from_consensus(MAX_POOL_TARGET),
             bch_asert: None,
             bch_header_rules: None,
+            bitcoin_cash_network: None,
             payout_tree_sink: None,
             passed_weak_shares: PassedWeakShares::with_capacity(MAX_POOL_WEAK_SHARES),
         }
@@ -1004,12 +1006,64 @@ impl DefaultShareValidator {
     }
 
     /// Select the Bitcoin Cash network whose ASERT parameters check a token
-    /// share's bitcoin header ([`BchAsert::for_network`]). Without one, or
-    /// on regtest, the check is skipped.
+    /// share's bitcoin header ([`BchAsert::for_network`]), and whose name is
+    /// in a signed line. Without one, or on regtest, the first check is
+    /// skipped.
     pub fn with_bitcoin_cash_network(mut self, network: Option<BitcoinCashNetwork>) -> Self {
         self.bch_asert = network.and_then(BchAsert::for_network);
         self.bch_header_rules = network.map(BchHeaderRules::for_network);
+        self.bitcoin_cash_network = network;
         self
+    }
+
+    /// The share chain this node's signed lines are for. A node that knows no
+    /// network or no genesis share has no verdict on a line.
+    fn line_chain(
+        &self,
+        chain_store_handle: &ChainStoreHandle,
+    ) -> Result<LineChain, ValidationError> {
+        let genesis = chain_store_handle.get_genesis_blockhash();
+        let (network, genesis) = self.bitcoin_cash_network.zip(genesis).ok_or_else(|| {
+            ValidationError::store_access(
+                "This node knows no network or no genesis share, which a signed line names",
+            )
+        })?;
+        Ok(LineChain { network, genesis })
+    }
+
+    /// What the line of `transaction` is written from, or `None` when it is
+    /// not signed as one.
+    ///
+    /// The heights are the root heights by which prevouts expire. An output
+    /// without one, or with no row any more, is a fact about the share's
+    /// inputs, as in `check_prevouts` and `collect_spent_outputs`.
+    fn line_source(
+        &self,
+        transaction: &Transaction,
+        chain_store_handle: &ChainStoreHandle,
+    ) -> Result<Option<LineSource>, ValidationError> {
+        if !bch_message_spend::is_signed_as_a_line(transaction) {
+            return Ok(None);
+        }
+        let height_of = |outpoint: &OutPoint| {
+            let (_output, origin) = chain_store_handle
+                .get_output_with_origin(outpoint)
+                .map_err(|error| match error {
+                    StoreError::NotFound(_) => ValidationError::consensus(
+                        PrevoutRejection::MissingOutput(*outpoint).to_string(),
+                    ),
+                    _ => ValidationError::store_access(format!(
+                        "Failed to read the height of {outpoint} for a signed line: {error}"
+                    )),
+                })?;
+            origin.coinbase_root_height().ok_or_else(|| {
+                ValidationError::consensus(
+                    PrevoutRejection::UnknownCoinbaseRoot(*outpoint).to_string(),
+                )
+            })
+        };
+        let chain = self.line_chain(chain_store_handle)?;
+        LineSource::read(chain, transaction, height_of).map(Some)
     }
 
     /// Mining on the current chain: a Bitcoin Cash share in the payout zone
@@ -1078,31 +1132,21 @@ impl DefaultShareValidator {
     /// it could not be claimed; the share chain refuses it at the header.
     /// No-token shares are not checked: BCHN alone judges their blocks.
     ///
-    /// `bch_prev` is the tick info of the share's BCH prev when its header
-    /// is known: block validation has it, since a share in the payout zone
-    /// waits for its BCH prev (`validate_bch_prev_known`). The header gate
-    /// has no store and passes `None`:
-    ///
-    /// - A share of version 2 or newer is not checked there. Block
-    ///   validation checks it with its BCH prev's own ticks, before any share
-    ///   is built on it, so no release has to pin a switch.
-    /// - A share of version 1 is checked with the network's pins, which give
-    ///   the ticks and interval by the share's height. On chipnet they match
-    ///   every header on its chain; on mainnet, whose switch is not pinned,
-    ///   the gate computes ten-minute blocks and refuses token shares after
-    ///   the switch.
+    /// `bch_prev` is the tick info of the share's BCH prev, whose header a
+    /// share in the payout zone waits for (`validate_bch_prev_known`). Its own
+    /// ticks and next interval decide, so no release has to pin a switch. The
+    /// header gate has no store and leaves the check to block validation,
+    /// which runs it before any share is built on this one. `None`, for the
+    /// chain's first share, is not checked.
     fn validate_token_share_asert(
         &self,
         share_header: &ShareHeader,
         bch_prev: Option<TickInfo>,
     ) -> Result<(), ValidationError> {
-        let Some(asert) = self.bch_asert else {
+        let (Some(asert), Some(bch_prev)) = (self.bch_asert, bch_prev) else {
             return Ok(());
         };
         if self.chain != Chain::BitcoinCash || !share_has_token_commitment(share_header) {
-            return Ok(());
-        }
-        if bch_prev.is_none() && share_header.share_version.version >= BCH_SHARE_VERSION_2 {
             return Ok(());
         }
         asert
@@ -1110,7 +1154,7 @@ impl DefaultShareValidator {
                 share_header.bitcoin_header.bits,
                 share_header.bitcoin_header.time,
                 share_header.bitcoin_height,
-                bch_prev,
+                Some(bch_prev),
             )
             .map_err(|error| {
                 ValidationError::consensus(format!(
@@ -1184,22 +1228,15 @@ impl DefaultShareValidator {
     }
 
     /// Validate the header rules each uncle would face as a share and that
-    /// the header gate cannot decide without a store, by the uncle's own
-    /// version: the share-version vote (`validate_share_version`) and, from
-    /// version 2, the token check against its BCH prev's own ticks
-    /// (`validate_token_share_asert`).
+    /// the header gate cannot decide without a store: the share-version vote
+    /// (`validate_share_version`), a known BCH prev
+    /// (`validate_bch_prev_known`) and the token check against that prev's own
+    /// ticks (`validate_token_share_asert`).
     ///
     /// The window pays an uncle and its nephew's bonus for it, so an uncle no
     /// node accepts as a share must not be paid as one. Its stored status
     /// cannot tell, for the reason `validate_uncle_coinbases` gives, so its
-    /// header is checked again here. A version 1 uncle's token header passed
-    /// the gate's own check, by the pins, before any node stored it, and is
-    /// not held to more.
-    ///
-    /// Runs where the nephew or the uncle follows a version a vote brought in.
-    /// Between version 1 shares the uncle's version is not read, as on nodes
-    /// that implement version 1 alone: they accept a nephew whose uncle claims
-    /// version 0, so refusing it would split the chain before a vote carries.
+    /// header is checked again here.
     ///
     /// The nephew takes the uncle's verdict kind: a BCH prev not known yet is
     /// `Recoverable`, a broken rule `Consensus`.
@@ -1223,17 +1260,12 @@ impl DefaultShareValidator {
                             "Failed to read the header of uncle {uncle_hash}: {error}"
                         )),
                     })?;
-            //* Between version 1 shares it is accepted, as on older nodes.
-            if share.header.share_version.follows_a_voted_version()
-                || uncle.share_version.follows_a_voted_version()
-            {
-                self.validate_uncle_header(&uncle, chain_store_handle)
-                    .map_err(|error| {
-                        error.with_context(format!(
-                            "Uncle {uncle_hash} fails a header check it faces as a share"
-                        ))
-                    })?;
-            }
+            self.validate_uncle_header(&uncle, chain_store_handle)
+                .map_err(|error| {
+                    error.with_context(format!(
+                        "Uncle {uncle_hash} fails a header check it faces as a share"
+                    ))
+                })?;
         }
         Ok(())
     }
@@ -1245,9 +1277,6 @@ impl DefaultShareValidator {
         chain_store_handle: &ChainStoreHandle,
     ) -> Result<(), ValidationError> {
         self.validate_share_version(uncle, chain_store_handle)?;
-        if uncle.share_version.version < BCH_SHARE_VERSION_2 {
-            return Ok(());
-        }
         let bch_prev = self.validate_bch_prev_known(uncle, chain_store_handle)?;
         self.validate_token_share_asert(uncle, bch_prev)
     }
@@ -1411,8 +1440,8 @@ impl DefaultShareValidator {
     ///
     /// Bitcoin scripts are checked by libbitcoinconsensus and budgeted by
     /// BIP141 sigop cost, the coinbase included. Bitcoin Cash scripts are
-    /// checked by [`bch_script::verify_transaction`], because Bitcoin rules
-    /// would reject a `SIGHASH_FORKID` or Schnorr signature and accept a
+    /// checked by [`bch_message_spend::verify_transaction`], because Bitcoin
+    /// rules would reject a `SIGHASH_FORKID` or Schnorr signature and accept a
     /// Bitcoin one, and budgeted by BCH's SigChecks
     /// ([`check_bch_sig_checks`]), in which the coinbase and every output
     /// count nothing.
@@ -1436,9 +1465,11 @@ impl DefaultShareValidator {
                     Self::collect_spent_outputs(transaction, chain_store_handle, &txid)?;
                 match self.chain {
                     Chain::BitcoinCash => {
+                        let line_source = self.line_source(transaction, chain_store_handle)?;
                         Self::validate_bitcoin_cash_scripts_for_tx(
                             transaction,
                             &spent_outputs,
+                            line_source.as_ref(),
                             &txid,
                         )?;
                         sig_checks.push((txid, bch_script::sig_checks(&transaction.0)));
@@ -1541,15 +1572,17 @@ impl DefaultShareValidator {
     /// Verify the inputs and outputs of a Bitcoin Cash share transaction.
     ///
     /// Inputs: P2PKH spends and claims or refunds of the share-trading
-    /// contract, with `SIGHASH_FORKID` ECDSA or Schnorr signatures. Outputs:
+    /// contract, with `SIGHASH_FORKID` ECDSA or Schnorr signatures, and with
+    /// a `line_source` those signed as the line written from it. Outputs:
     /// P2PKH or P2SH32, each at or above BCHN's dust threshold. See
-    /// [`bch_script`] for the rules.
+    /// [`bch_script`] and [`bch_message_spend`] for the rules.
     fn validate_bitcoin_cash_scripts_for_tx(
         transaction: &ShareTransaction,
         spent_outputs: &[(usize, bitcoin::TxOut)],
+        line_source: Option<&LineSource>,
         txid: &bitcoin::Txid,
     ) -> Result<(), ValidationError> {
-        bch_script::verify_transaction(&transaction.0, spent_outputs)
+        bch_message_spend::verify_transaction(&transaction.0, spent_outputs, line_source)
             .and_then(|()| bch_script::verify_outputs(&transaction.0))
             .map_err(|error| {
                 ValidationError::consensus(format!(
@@ -1845,7 +1878,6 @@ impl DefaultShareValidator {
         let paying_block = PayingBlock::new(
             bitcoin_block_difficulty(share.header.bitcoin_header.bits, window.network()),
             share.header.bitcoin_header.prev_blockhash,
-            share.header.share_version.version,
         );
         let address_difficulty_map = match window.get_weights_from_start_hash(
             share.header.prev_share_blockhash,
@@ -2366,9 +2398,7 @@ impl ShareValidator for DefaultShareValidator {
                 ValidationError::consensus(format!("Invalid share version: {error}"))
             })?;
         }
-        // No store here: the pins give the BCH prev's ticks by height.
-        //* A share of version 2 or newer waits for its BCH prev instead.
-        self.validate_token_share_asert(share_header, None)
+        Ok(())
     }
 
     /// Validations run in parallel that don't require the chain context.
@@ -2397,11 +2427,10 @@ impl ShareValidator for DefaultShareValidator {
                 share.block_hash()
             )));
         }
-        // The header gate peers run before fetching a share. A share this
-        // node mined reaches here without it (stratum, then the validation
-        // worker), so without this a local token share would skip the ASERT
-        // check every peer applies, and the node would build on a share its
-        // peers refuse.
+        //* The header gate peers run before fetching a share. A share this
+        //* node mined reaches here without it (stratum, then the validation
+        //* worker), so without this the node would build on a share its peers
+        //* refuse.
         self.validate_header_on_arrival(&share.header)?;
         self.validate_coinbase_proof(&share.header, &share.template_merkle_branches)?;
         self.validate_body_matches_header(share)?;
@@ -2749,13 +2778,16 @@ mod tests {
         PPLNS_WINDOW_SHARES,
     };
     use crate::config::{EXAMPLE_DONATION_PUBKEY_HASH, example_donation_address};
+    use crate::pool_difficulty::AsertParent;
     use crate::shares::bch_coinbase::BchCoinbase;
     use crate::shares::bch_genesis;
     use crate::shares::bch_headers::KnownBchHeader;
     use crate::shares::bch_htlc::{HtlcContract, secret_hash};
+    use crate::shares::bch_message_spend::ShareCoin;
     use crate::shares::bch_trade::{
         Coin, TradeKey, build_claim_transaction, build_lock_transaction, build_refund_transaction,
     };
+    use crate::shares::coinbase_limit::CoinbaseLimit;
     use crate::shares::merge_mining::MergeMiningCommitment;
     use crate::shares::share_block::ShareTransaction;
     use crate::shares::share_commitment::ShareCommitment;
@@ -2765,19 +2797,20 @@ mod tests {
     use crate::shares::weak::PrunedWeakShares;
     use crate::shares::witness_commitment::WitnessCommitment;
     use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership};
-    use crate::store::transaction_store::PrevoutRejection;
+    use crate::store::transaction_store::{CoinbaseRoot, OutputOrigin};
     use crate::store::writer::StoreError;
     use crate::stratum::session::{EXTRANONCE1_SIZE, EXTRANONCE2_SIZE};
     use crate::stratum::work::block_template::{BlockTemplate, parse_flags};
     use crate::stratum::work::gbt::build_merkle_branches_for_template;
     use crate::test_utils::{
         BCH_TRANSFER_ECDSA_ALL_WITHOUT_FORK_ID, BCH_TRANSFER_SCHNORR_ALL,
-        BCH_TRANSFER_SCRIPT_PUBKEY, PUBKEY_2G, PUBKEY_3G, PUBKEY_4G, PUBKEY_5G, PUBKEY_G,
-        TEST_COINBASE_NSECS, TRADE_BUYER_SECRET_KEY, TRADE_SECRET, TRADE_SELLER_SECRET_KEY,
-        TestShareBlockBuilder, build_block_from_work_components, build_test_share_paying,
-        genesis_for_tests, load_share_headers_test_data, make_test_address,
-        parse_address_from_string, setup_pool_difficulty_mocks, test_coinbase_transaction,
-        test_weak_share_on, token_share_header_after_mainnet_switch,
+        BCH_TRANSFER_SCRIPT_PUBKEY, NEWEST_SHARE_VERSION, PUBKEY_2G, PUBKEY_3G, PUBKEY_4G,
+        PUBKEY_5G, PUBKEY_G, SHARE_VERSION_BEFORE_NEWEST, TEST_COINBASE_NSECS,
+        TRADE_BUYER_SECRET_KEY, TRADE_SECRET, TRADE_SELLER_SECRET_KEY, TestShareBlockBuilder,
+        build_block_from_work_components, build_mined_test_share_paying, build_test_share_paying,
+        genesis_for_tests, give_with_a_signed_line, load_share_headers_test_data,
+        make_test_address, parse_address_from_string, setup_pool_difficulty_mocks,
+        test_coinbase_transaction, test_weak_share_on, token_share_header_after_mainnet_switch,
     };
     use crate::utils::time_provider::TestTimeProvider;
     use bitcoin::Address;
@@ -2786,7 +2819,8 @@ mod tests {
     use bitcoin::script::{Builder, PushBytesBuf};
     use bitcoin::transaction::Version;
     use bitcoin::{
-        BlockHash, Network, PubkeyHash, ScriptBuf, TxOut, WitnessMerkleNode, hashes::Hash,
+        BlockHash, Network, NetworkKind, OutPoint, PrivateKey, PubkeyHash, ScriptBuf, TxOut, Txid,
+        WitnessMerkleNode, hashes::Hash,
     };
     use mockall::predicate::*;
     use p2poolv2_wallet::bch_share::BchShareNetwork;
@@ -2835,12 +2869,12 @@ mod tests {
             .unwrap();
 
         // A switch below the vote depth has no history to count.
-        child.share_version = ShareVersion {
-            version: 2,
-            desired_version: 2,
-        };
+        child.share_version = NEWEST_SHARE_VERSION;
         let error = bch
-            .validate_share_version(&child, &child_of(1, SHARE_VERSION_VOTE_DEPTH - 1))
+            .validate_share_version(
+                &child,
+                &child_of(SHARE_VERSION_BEFORE_NEWEST, SHARE_VERSION_VOTE_DEPTH - 1),
+            )
             .unwrap_err();
         assert_eq!(error.kind(), FailureKind::Consensus);
         assert!(error.to_string().contains("vote depth"), "{error}");
@@ -2862,25 +2896,30 @@ mod tests {
             .unwrap();
     }
 
-    /// A share of version 2 on a version 1 parent at the vote depth: the
-    /// votes below that parent decide it, and 60% of their work is enough.
+    /// A share of the newest version on a parent of the one before, at the
+    /// vote depth: the votes below that parent decide it, and 60% of their
+    /// work is enough.
     #[test]
     fn a_version_switch_passes_with_sixty_percent_of_the_votes_below_its_parent() {
         let child = TestShareBlockBuilder::new()
+            .share_version(NEWEST_SHARE_VERSION)
+            .build()
+            .header;
+        let parent = TestShareBlockBuilder::new()
             .share_version(ShareVersion {
-                version: 2,
-                desired_version: 2,
+                version: SHARE_VERSION_BEFORE_NEWEST,
+                ..NEWEST_SHARE_VERSION
             })
             .build()
             .header;
         let work = Work::from_le_bytes([1; 32]);
         let mut tally = VersionTally::default();
-        (0..60).for_each(|_| tally.add(2, work));
-        (0..40).for_each(|_| tally.add(1, work));
+        (0..60).for_each(|_| tally.add(MAX_SUPPORTED_SHARE_VERSION, work));
+        (0..40).for_each(|_| tally.add(SHARE_VERSION_BEFORE_NEWEST, work));
         let mut chain_store_handle = ChainStoreHandle::default();
         chain_store_handle
             .expect_get_share_header()
-            .returning(|_| Ok(TestShareBlockBuilder::new().build().header));
+            .returning(move |_| Ok(parent.clone()));
         chain_store_handle
             .expect_get_block_metadata()
             .returning(|_| Ok(metadata_at_height(SHARE_VERSION_VOTE_DEPTH)));
@@ -2899,20 +2938,24 @@ mod tests {
     #[test]
     fn a_version_switch_with_fifty_nine_percent_of_the_votes_is_invalid() {
         let child = TestShareBlockBuilder::new()
+            .share_version(NEWEST_SHARE_VERSION)
+            .build()
+            .header;
+        let parent = TestShareBlockBuilder::new()
             .share_version(ShareVersion {
-                version: 2,
-                desired_version: 2,
+                version: SHARE_VERSION_BEFORE_NEWEST,
+                ..NEWEST_SHARE_VERSION
             })
             .build()
             .header;
         let work = Work::from_le_bytes([1; 32]);
         let mut tally = VersionTally::default();
-        (0..59).for_each(|_| tally.add(2, work));
-        (0..41).for_each(|_| tally.add(1, work));
+        (0..59).for_each(|_| tally.add(MAX_SUPPORTED_SHARE_VERSION, work));
+        (0..41).for_each(|_| tally.add(SHARE_VERSION_BEFORE_NEWEST, work));
         let mut chain_store_handle = ChainStoreHandle::default();
         chain_store_handle
             .expect_get_share_header()
-            .returning(|_| Ok(TestShareBlockBuilder::new().build().header));
+            .returning(move |_| Ok(parent.clone()));
         chain_store_handle
             .expect_get_block_metadata()
             .returning(|_| Ok(metadata_at_height(SHARE_VERSION_VOTE_DEPTH)));
@@ -2933,16 +2976,20 @@ mod tests {
     #[test]
     fn a_version_switch_with_a_missing_voter_is_recoverable() {
         let child = TestShareBlockBuilder::new()
+            .share_version(NEWEST_SHARE_VERSION)
+            .build()
+            .header;
+        let parent = TestShareBlockBuilder::new()
             .share_version(ShareVersion {
-                version: 2,
-                desired_version: 2,
+                version: SHARE_VERSION_BEFORE_NEWEST,
+                ..NEWEST_SHARE_VERSION
             })
             .build()
             .header;
         let mut chain_store_handle = ChainStoreHandle::default();
         chain_store_handle
             .expect_get_share_header()
-            .returning(|_| Ok(TestShareBlockBuilder::new().build().header));
+            .returning(move |_| Ok(parent.clone()));
         chain_store_handle
             .expect_get_block_metadata()
             .returning(|_| Ok(metadata_at_height(SHARE_VERSION_VOTE_DEPTH)));
@@ -2960,16 +3007,20 @@ mod tests {
     #[test]
     fn a_version_switch_whose_votes_cannot_be_read_is_a_store_error() {
         let child = TestShareBlockBuilder::new()
+            .share_version(NEWEST_SHARE_VERSION)
+            .build()
+            .header;
+        let parent = TestShareBlockBuilder::new()
             .share_version(ShareVersion {
-                version: 2,
-                desired_version: 2,
+                version: SHARE_VERSION_BEFORE_NEWEST,
+                ..NEWEST_SHARE_VERSION
             })
             .build()
             .header;
         let mut chain_store_handle = ChainStoreHandle::default();
         chain_store_handle
             .expect_get_share_header()
-            .returning(|_| Ok(TestShareBlockBuilder::new().build().header));
+            .returning(move |_| Ok(parent.clone()));
         chain_store_handle
             .expect_get_block_metadata()
             .returning(|_| Ok(metadata_at_height(SHARE_VERSION_VOTE_DEPTH)));
@@ -3074,28 +3125,41 @@ mod tests {
         let chipnet = validator()
             .for_chain(Chain::BitcoinCash)
             .with_bitcoin_cash_network(Some(BitcoinCashNetwork::Chipnet));
-        chipnet.validate_token_share_asert(&header, None).unwrap();
+        let bch_prev = Some(TickInfo {
+            ticks: 300_001 * 600,
+            next_interval: 600,
+        });
+        chipnet
+            .validate_token_share_asert(&header, bch_prev)
+            .unwrap();
 
         // 256 times harder than ASERT gives is outside the band.
         let mut hard = header.clone();
         hard.bitcoin_header.bits = CompactTarget::from_consensus(0x1b34_e28b);
-        let error = chipnet.validate_token_share_asert(&hard, None).unwrap_err();
+        let error = chipnet
+            .validate_token_share_asert(&hard, bch_prev)
+            .unwrap_err();
         assert_eq!(error.kind(), FailureKind::Consensus);
         assert!(error.to_string().contains("ASERT"), "{error}");
 
         // The same header as a no-token share, or on regtest, is not checked.
         let mut no_token = hard.clone();
         no_token.bch_coinbase.as_mut().unwrap().merge_mining = MergeMiningCommitment::empty();
-        chipnet.validate_token_share_asert(&no_token, None).unwrap();
+        chipnet
+            .validate_token_share_asert(&no_token, bch_prev)
+            .unwrap();
         let regtest = validator()
             .for_chain(Chain::BitcoinCash)
             .with_bitcoin_cash_network(Some(BitcoinCashNetwork::Regtest));
-        regtest.validate_token_share_asert(&hard, None).unwrap();
+        regtest.validate_token_share_asert(&hard, bch_prev).unwrap();
         // Mainnet's anchor is above this height: refused.
         let mainnet = validator()
             .for_chain(Chain::BitcoinCash)
             .with_bitcoin_cash_network(Some(BitcoinCashNetwork::Mainnet));
-        assert!(mainnet.validate_token_share_asert(&header, None).is_err());
+        let error = mainnet
+            .validate_token_share_asert(&header, bch_prev)
+            .unwrap_err();
+        assert!(error.to_string().contains("anchor"), "{error}");
 
         // With its BCH prev known the band follows the prev's own ticks and
         // next interval. Real mainnet block 900,001 passes on its real
@@ -3105,9 +3169,6 @@ mod tests {
         let mut mainnet_header = header.clone();
         mainnet_header.bitcoin_header = crate::shares::bch_asert::tests::header(child_hex);
         mainnet_header.bitcoin_height = u64::from(parent_height) + 1;
-        mainnet
-            .validate_token_share_asert(&mainnet_header, None)
-            .unwrap();
         let ten_minutes = TickInfo {
             ticks: i64::from(parent_height) * 600,
             next_interval: 600,
@@ -3125,33 +3186,15 @@ mod tests {
         assert!(error.to_string().contains("harder"), "{error}");
     }
 
-    /// The header gate knows no BCH prev and checks a version 1 token share
-    /// by the pins. No release pins mainnet's switch, so after it the gate
-    /// refuses the nBits BCHN gives.
+    /// After mainnet's switch a token share is judged by its BCH prev's own
+    /// ticks: no release has to pin the switch.
     #[test]
-    fn the_header_gate_refuses_a_version_one_token_share_after_an_unpinned_switch() {
-        let (mut header, _) = token_share_header_after_mainnet_switch();
-        header.share_version.version = 1;
-        let error = validator()
-            .for_chain(Chain::BitcoinCash)
-            .with_bitcoin_cash_network(Some(BitcoinCashNetwork::Mainnet))
-            .validate_token_share_asert(&header, None)
-            .unwrap_err();
-        assert_eq!(error.kind(), FailureKind::Consensus);
-        assert!(error.to_string().contains("easier"), "{error}");
-    }
-
-    /// A version 2 token share passes the gate, which leaves it to block
-    /// validation: there the BCH prev is known, and its own ticks decide.
-    #[test]
-    fn a_version_two_token_share_is_checked_by_its_known_prev_alone() {
-        let (mut header, one_minute) = token_share_header_after_mainnet_switch();
-        header.share_version.version = 2;
+    fn a_token_share_is_checked_by_its_known_prev_alone() {
+        let (header, one_minute) = token_share_header_after_mainnet_switch();
         let mainnet = validator()
             .for_chain(Chain::BitcoinCash)
             .with_bitcoin_cash_network(Some(BitcoinCashNetwork::Mainnet));
 
-        mainnet.validate_token_share_asert(&header, None).unwrap();
         mainnet
             .validate_token_share_asert(&header, Some(one_minute))
             .unwrap();
@@ -3174,10 +3217,7 @@ mod tests {
     #[test]
     fn a_nephew_of_an_uncle_the_version_vote_refuses_is_invalid() {
         let uncle = TestShareBlockBuilder::new()
-            .share_version(ShareVersion {
-                version: 2,
-                desired_version: 2,
-            })
+            .share_version(NEWEST_SHARE_VERSION)
             .build()
             .header;
         let uncle_hash = uncle.block_hash();
@@ -3188,7 +3228,15 @@ mod tests {
         chain_store_handle
             .expect_get_share_header()
             .with(eq(uncle.prev_share_blockhash))
-            .returning(|_| Ok(TestShareBlockBuilder::new().build().header));
+            .returning(|_| {
+                let parent = TestShareBlockBuilder::new()
+                    .share_version(ShareVersion {
+                        version: SHARE_VERSION_BEFORE_NEWEST,
+                        ..NEWEST_SHARE_VERSION
+                    })
+                    .build();
+                Ok(parent.header)
+            });
         chain_store_handle
             .expect_get_share_header()
             .with(eq(uncle_hash))
@@ -3209,52 +3257,18 @@ mod tests {
         assert!(error.to_string().contains("vote depth"), "{error}");
     }
 
-    /// Nodes that implement version 1 alone store a share claiming version 0,
-    /// mark it invalid once they have its body, and still accept a nephew
-    /// naming it. Until a vote carries, this node accepts that nephew too.
+    /// A version never goes down, also not in an uncle.
     #[test]
-    fn a_version_one_nephew_of_a_version_zero_uncle_passes_as_on_older_nodes() {
+    fn a_nephew_of_an_uncle_below_its_parents_version_is_invalid() {
         let uncle = TestShareBlockBuilder::new()
             .share_version(ShareVersion {
-                version: 0,
-                desired_version: 1,
+                version: SHARE_VERSION_BEFORE_NEWEST,
+                ..NEWEST_SHARE_VERSION
             })
             .build()
             .header;
         let uncle_hash = uncle.block_hash();
         let nephew = TestShareBlockBuilder::new()
-            .uncles(vec![uncle_hash])
-            .build();
-        assert_eq!(nephew.header.share_version.version, 1);
-        let mut chain_store_handle = ChainStoreHandle::default();
-        chain_store_handle
-            .expect_get_share_header()
-            .with(eq(uncle_hash))
-            .returning(move |_| Ok(uncle.clone()));
-
-        validator()
-            .for_chain(Chain::BitcoinCash)
-            .validate_uncle_headers(&nephew, &chain_store_handle)
-            .unwrap();
-    }
-
-    /// A version 2 nephew is refused for that uncle: every node that follows
-    /// version 2 checks it.
-    #[test]
-    fn a_version_two_nephew_of_a_version_zero_uncle_is_invalid() {
-        let uncle = TestShareBlockBuilder::new()
-            .share_version(ShareVersion {
-                version: 0,
-                desired_version: 1,
-            })
-            .build()
-            .header;
-        let uncle_hash = uncle.block_hash();
-        let nephew = TestShareBlockBuilder::new()
-            .share_version(ShareVersion {
-                version: 2,
-                desired_version: 2,
-            })
             .uncles(vec![uncle_hash])
             .build();
         let mut chain_store_handle = ChainStoreHandle::default();
@@ -3281,13 +3295,12 @@ mod tests {
         );
     }
 
-    /// A version 2 uncle with tokens is held to the band after its own BCH
-    /// prev, as it would be as a share. Every share header this store gives
-    /// is the uncle's, so its parent follows version 2 as well.
+    /// An uncle with tokens is held to the band after its own BCH prev, as it
+    /// would be as a share. Every share header this store gives is the
+    /// uncle's, so its parent has the same version.
     #[test]
-    fn a_nephew_of_a_version_two_token_uncle_inside_its_band_passes() {
-        let (mut uncle, one_minute) = token_share_header_after_mainnet_switch();
-        uncle.share_version.version = 2;
+    fn a_nephew_of_a_token_uncle_inside_its_band_passes() {
+        let (uncle, one_minute) = token_share_header_after_mainnet_switch();
         let nephew = TestShareBlockBuilder::new()
             .uncles(vec![uncle.block_hash()])
             .build();
@@ -3321,9 +3334,8 @@ mod tests {
     /// The same uncle on a prev whose next block is a ten-minute one: its
     /// nBits are over ten times too easy, and the nephew is refused with it.
     #[test]
-    fn a_nephew_of_a_version_two_token_uncle_outside_its_band_is_invalid() {
-        let (mut uncle, one_minute) = token_share_header_after_mainnet_switch();
-        uncle.share_version.version = 2;
+    fn a_nephew_of_a_token_uncle_outside_its_band_is_invalid() {
+        let (uncle, one_minute) = token_share_header_after_mainnet_switch();
         let nephew = TestShareBlockBuilder::new()
             .uncles(vec![uncle.block_hash()])
             .build();
@@ -3354,12 +3366,11 @@ mod tests {
         assert!(error.to_string().contains("ASERT"), "{error}");
     }
 
-    /// Until the BCH block a version 2 uncle builds on is known there is no
-    /// verdict on it, and none on its nephew.
+    /// Until the BCH block an uncle builds on is known there is no verdict on
+    /// it, and none on its nephew.
     #[test]
-    fn a_nephew_waits_for_the_bch_prev_of_a_version_two_uncle() {
-        let (mut uncle, _) = token_share_header_after_mainnet_switch();
-        uncle.share_version.version = 2;
+    fn a_nephew_waits_for_the_bch_prev_of_its_uncle() {
+        let (uncle, _) = token_share_header_after_mainnet_switch();
         let nephew = TestShareBlockBuilder::new()
             .uncles(vec![uncle.block_hash()])
             .build();
@@ -3380,31 +3391,6 @@ mod tests {
             .validate_uncle_headers(&nephew, &chain_store_handle)
             .unwrap_err();
         assert_eq!(error.kind(), FailureKind::Recoverable);
-    }
-
-    /// The header gate already checked a version 1 uncle's token header by the
-    /// pins, and version 1 asks no more of its nephew: the uncle's BCH prev is
-    /// not even read, which this store would panic at.
-    #[test]
-    fn a_nephew_of_a_version_one_uncle_faces_no_new_token_check() {
-        let (mut uncle, _) = token_share_header_after_mainnet_switch();
-        uncle.share_version.version = 1;
-        let nephew = TestShareBlockBuilder::new()
-            .uncles(vec![uncle.block_hash()])
-            .build();
-        let mut chain_store_handle = ChainStoreHandle::default();
-        chain_store_handle
-            .expect_get_share_header()
-            .returning(move |_| Ok(uncle.clone()));
-        chain_store_handle
-            .expect_get_block_metadata()
-            .returning(|_| Ok(metadata_at_height(10)));
-
-        validator()
-            .for_chain(Chain::BitcoinCash)
-            .with_bitcoin_cash_network(Some(BitcoinCashNetwork::Mainnet))
-            .validate_uncle_headers(&nephew, &chain_store_handle)
-            .unwrap();
     }
 
     #[test]
@@ -3435,66 +3421,178 @@ mod tests {
             .unwrap();
     }
 
-    /// A share this node mined goes from stratum to the validation worker
-    /// without the header gate peers run, so `validate_share_block` runs the
-    /// gate itself: a local token share outside the ASERT band is refused
-    /// there, as every peer would refuse it.
+    /// `validate_share_block` asks the rules of a share about its uncles too: a
+    /// whole share with its proof of work passes, and with an uncle that
+    /// switched version before the vote allowed it is refused.
     #[test]
-    fn validate_share_block_refuses_a_token_share_outside_the_asert_band() {
-        let chipnet_block: bitcoin::block::Header = bitcoin::consensus::deserialize(
-            &hex::decode(concat!(
-                "00000020c5d7d2b0ceec4b1abd7e0959658bf74bce9d1612964b22006ff81557",
-                "00000000d60d4fce09b3478d9d674fb1066d99c43f785fe7227145d792f64c63",
-                "00e9c729f383d1698be2341c38f1a94a"
-            ))
-            .unwrap(),
-        )
-        .unwrap();
-        let mut share = TestShareBlockBuilder::new().build();
-        share.header.miner_address = ShareOwner::CashP2pkh([0x22; 20]);
-        share.header.miner_bitcoin_address = Address::from_script(
-            &ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x22; 20])),
+    fn validate_share_block_reads_the_headers_of_uncles() {
+        let easiest = CompactTarget::from_consensus(0x207f_ffff);
+        let payout = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x22; 20]),
             Network::Regtest,
-        )
-        .unwrap()
-        .into();
-        share.header.bitcoin_header = chipnet_block;
-        // The mini chain's ceiling, which the real block's hash meets.
-        let mini_ceiling =
-            CompactTarget::from_consensus(crate::shares::bch_genesis::MINI_ANCHOR_TARGET);
-        share.header.bits = mini_ceiling;
-        let token_share_at = |share: &mut ShareBlock, height: u64| {
-            share.header.bitcoin_height = height;
-            share.header.bch_coinbase = Some(crate::shares::bch_coinbase::BchCoinbase {
-                prefix: Builder::new().push_int(height as i64).into_bytes(),
-                merge_mining: MergeMiningCommitment {
-                    root: [0x01; 32],
-                    height: 0,
-                    salt: 0,
-                },
-            });
+        ));
+        let parent = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+            .bits(easiest)
+            .build()
+            .header;
+        let verdict_with_an_uncle_after = |version: u32| {
+            let uncle_parent = TestShareBlockBuilder::new()
+                .share_owner(ShareOwner::CashP2pkh([0x44; 20]))
+                .share_version(ShareVersion {
+                    version,
+                    ..NEWEST_SHARE_VERSION
+                })
+                .build()
+                .header;
+            let uncle = TestShareBlockBuilder::new()
+                .share_owner(ShareOwner::CashP2pkh([0x55; 20]))
+                .prev_share_blockhash(uncle_parent.block_hash().to_string())
+                .build()
+                .header;
+            let base = TestShareBlockBuilder::new()
+                .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+                .payout_address(payout.clone())
+                .prev_share_blockhash(parent.block_hash().to_string())
+                .uncles(vec![uncle.block_hash()])
+                .bits(easiest)
+                .build();
+            let weights = PplnsWeights::without_levels(HashMap::from([(payout.clone(), 1u128)]));
+            let nephew = build_mined_test_share_paying(base, &weights, 5_000_000_000, None);
+
+            let asert_parent = AsertParent::from_header(&parent, 10, parent.time);
+            let stored_parent = parent.clone();
+            let parent_hash = parent.block_hash();
+            let uncle_hash = uncle.block_hash();
+            let mut chain_store_handle = ChainStoreHandle::default();
+            chain_store_handle
+                .expect_has_status()
+                .returning(|_, _| false);
+            chain_store_handle
+                .expect_get_asert_parent()
+                .with(eq(parent_hash))
+                .returning(move |_| Ok(asert_parent));
+            chain_store_handle
+                .expect_get_share_header()
+                .with(eq(parent_hash))
+                .returning(move |_| Ok(stored_parent.clone()));
+            chain_store_handle
+                .expect_get_block_metadata()
+                .with(eq(parent_hash))
+                .returning(|_| Ok(metadata_at_height(10)));
+            chain_store_handle
+                .expect_get_block_metadata()
+                .with(eq(uncle_parent.block_hash()))
+                .returning(|_| Ok(metadata_at_height(9)));
+            chain_store_handle
+                .expect_get_share_header()
+                .with(eq(uncle_parent.block_hash()))
+                .returning(move |_| Ok(uncle_parent.clone()));
+            chain_store_handle
+                .expect_get_share_header()
+                .with(eq(uncle_hash))
+                .returning(move |_| Ok(uncle.clone()));
+            chain_store_handle
+                .expect_get_block_metadata_batch()
+                .withf(move |hashes| hashes == [parent_hash, uncle_hash])
+                .returning(move |_| {
+                    Ok(vec![
+                        (parent_hash, metadata_at_height(10)),
+                        (uncle_hash, metadata_at_height(10)),
+                    ])
+                });
+            chain_store_handle
+                .expect_share_block_exists()
+                .with(eq(uncle_hash))
+                .returning(|_| true);
+            let mut pool_difficulty = PoolDifficulty::default();
+            pool_difficulty
+                .expect_calculate_target_clamped()
+                .returning(move |_| easiest);
+            validator_with(pool_difficulty)
+                .for_chain(Chain::BitcoinCash)
+                .with_target_ceiling(easiest)
+                .validate_share_block(&nephew, &chain_store_handle)
         };
-        let chipnet = validator()
-            .for_chain(Chain::BitcoinCash)
-            .with_target_ceiling(mini_ceiling)
-            .with_bitcoin_cash_network(Some(BitcoinCashNetwork::Chipnet));
 
-        // At its real height the header passes the gate.
-        token_share_at(&mut share, 300_002);
-        chipnet.validate_header_on_arrival(&share.header).unwrap();
-
-        // 2,000 blocks later at the same time ASERT gives a target far
-        // harder than the header's: outside the band.
-        token_share_at(&mut share, 302_002);
-        let mut chain_store_handle = ChainStoreHandle::default();
-        chain_store_handle
-            .expect_has_status()
-            .returning(|_, _| false);
-        let error = chipnet
-            .validate_share_block(&share, &chain_store_handle)
-            .unwrap_err();
+        verdict_with_an_uncle_after(MAX_SUPPORTED_SHARE_VERSION).unwrap();
+        let error = verdict_with_an_uncle_after(SHARE_VERSION_BEFORE_NEWEST).unwrap_err();
         assert_eq!(error.kind(), FailureKind::Consensus);
-        assert!(error.to_string().contains("ASERT"), "{error}");
+        assert!(error.to_string().contains("Uncle"), "{error}");
+        assert!(error.to_string().contains("vote depth"), "{error}");
+    }
+
+    /// A share this node mined goes from stratum to the validation worker, so
+    /// `validate_share_block` runs every check itself. A whole token share with
+    /// its proof of work, on mainnet after the one-minute switch, passes them
+    /// on its BCH prev's own ticks, and is refused on a prev whose next block
+    /// is a ten-minute one, as every peer would refuse it.
+    #[test]
+    fn validate_share_block_judges_a_token_share_by_its_known_prev() {
+        let (token_header, one_minute) = token_share_header_after_mainnet_switch();
+        let easiest = CompactTarget::from_consensus(0x207f_ffff);
+        let payout = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x22; 20]),
+            Network::Regtest,
+        ));
+        let parent = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+            .bits(easiest)
+            .build()
+            .header;
+        let mut base = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .payout_address(payout.clone())
+            .prev_share_blockhash(parent.block_hash().to_string())
+            .bits(easiest)
+            .build();
+        base.header.bitcoin_header = token_header.bitcoin_header;
+        base.header.bitcoin_height = token_header.bitcoin_height;
+        let tokens = token_header.merge_mining_commitment();
+        let weights = PplnsWeights::without_levels(HashMap::from([(payout, 1u128)]));
+        let share = build_mined_test_share_paying(base, &weights, 5_000_000_000, Some(tokens));
+
+        let verdict_before_a_block_after = |next_interval: i64| {
+            let known_prev = KnownBchHeader {
+                height: share.header.bitcoin_height as u32 - 1,
+                header: share.header.bitcoin_header,
+                ticks: one_minute.ticks,
+                next_interval,
+            };
+            let asert_parent = AsertParent::from_header(&parent, 10, parent.time);
+            let stored_parent = parent.clone();
+            let mut chain_store_handle = ChainStoreHandle::default();
+            chain_store_handle
+                .expect_has_status()
+                .returning(|_, _| false);
+            chain_store_handle
+                .expect_get_asert_parent()
+                .returning(move |_| Ok(asert_parent));
+            chain_store_handle
+                .expect_get_share_header()
+                .returning(move |_| Ok(stored_parent.clone()));
+            chain_store_handle
+                .expect_get_block_metadata()
+                .returning(|_| Ok(metadata_at_height(10)));
+            chain_store_handle
+                .expect_get_bch_header()
+                .with(eq(token_header.bitcoin_header.prev_blockhash))
+                .returning(move |_| Ok(Some(known_prev)));
+            let mut pool_difficulty = PoolDifficulty::default();
+            pool_difficulty
+                .expect_calculate_target_clamped()
+                .returning(move |_| easiest);
+            validator_with(pool_difficulty)
+                .for_chain(Chain::BitcoinCash)
+                .with_target_ceiling(easiest)
+                .with_bitcoin_cash_network(Some(BitcoinCashNetwork::Mainnet))
+                .validate_share_block(&share, &chain_store_handle)
+        };
+
+        verdict_before_a_block_after(one_minute.next_interval).unwrap();
+        let error = verdict_before_a_block_after(600).unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(error.to_string().contains("easier"), "{error}");
     }
 
     #[test]
@@ -4094,6 +4192,174 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind(), FailureKind::Consensus);
         assert!(error.to_string().contains("SIGHASH_FORKID"), "{error}");
+    }
+
+    /// A share in which the seller gives a share of theirs with a line signed
+    /// for the genesis share `[7; 32]` and the height 4100, and what the
+    /// chipnet node that checks it has stored.
+    struct SignedGift {
+        /// Private key of the one who owns the share given.
+        owner: [u8; 32],
+        genesis: Option<BlockHash>,
+        /// Root of the share given, or why its row cannot be read.
+        root: Result<CoinbaseRoot, StoreError>,
+    }
+
+    impl SignedGift {
+        /// The gift as every node accepts it.
+        fn accepted() -> Self {
+            Self {
+                owner: TRADE_SELLER_SECRET_KEY,
+                genesis: Some(BlockHash::from_byte_array([7; 32])),
+                root: Ok(CoinbaseRoot::Height(4100)),
+            }
+        }
+
+        fn verdict(self) -> Result<(), ValidationError> {
+            let coin = Coin {
+                outpoint: OutPoint::new(Txid::from_byte_array([0x57; 32]), 0),
+                value: Amount::from_sat(100_000_000),
+            };
+            let chain = LineChain {
+                network: BitcoinCashNetwork::Chipnet,
+                genesis: BlockHash::from_byte_array([7; 32]),
+            };
+            let owner = PrivateKey::from_slice(&self.owner, NetworkKind::Test).unwrap();
+            let spent = TxOut {
+                value: coin.value,
+                script_pubkey: TradeKey::new(owner).p2pkh_script(),
+            };
+            let row = self.root.map(|coinbase_root| {
+                let origin = OutputOrigin {
+                    is_coinbase: true,
+                    coinbase_root,
+                };
+                (spent.clone(), origin)
+            });
+            let mut chain_store_handle = ChainStoreHandle::default();
+            chain_store_handle
+                .expect_get_all_prevouts()
+                .returning(move |_transaction| Ok(vec![(0, spent.clone())]));
+            chain_store_handle
+                .expect_get_output_with_origin()
+                .return_once(move |_outpoint| row);
+            chain_store_handle
+                .expect_get_genesis_blockhash()
+                .return_const(self.genesis);
+            let share = ShareCoin { coin, height: 4100 };
+            let share_block = TestShareBlockBuilder::new()
+                .add_transaction(give_with_a_signed_line(&[share], &chain))
+                .build();
+            validator()
+                .for_chain(Chain::BitcoinCash)
+                .with_bitcoin_cash_network(Some(chain.network))
+                .validate_scripts_values_and_sigops(&share_block, &chain_store_handle)
+        }
+    }
+
+    #[test]
+    fn a_share_carries_a_signed_line() {
+        let verdict = SignedGift::accepted().verdict();
+        assert!(verdict.is_ok(), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_share_refuses_a_line_the_owner_did_not_sign() {
+        let gift = SignedGift {
+            owner: TRADE_BUYER_SECRET_KEY,
+            ..SignedGift::accepted()
+        };
+        let error = gift.verdict().unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(
+            error.to_string().contains(
+                "the owner of the shares did not sign this line: \
+                 P2Pool BCH chipnet (07070707): give 1 of my shares to tp2pool:q"
+            ),
+            "{error}"
+        );
+    }
+
+    /// The node names its own genesis share in the line, not the one the
+    /// signer had in mind.
+    #[test]
+    fn a_share_refuses_a_line_for_another_genesis_share() {
+        let gift = SignedGift {
+            genesis: Some(BlockHash::from_byte_array([8; 32])),
+            ..SignedGift::accepted()
+        };
+        let error = gift.verdict().unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(error.to_string().contains("chipnet (08080808)"), "{error}");
+    }
+
+    /// The node names the height it has stored, not the one the signer saw.
+    #[test]
+    fn a_share_refuses_a_line_that_names_another_height() {
+        let gift = SignedGift {
+            root: Ok(CoinbaseRoot::Height(4101)),
+            ..SignedGift::accepted()
+        };
+        let error = gift.verdict().unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(
+            error
+                .to_string()
+                .contains(" share units, height 4101, digest "),
+            "{error}"
+        );
+    }
+
+    /// Such an output is expired, and `check_prevouts` says the same of it.
+    #[test]
+    fn a_share_refuses_a_line_for_an_output_of_unknown_root() {
+        let gift = SignedGift {
+            root: Ok(CoinbaseRoot::Unknown),
+            ..SignedGift::accepted()
+        };
+        let error = gift.verdict().unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(
+            error.to_string().contains("has an unknown coinbase root"),
+            "{error}"
+        );
+    }
+
+    /// The row was there a moment ago, so the output was pruned: it is
+    /// expired. A failure of the store here would stop the node.
+    #[test]
+    fn a_share_refuses_a_line_for_an_output_that_is_gone() {
+        let gift = SignedGift {
+            root: Err(StoreError::NotFound("pruned".to_string())),
+            ..SignedGift::accepted()
+        };
+        let error = gift.verdict().unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(error.to_string().contains("Output not found"), "{error}");
+    }
+
+    #[test]
+    fn a_node_that_cannot_read_a_height_gives_no_verdict_on_a_signed_line() {
+        let gift = SignedGift {
+            root: Err(StoreError::Serialization("damaged".to_string())),
+            ..SignedGift::accepted()
+        };
+        let error = gift.verdict().unwrap_err();
+        assert_eq!(error.kind(), FailureKind::StoreAccess);
+        assert!(
+            error.to_string().contains("Failed to read the height"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_node_that_does_not_know_its_genesis_share_gives_no_verdict_on_a_signed_line() {
+        let gift = SignedGift {
+            genesis: None,
+            ..SignedGift::accepted()
+        };
+        let error = gift.verdict().unwrap_err();
+        assert_eq!(error.kind(), FailureKind::StoreAccess);
     }
 
     #[test]
@@ -7421,7 +7687,6 @@ mod tests {
         let paying_block = PayingBlock::new(
             bitcoin_block_difficulty(uncle.header.bitcoin_header.bits, Network::Regtest),
             uncle.header.bitcoin_header.prev_blockhash,
-            uncle.header.share_version.version,
         );
         let mut mock_window = PplnsWindow::default();
         mock_window.expect_network().return_const(Network::Regtest);
@@ -7491,7 +7756,6 @@ mod tests {
         let paying_block = PayingBlock::new(
             bitcoin_block_difficulty(uncle.header.bitcoin_header.bits, Network::Regtest),
             uncle.header.bitcoin_header.prev_blockhash,
-            uncle.header.share_version.version,
         );
         let mut mock_window = PplnsWindow::default();
         mock_window.expect_network().return_const(Network::Regtest);
@@ -7553,7 +7817,6 @@ mod tests {
         let paying_block = PayingBlock::new(
             bitcoin_block_difficulty(uncle.header.bitcoin_header.bits, Network::Regtest),
             uncle.header.bitcoin_header.prev_blockhash,
-            uncle.header.share_version.version,
         );
         let mut mock_window = PplnsWindow::default();
         mock_window.expect_network().return_const(Network::Regtest);
@@ -8408,6 +8671,169 @@ mod tests {
         assert!(result.is_ok(), "{}", result.unwrap_err());
         assert_eq!(producer_payouts.outputs.len(), 79);
         assert!(coinbase.total_size() <= 3_072);
+    }
+
+    /// 120 P2PKH payees, the smallest first.
+    fn weights_of_120_payees() -> PplnsWeights {
+        PplnsWeights::without_levels(
+            (1..=120u8)
+                .map(|byte| {
+                    (
+                        PayoutAddress::from(Address::p2pkh(
+                            PubkeyHash::from_byte_array([byte; 20]),
+                            Network::Regtest,
+                        )),
+                        u128::from(byte) * 1_000,
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// A share whose header sets `limit` on its coinbase and whose coinbase
+    /// pays [`weights_of_120_payees`] as `split` splits them, which need not
+    /// be the header's own limit; `tokens` is its merge-mining root.
+    fn share_limited_and_split(
+        limit: CoinbaseLimit,
+        split: PayoutSplit,
+        tokens: Option<MergeMiningCommitment>,
+    ) -> ShareBlock {
+        let mut share = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .coinbase_limit(limit)
+            .build();
+        share.header.bitcoin_height = 702;
+        share.header.pool_merge_mining = tokens;
+        let payouts = build_pplns_outputs(
+            312_500_000,
+            &weights_of_120_payees(),
+            &None,
+            None,
+            &None,
+            None,
+            split,
+        )
+        .unwrap();
+        let coinbase = build_coinbase(
+            Version::TWO,
+            &payouts.outputs,
+            702,
+            PushBytesBuf::from(&[0u8]),
+            None,
+            b"P2Poolv2",
+            Some(ShareCommitment::from_share_block(&share).hash()),
+            TEST_COINBASE_NSECS,
+            Some(&[0u8; EXTRANONCE1_SIZE + EXTRANONCE2_SIZE]),
+            Some(share.header.merge_mining_commitment()),
+            payouts.tree_output().as_ref(),
+        )
+        .unwrap();
+        share.template_merkle_branches.clear();
+        share.header.bitcoin_header.merkle_root =
+            TxMerkleNode::from_raw_hash(coinbase.compute_txid().to_raw_hash());
+        share.bitcoin_coinbase = coinbase;
+        share
+    }
+
+    fn check_payout_to_120_payees(share: &ShareBlock) -> Result<(), ValidationError> {
+        let mut window = PplnsWindow::default();
+        window.expect_network().return_const(Network::Regtest);
+        window
+            .expect_get_weights_from_start_hash()
+            .returning(|_, _, _| Ok(weights_of_120_payees()));
+        validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_bitcoin_payout(
+                share,
+                &ChainStoreHandle::default(),
+                Arc::new(RwLock::new(window)),
+            )
+    }
+
+    const NO_TOKEN_SPLIT: PayoutSplit = PayoutSplit::BchHybrid {
+        coinbase_limit: BCH_MAX_TX_SIZE,
+    };
+
+    /// A share that limits its coinbase to 2,000 bytes pays 48 of 120 payees
+    /// directly and 72 through the payout tree, and a peer rebuilds exactly
+    /// that from its header.
+    #[test]
+    fn a_share_with_a_coinbase_limit_is_rebuilt_within_it() {
+        let limit = CoinbaseLimit::at_most(2_000).unwrap();
+        let split = PayoutSplit::BchHybrid {
+            coinbase_limit: 2_000,
+        };
+        let share = share_limited_and_split(limit, split, None);
+
+        let result = check_payout_to_120_payees(&share);
+
+        assert!(result.is_ok(), "{}", result.unwrap_err());
+        assert!(share.bitcoin_coinbase.total_size() <= 2_000);
+        //* Output 0, 48 payees, the tree, the padding and the commitment.
+        assert_eq!(share.bitcoin_coinbase.output.len(), 52);
+    }
+
+    /// A share that says its coinbase is limited and pays everybody directly
+    /// all the same is refused: every node must build one and the same
+    /// coinbase from a header.
+    #[test]
+    fn a_share_paying_past_its_own_coinbase_limit_is_refused() {
+        let limit = CoinbaseLimit::at_most(2_000).unwrap();
+        let share = share_limited_and_split(limit, NO_TOKEN_SPLIT, None);
+
+        assert!(check_payout_to_120_payees(&share).is_err());
+    }
+
+    /// A share that sends payees to the payout tree without saying in its
+    /// header that its coinbase is limited is refused.
+    #[test]
+    fn a_share_using_the_tree_without_a_coinbase_limit_is_refused() {
+        let split = PayoutSplit::BchHybrid {
+            coinbase_limit: 2_000,
+        };
+        let share = share_limited_and_split(CoinbaseLimit::NONE, split, None);
+
+        assert!(check_payout_to_120_payees(&share).is_err());
+    }
+
+    /// A token share keeps to 3,072 bytes though its own limit is higher.
+    #[test]
+    fn a_token_share_keeps_the_token_limit_below_a_higher_one_of_its_own() {
+        let tokens = MergeMiningCommitment {
+            root: [0x44; 32],
+            height: 1,
+            salt: 3,
+        };
+        let share = share_limited_and_split(
+            CoinbaseLimit::at_most(6_000).unwrap(),
+            bch_split_for_commitment(&tokens),
+            Some(tokens),
+        );
+
+        let result = check_payout_to_120_payees(&share);
+
+        assert!(result.is_ok(), "{}", result.unwrap_err());
+        assert!(share.bitcoin_coinbase.total_size() <= 3_072);
+    }
+
+    /// A token share whose own limit is below 3,072 bytes keeps to its own.
+    #[test]
+    fn a_token_share_keeps_a_lower_coinbase_limit_of_its_own() {
+        let tokens = MergeMiningCommitment {
+            root: [0x44; 32],
+            height: 1,
+            salt: 3,
+        };
+        let split = PayoutSplit::BchHybrid {
+            coinbase_limit: 2_000,
+        };
+        let share =
+            share_limited_and_split(CoinbaseLimit::at_most(2_000).unwrap(), split, Some(tokens));
+
+        let result = check_payout_to_120_payees(&share);
+
+        assert!(result.is_ok(), "{}", result.unwrap_err());
+        assert!(share.bitcoin_coinbase.total_size() <= 2_000);
     }
 
     /// A token share whose window pays 118 miners, the donation key and a

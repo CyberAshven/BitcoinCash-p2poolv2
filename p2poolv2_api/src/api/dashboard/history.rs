@@ -12,6 +12,7 @@
 //! 30-day retention, so the in-memory history cannot grow without limit.
 
 use super::online_counts_from_metrics;
+use crate::api::node_status::ShareChainFacts;
 use crate::api::server::AppState;
 use bitcoin::{CompactTarget, Target};
 use p2poolv2_lib::store::dag_store::ShareInfo;
@@ -206,11 +207,6 @@ pub(crate) fn block_interval_seconds(state: &AppState) -> f64 {
         .map_or(BLOCK_INTERVAL_SECONDS, |tip| tip.next_interval as f64)
 }
 
-/// Whether a share's Bitcoin Cash header met its own block target.
-pub(crate) fn is_block(header: &bitcoin::block::Header) -> bool {
-    header.validate_pow(header.target()).is_ok()
-}
-
 pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -262,6 +258,11 @@ async fn tick(state: &Arc<AppState>, history: &Arc<HashrateHistory>) {
     // The store is read synchronously; keep that off the async workers.
     let blocking_state = Arc::clone(state);
     let pool = match tokio::task::spawn_blocking(move || {
+        //* A sync that stopped while nobody looked is known by its time.
+        ShareChainFacts::read(
+            &blocking_state.chain_store_handle,
+            &blocking_state.node_watch.share_chain_progress,
+        );
         let shares = newest_shares(&blocking_state, POOL_HASHRATE_SHARES);
         let points: Vec<(u32, CompactTarget)> = shares
             .iter()
@@ -563,15 +564,5 @@ mod tests {
         let samples = history.samples();
         assert_eq!(samples.len(), MAX_SAMPLES);
         assert_eq!(samples.first().unwrap().time, 5);
-    }
-
-    #[test]
-    fn a_header_meeting_its_own_target_is_a_block() {
-        // Regtest's easiest target: almost any hash meets it.
-        let mut header = bitcoin::constants::genesis_block(bitcoin::Network::Regtest).header;
-        assert!(is_block(&header));
-        // A target no hash can meet.
-        header.bits = CompactTarget::from_consensus(0x0300_0001);
-        assert!(!is_block(&header));
     }
 }

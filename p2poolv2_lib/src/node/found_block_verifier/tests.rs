@@ -615,24 +615,10 @@ async fn bchn_acceptance_resets_effort_only_for_the_first_persisted_find() {
         .times(1)
         .in_sequence(&mut writes)
         .returning(|_| Ok(false));
-    let share_header = TestShareBlockBuilder::new()
-        .nonce(0xe9695792)
-        .build()
-        .header;
-    let expected_difficulty = share_header.bitcoin_network_difficulty();
     store
-        .expect_get_share_header()
+        .expect_work_since_last_block()
         .times(1)
-        .return_once(move |_| Ok(share_header));
-    store
-        .expect_set_accepted_found_block_effort()
-        .times(1)
-        .withf(move |hash, snapshot| {
-            *hash == bitcoin_blockhash
-                && snapshot.work == 77.0
-                && snapshot.network_difficulty == Some(expected_difficulty)
-        })
-        .returning(|_, _| Ok(()));
+        .returning(|| Ok(0.0));
     let metrics = spawn_test_metrics_handle();
     let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
     let mut verifier = FoundBlockVerifier::new(client, store, metrics.clone());
@@ -681,24 +667,10 @@ async fn a_candidate_is_retried_after_an_rpc_failure_and_counted_after_acceptanc
         .expect_record_accepted_found_block()
         .times(1)
         .returning(|_| Ok(true));
-    let share_header = TestShareBlockBuilder::new()
-        .nonce(0xe9695792)
-        .build()
-        .header;
-    let expected_difficulty = share_header.bitcoin_network_difficulty();
     store
-        .expect_get_share_header()
+        .expect_work_since_last_block()
         .times(1)
-        .return_once(move |_| Ok(share_header));
-    store
-        .expect_set_accepted_found_block_effort()
-        .times(1)
-        .withf(move |hash, snapshot| {
-            *hash == bitcoin_blockhash
-                && snapshot.work == 77.0
-                && snapshot.network_difficulty == Some(expected_difficulty)
-        })
-        .returning(|_, _| Ok(()));
+        .returning(|| Ok(0.0));
     let metrics = spawn_test_metrics_handle();
     let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
     let mut verifier = FoundBlockVerifier::new(client, store, metrics.clone());
@@ -721,8 +693,10 @@ async fn a_candidate_is_retried_after_an_rpc_failure_and_counted_after_acceptanc
     assert_eq!(metrics.get_metrics().await.work_since_last_block, 0.0);
 }
 
+/// A candidate accepted long after it was found, as after a time off, leaves
+/// the live effort at the work since the newest find, not at zero.
 #[tokio::test]
-async fn an_accepted_historical_candidate_is_recorded_without_resetting_runtime_effort() {
+async fn an_old_candidate_accepted_late_does_not_zero_the_live_effort() {
     let server = MockServer::start().await;
     let bitcoin_blockhash = BlockHash::from_byte_array([0x11; 32]);
     Mock::given(method("POST"))
@@ -749,12 +723,85 @@ async fn an_accepted_historical_candidate_is_recorded_without_resetting_runtime_
         .expect_record_accepted_found_block()
         .times(1)
         .returning(|_| Ok(true));
+    store.expect_is_current().return_const(true);
+    store
+        .expect_work_since_last_block()
+        .times(1)
+        .returning(|| Ok(77.0));
     let metrics = spawn_test_metrics_handle();
-    metrics.record_confirmed_share(77.0).await.unwrap();
+    metrics.record_confirmed_share(50.0).await.unwrap();
     let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
     let mut verifier = FoundBlockVerifier::new(client, store, metrics.clone());
 
     verifier.verify_round().await;
 
     assert_eq!(metrics.get_metrics().await.work_since_last_block, 77.0);
+}
+
+/// The share chain does not tell the work since a find without a share. The
+/// node goes on with what it counted, and warns once, not every round.
+#[tokio::test]
+async fn an_effort_the_share_chain_cannot_tell_stays_as_counted() {
+    let server = MockServer::start().await;
+    let mut store = store_without_pool_blocks();
+    store
+        .expect_get_candidate_found_blocks()
+        .returning(|| Ok(Vec::new()));
+    let mut chain = Sequence::new();
+    store
+        .expect_is_current()
+        .times(1)
+        .in_sequence(&mut chain)
+        .return_const(false);
+    store.expect_is_current().return_const(true);
+    store
+        .expect_work_since_last_block()
+        .times(1)
+        .returning(|| Err(StoreError::NotFound("share".to_string())));
+    let metrics = spawn_test_metrics_handle();
+    metrics.record_confirmed_share(77.0).await.unwrap();
+    let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
+    let mut verifier = FoundBlockVerifier::new(client, store, metrics.clone());
+
+    verifier.verify_round().await;
+    verifier.verify_round().await;
+    verifier.verify_round().await;
+
+    assert_eq!(metrics.get_metrics().await.work_since_last_block, 77.0);
+}
+
+/// Shares confirmed while the chain is not current are not counted live, so
+/// a node back from a time off reads its effort from the share chain, once,
+/// as soon as the chain is current.
+#[tokio::test]
+async fn work_mined_while_the_node_was_off_counts_once_the_chain_is_current() {
+    let server = MockServer::start().await;
+    let mut store = store_without_pool_blocks();
+    store
+        .expect_get_candidate_found_blocks()
+        .returning(|| Ok(Vec::new()));
+    let mut chain = Sequence::new();
+    store
+        .expect_is_current()
+        .times(1)
+        .in_sequence(&mut chain)
+        .return_const(false);
+    store.expect_is_current().return_const(true);
+    store
+        .expect_work_since_last_block()
+        .times(1)
+        .returning(|| Ok(120.0));
+    let metrics = spawn_test_metrics_handle();
+    metrics.record_confirmed_share(77.0).await.unwrap();
+    let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
+    let mut verifier = FoundBlockVerifier::new(client, store, metrics.clone());
+
+    verifier.verify_round().await;
+    assert_eq!(metrics.get_metrics().await.work_since_last_block, 77.0);
+    verifier.verify_round().await;
+    assert_eq!(metrics.get_metrics().await.work_since_last_block, 120.0);
+    metrics.record_confirmed_share(9.0).await.unwrap();
+    verifier.verify_round().await;
+
+    assert_eq!(metrics.get_metrics().await.work_since_last_block, 129.0);
 }

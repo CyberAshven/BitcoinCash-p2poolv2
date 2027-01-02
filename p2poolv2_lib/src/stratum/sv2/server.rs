@@ -48,9 +48,10 @@ use std::future;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{debug, error, warn};
 
@@ -65,6 +66,19 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// shared connection cap until it closed, and enough of them refused every
 /// new miner.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// Time a client has to take one message. Nothing else of its connection
+/// happens meanwhile, so the messages that came behind the answered one wait
+/// as well, and [`IDLE_TIMEOUT`] is not looked at. The longest message is a
+/// job whose coinbase fills its 1,000,000 bytes, which a link of 34 kB/s
+/// carries in this time. Jobs come more often than that, so a slower client
+/// could not keep up with them.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a stop waits for the connections to end. Each finishes the share
+/// it has, which takes longest for a found block on its way to the Bitcoin
+/// node.
+const CONNECTIONS_END_WAIT: Duration = Duration::from_secs(5);
 
 /// Watch channel the SV1 notifier publishes prepared templates on.
 pub(crate) type TemplateReceiver = watch::Receiver<Option<Arc<PreparedNotifyParams>>>;
@@ -89,7 +103,8 @@ pub async fn bind(hostname: &str, port: u16) -> Result<TcpListenerSet, std::io::
     TcpListenerSet::bind(hostname, port, "Stratum V2").await
 }
 
-/// Serve `listener` until `shutdown` changes or its sender is dropped.
+/// Serve `listener` until `shutdown` changes or its sender is dropped, and
+/// return once its connections have ended ([`let_connections_end`]).
 ///
 /// `merge_mining` is `Some` for Bitcoin Cash, where every allocated job token
 /// carries the AuxPoW commitment output. Bitcoin passes `None`. `mining` is
@@ -128,6 +143,7 @@ pub(crate) async fn serve<ShutdownSignal>(
     let registry = Arc::new(Mutex::new(
         JobRegistry::new(pool_transactions, merge_mining).with_coinbase_only(takes_coinbase_only),
     ));
+    let mut connections = JoinSet::new();
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -145,7 +161,7 @@ pub(crate) async fn serve<ShutdownSignal>(
                             version_mask: services.version_mask,
                             template_rx: services.template_rx.clone(),
                         });
-                        tokio::spawn(handle_connection(
+                        connections.spawn(handle_connection(
                             stream,
                             peer,
                             permit,
@@ -159,8 +175,23 @@ pub(crate) async fn serve<ShutdownSignal>(
                     Err(accept_error) => error!("Stratum V2 accept failed: {accept_error}"),
                 }
             }
-            _ = shutdown.changed() => return,
+            Some(_) = connections.join_next() => {}
+            _ = shutdown.changed() => break,
         }
+    }
+    drop(listener);
+    let_connections_end(connections).await;
+}
+
+/// Wait until every connection has ended, and cut off the ones that have not
+/// after [`CONNECTIONS_END_WAIT`].
+async fn let_connections_end(mut connections: JoinSet<()>) {
+    let all_ended = async { while connections.join_next().await.is_some() {} };
+    if timeout(CONNECTIONS_END_WAIT, all_ended).await.is_err() {
+        warn!(
+            "Stratum V2 connections did not end within {CONNECTIONS_END_WAIT:?}, cutting off {}",
+            connections.len()
+        );
     }
 }
 
@@ -189,12 +220,12 @@ async fn handle_connection<ShutdownSignal>(
     let mut idle_deadline = Instant::now() + IDLE_TIMEOUT;
     let mut noise = match authority {
         Some(authority) => {
-            match timeout(
-                HANDSHAKE_TIMEOUT,
-                NoiseTransport::accept(&mut stream, &authority),
-            )
-            .await
-            {
+            let handshake = NoiseTransport::accept(&mut stream, &authority);
+            let shaken = tokio::select! {
+                shaken = timeout(HANDSHAKE_TIMEOUT, handshake) => shaken,
+                _ = shutdown.changed() => return,
+            };
+            match shaken {
                 Ok(Ok(transport)) => Some(transport),
                 Ok(Err(handshake_error)) => {
                     debug!("Stratum V2 handshake failed: {handshake_error}");
@@ -218,7 +249,7 @@ async fn handle_connection<ShutdownSignal>(
     };
     let (mut reader, mut writer) = stream.into_split();
     let mut buffer = vec![0u8; 4096];
-    'connection: loop {
+    loop {
         let frames = tokio::select! {
             read = reader.read(&mut buffer) => {
                 let count = match read {
@@ -229,30 +260,39 @@ async fn handle_connection<ShutdownSignal>(
                     Some(transport) => transport.decode(&buffer[..count]),
                     None => connection.decode(&buffer[..count]),
                 };
-                let handled = match messages {
-                    Ok(messages) => {
-                        let worked = messages
-                            .iter()
-                            .any(|message| is_work(message.extension_type, message.message_type));
-                        let handled = handle_messages(
-                            &mut connection,
-                            channels.as_mut(),
-                            template_rx.as_ref(),
-                            anchor_weights.as_deref(),
-                            messages,
-                        )
-                        .await;
-                        if worked && handled.is_ok() {
-                            idle_deadline = Instant::now() + IDLE_TIMEOUT;
-                        }
-                        handled
+                let messages = match messages {
+                    Ok(messages) => messages,
+                    Err(reason) => {
+                        debug!("Closing the Stratum V2 connection of {peer}: {reason}");
+                        break;
                     }
-                    Err(decode_error) => Err(decode_error),
                 };
-                match handled {
-                    Ok(frames) => frames,
-                    Err(_) => break,
+                let worked = messages
+                    .iter()
+                    .any(|message| is_work(message.extension_type, message.message_type));
+                let answered = answer_in_turn(
+                    &mut connection,
+                    channels.as_mut(),
+                    template_rx.as_ref(),
+                    anchor_weights.as_deref(),
+                    messages,
+                    noise.as_mut(),
+                    &mut writer,
+                    &mut shutdown,
+                )
+                .await;
+                match answered {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(reason) => {
+                        debug!("Closing the Stratum V2 connection of {peer}: {reason}");
+                        break;
+                    }
                 }
+                if worked {
+                    idle_deadline = Instant::now() + IDLE_TIMEOUT;
+                }
+                Vec::new()
             }
             prepared = next_template(template_rx.as_mut()) => {
                 match (prepared, channels.as_mut()) {
@@ -274,26 +314,104 @@ async fn handle_connection<ShutdownSignal>(
                 break;
             }
         };
-        for frame in frames {
-            let wire = match noise.as_mut() {
-                Some(transport) => match transport.encrypt(frame) {
-                    Ok(encrypted) => encrypted,
-                    Err(_) => break 'connection,
-                },
-                None => frame,
-            };
-            if writer.write_all(&wire).await.is_err() {
-                break 'connection;
-            }
-        }
-        // A `SetupConnection.Error`, or a refusal for want of `0x4C54`,
-        // ends the connection once it is written.
-        if connection.is_closing() {
+        if !write_frames(frames, noise.as_mut(), &mut writer, &mut shutdown).await {
             break;
         }
     }
     if let Some(channels) = channels.as_mut() {
         channels.close_all().await;
+    }
+}
+
+/// Answer each of `messages`, and return whether the connection goes on.
+///
+/// The answer to one message is written before the next message is handled.
+/// An error closes the connection; what was answered before it has been sent.
+///
+/// When an answer cannot be written, because the client is gone or does not
+/// take it, or the node stops, the connection ends, but the messages behind it
+/// are still handled without an answer: a share or a solution among them may
+/// be a block. Only a request for a job token is left out, as nobody would
+/// receive the token.
+#[allow(clippy::too_many_arguments)]
+async fn answer_in_turn<ShutdownSignal>(
+    connection: &mut Sv2Connection,
+    mut channels: Option<&mut MiningChannels>,
+    template_rx: Option<&TemplateReceiver>,
+    anchor_weights: Option<&dyn AnchorWeights>,
+    messages: Vec<Sv2Message>,
+    mut noise: Option<&mut NoiseTransport>,
+    writer: &mut (impl AsyncWrite + Unpin),
+    shutdown: &mut watch::Receiver<ShutdownSignal>,
+) -> Result<bool, String> {
+    let mut writable = true;
+    for message in messages {
+        let asks_for_token = message.extension_type == 0
+            && message.message_type == MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN;
+        if !writable && asks_for_token {
+            continue;
+        }
+        let frames = handle_messages(
+            connection,
+            channels.as_deref_mut(),
+            template_rx,
+            anchor_weights,
+            vec![message],
+        )
+        .await?;
+        writable = writable && write_frames(frames, noise.as_deref_mut(), writer, shutdown).await;
+        // A `SetupConnection.Error`, or a refusal for want of `0x4C54`,
+        // ends the connection once it is written.
+        if connection.is_closing() {
+            return Ok(false);
+        }
+    }
+    Ok(writable)
+}
+
+/// Write `frames` in order, encrypted on a connection with `noise`, and
+/// return whether the connection goes on.
+async fn write_frames<ShutdownSignal>(
+    frames: Vec<Vec<u8>>,
+    mut noise: Option<&mut NoiseTransport>,
+    writer: &mut (impl AsyncWrite + Unpin),
+    shutdown: &mut watch::Receiver<ShutdownSignal>,
+) -> bool {
+    for frame in frames {
+        let wire = match noise.as_deref_mut() {
+            Some(transport) => match transport.encrypt(frame) {
+                Ok(encrypted) => encrypted,
+                Err(_) => return false,
+            },
+            None => frame,
+        };
+        if !write_frame(writer, &wire, shutdown).await {
+            return false;
+        }
+    }
+    true
+}
+
+/// Write one frame to the client and return whether the connection goes on.
+///
+/// A client that reads gets its answer although the listener stops. One that
+/// does not read would hold up the stop, so its connection ends. Without a
+/// stop it ends after [`WRITE_TIMEOUT`].
+async fn write_frame<ShutdownSignal>(
+    writer: &mut (impl AsyncWrite + Unpin),
+    wire: &[u8],
+    shutdown: &mut watch::Receiver<ShutdownSignal>,
+) -> bool {
+    tokio::select! {
+        biased;
+        written = timeout(WRITE_TIMEOUT, writer.write_all(wire)) => match written {
+            Ok(written) => written.is_ok(),
+            Err(_) => {
+                debug!("A Stratum V2 client did not take a message within {WRITE_TIMEOUT:?}");
+                false
+            }
+        },
+        _ = shutdown.changed() => false,
     }
 }
 

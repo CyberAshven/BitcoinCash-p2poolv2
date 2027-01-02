@@ -6,9 +6,11 @@
 //! `/dashboard/miner?address=` show them. Workers open with an HTML
 //! `<details>`, as on the node's pages.
 
-use crate::api::{Miner, Miners, Worker};
+use crate::api::{Miner, Miners, OnOldJobs, Worker};
 use crate::app::{ctx, fetched};
-use crate::format::{fmt_difficulty, fmt_hashrate, optional, percent, short, url_component};
+use crate::format::{
+    fmt_ago, fmt_difficulty, fmt_hashrate, fmt_sats, optional, percent, short, url_component,
+};
 use crate::layout::{
     Crumb, ErrorPage, dashboard_crumb, last_seen, loading, lookup_form, pager, share_link, stat,
 };
@@ -35,13 +37,34 @@ fn worker_rows(workers: Vec<Worker>, hashrate: bool) -> impl IntoView {
                     })}
                     <span>{fmt_difficulty(worker.accepted_work as f64)}</span>
                     <span></span>
-                    <span>"best " {fmt_difficulty(worker.best_share as f64)}</span>
+                    <span>{fmt_difficulty(worker.best_share as f64)}</span>
                     {last_seen(worker.last_share_at)}
                     <span></span>
                 </div>
+                {worker.on_old_jobs.map(|on_old_jobs| {
+                    let clock = ctx().clock;
+                    view! {
+                        <p class="worker-note">{move || on_old_jobs_note(clock.get(), &on_old_jobs)}</p>
+                    }
+                })}
             }
         })
         .collect_view()
+}
+
+/// What the owner of a worker that goes on with an old job should know, in
+/// the words of the node's miners page.
+fn on_old_jobs_note(now: u64, on_old_jobs: &OnOldJobs) -> String {
+    let mut note = format!(
+        "Works on an old job. The chain moved on {} and it did not follow: its shares no longer count, and soon none of its work will.",
+        fmt_ago(now, on_old_jobs.since)
+    );
+    if let Some(bytes) = on_old_jobs.coinbase_size {
+        note.push_str(&format!(
+            " The newest job has a coinbase of {bytes} bytes; a device that cannot read that many needs max-coinbase= in its login."
+        ));
+    }
+    note
 }
 
 fn miners_grid(miners: Miners) -> impl IntoView {
@@ -53,6 +76,10 @@ fn miners_grid(miners: Miners) -> impl IntoView {
         .map(|(index, miner)| {
             let active = miner.workers.iter().filter(|worker| worker.active).count();
             let total = miner.workers.len();
+            let on_an_old_job = miner
+                .workers
+                .iter()
+                .any(|worker| worker.on_old_jobs.is_some());
             let workers = if miner.workers.is_empty() {
                 view! { <p class="worker-empty">"No worker-level stats for this address."</p> }
                     .into_any()
@@ -66,13 +93,16 @@ fn miners_grid(miners: Miners) -> impl IntoView {
                         <a class="addr" href=miner_href(&miner.address) title=miner.address.clone()>
                             {miner.address.clone()}
                         </a>
-                        <span>{format!("{active} / {total}")}</span>
+                        <span>
+                            {format!("{active} / {total}")}
+                            {on_an_old_job.then(|| view! { " " <span class="badge-warn">"old job"</span> })}
+                        </span>
                         <span>{optional(miner.hashrate, fmt_hashrate)}</span>
                         <span>{fmt_difficulty(miner.accepted_work as f64)}</span>
                         <span>{optional(miner.payout_fraction, percent)}</span>
                         <span>{fmt_difficulty(miner.best_share as f64)}</span>
                         {last_seen(miner.last_share_at)}
-                        <span class="toggle" aria-label="Workers"></span>
+                        <span class="toggle" aria-hidden="true"></span>
                     </summary>
                     <div class="worker-list">{workers}</div>
                 </details>
@@ -198,7 +228,7 @@ fn window_shares(report: &Miner, page: usize) -> impl IntoView + use<> {
                         <th>"Height"</th>
                         <th>"Share"</th>
                         <th>"Kind"</th>
-                        <th>"Difficulty"</th>
+                        <th>"Base weight"</th>
                         <th>"Weight"</th>
                     </tr>
                 </thead>
@@ -318,7 +348,7 @@ pub fn MinerPage(address: String, page: usize) -> impl IntoView {
                                 stat(
                                     "Payout level",
                                     view! {
-                                        {format!("{level} ({satoshis} satoshis)")}
+                                        {format!("{level} ({})", fmt_sats(satoshis))}
                                         <br />
                                         <small>"smaller slices are paid by a draw"</small>
                                     }
@@ -329,9 +359,9 @@ pub fn MinerPage(address: String, page: usize) -> impl IntoView {
                             stat(
                                 "Expected income a month",
                                 view! {
-                                    {format!("{income:.0} satoshis")}
+                                    {fmt_sats(income.round() as u64)}
                                     <br />
-                                    <small>"from the pool's recent block rate"</small>
+                                    <small>"at its own hashrate in the window"</small>
                                 }
                                 .into_any(),
                             )
@@ -371,7 +401,7 @@ pub fn MinerPage(address: String, page: usize) -> impl IntoView {
                                 .into_any(),
                         )}
                         {stat(
-                            "Mining on",
+                            "This node mines on",
                             view! {
                                 <a href=share_href(&report.anchor)>
                                     {format!("share {}", report.anchor_height)}
