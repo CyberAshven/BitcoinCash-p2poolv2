@@ -257,17 +257,6 @@ genesis re-pin.
   them from a topped-up vault, and build the transactions that are on the
   chain.
 
-### Fixed
-
-- The WASM dashboard's live indicator no longer turns offline after signing
-  in from Settings: the live feed for the previous connection is cancelled,
-  and it cannot write the header state or recent shares after a new
-  connection takes over.
-- The WASM dashboard's live feed reopens at once when the node or a reverse
-  proxy closes a healthy socket (reverse proxy config reloads close
-  WebSockets with 1001 Going Away), so the indicator stays live instead of
-  flapping offline and back while the proxy reloads.
-
 ### Breaking
 
 - One share version until mainnet (flag day, store format 16, #457). Share
@@ -1426,6 +1415,16 @@ genesis re-pin.
 
 ### Fixed
 
+- The WASM dashboard's live indicator no longer turns offline after signing
+  in from Settings: the live feed for the previous connection is cancelled,
+  and it cannot write the header state or recent shares after a new
+  connection takes over.
+- The WASM dashboard's live feed reopens at once, at most two reopens in a
+  row, when the node or a reverse proxy closes a healthy socket (reverse
+  proxy config reloads close WebSockets with 1001 Going Away), so the
+  indicator stays live through a reload instead of flapping offline and
+  back. A socket that keeps dropping shows the feed as offline and retries
+  after five seconds.
 - Stratum V2: a client has 30 seconds to take a message that the node sends.
   After that its connection ends, and the shares and solutions that came with
   the message being answered are still taken.
