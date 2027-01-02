@@ -257,6 +257,17 @@ genesis re-pin.
   them from a topped-up vault, and build the transactions that are on the
   chain.
 
+### Fixed
+
+- The WASM dashboard's live indicator no longer turns offline after signing
+  in from Settings: the live feed for the previous connection is cancelled,
+  and it cannot write the header state or recent shares after a new
+  connection takes over.
+- The WASM dashboard's live feed reopens at once when the node or a reverse
+  proxy closes a healthy socket (reverse proxy config reloads close
+  WebSockets with 1001 Going Away), so the indicator stays live instead of
+  flapping offline and back while the proxy reloads.
+
 ### Breaking
 
 - One share version until mainnet (flag day, store format 16, #457). Share
